@@ -1,0 +1,28 @@
+[package]
+name = "runner-core"
+description = "Lease protocol, job state machine, Executor trait, and the runner daemon's lifecycle (identity, capability probe, lease poll loop, executor dispatch, monitor, report). Adapts cirun-agent's (MIT) daemon-lifecycle shape onto runner-protocol's native lease format instead of cirun.io's proprietary control plane. See src/lib.rs for the exact attribution and what was and wasn't kept."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "runner_core"
+
+[dependencies]
+runner-protocol = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+sysinfo = "0.32"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tempfile = "3"

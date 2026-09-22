@@ -1,0 +1,290 @@
+//! Low-level `docker` CLI subprocess wrappers. Adapted from rustwide's `SandboxBuilder`/
+//! `Container` pattern (`src/cmd/sandbox/mod.rs` — see `THIRD-PARTY-NOTICES.md`): create a
+//! container with `docker create` (kept alive via `sleep infinity` rather than one `docker run`
+//! per command), `docker start` it, run the job's command via `docker exec` so the container
+//! stays reusable, then `docker rm -f` to tear down. No Docker client library — shells to the
+//! real `docker` binary directly, matching rustwide's own choice and this workspace's other
+//! executors' style (`saga`'s `tofu-runner` shells to the real `tofu` binary the same way).
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use runner_protocol::{JobSpec, NetworkPolicy};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+
+use crate::identifier::is_safe_docker_identifier;
+use runner_core::{EventSink, OutputStream};
+
+/// Fixed non-root uid:gid every job's container runs as — the practical, achievable form of
+/// "rootless where possible" this crate implements: the Docker *daemon* itself may still run as
+/// root (making it truly rootless is a host-level configuration this crate doesn't control), but
+/// the job's own process never runs as root inside its container. A named limitation, not
+/// silently ignored: a job that needs to write outside `/tmp` or expects a real `HOME` may fail
+/// under this default — a per-job uid override is a natural follow-up, not yet built.
+const NONROOT_USER: &str = "65534:65534";
+
+#[derive(Debug, thiserror::Error)]
+pub enum DockerCliError {
+    #[error("image {0:?} is not a safe docker identifier")]
+    UnsafeImage(String),
+    #[error("failed to spawn docker: {0}")]
+    Spawn(#[source] std::io::Error),
+    #[error("docker {command} failed: {stderr}")]
+    CommandFailed { command: String, stderr: String },
+}
+
+async fn run_capture(args: &[String]) -> Result<String, DockerCliError> {
+    let out = Command::new("docker")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(DockerCliError::Spawn)?;
+    if !out.status.success() {
+        return Err(DockerCliError::CommandFailed {
+            command: args.join(" "),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// `docker create` args for `spec` — the mount/limit/network flag mapping rustwide's
+/// `SandboxBuilder::create` does, minus mounts (this crate's v1 has no source-checkout concept
+/// yet — see the crate doc's "what's not here" section) plus the rootless `--user` default
+/// rustwide doesn't need (it uses the *host* user, not a fixed non-root one, since it trusts the
+/// sandboxed Rust build; this crate's jobs are less trusted by default).
+fn create_args(spec: &JobSpec) -> Vec<String> {
+    let mut args = vec!["create".to_string()];
+
+    if let Some(bytes) = spec.resources.memory_limit_bytes {
+        args.push("-m".to_string());
+        args.push(bytes.to_string());
+    }
+    if let Some(cpu) = spec.resources.cpu_limit {
+        args.push("--cpus".to_string());
+        args.push(cpu.to_string());
+    }
+    if let Some((start, end)) = spec.resources.cpuset_cpus {
+        args.push("--cpuset-cpus".to_string());
+        args.push(format!("{start}-{end}"));
+    }
+
+    match &spec.network {
+        NetworkPolicy::None => {
+            args.push("--network".to_string());
+            args.push("none".to_string());
+        }
+        // Allowlist enforcement (an egress proxy/firewall) is not implemented yet -- treated as
+        // no-egress, which is strictly *more* restrictive than requested, never less. A job that
+        // only compiles because it needs one allowlisted registry will fail here until real
+        // enforcement lands; that's a named gap, not silent overreach.
+        NetworkPolicy::Allowlist(_) => {
+            args.push("--network".to_string());
+            args.push("none".to_string());
+        }
+        // Only reachable for TrustClass::Trusted jobs -- runner_protocol::JobSpec::validate
+        // already refuses Unrestricted on an untrusted job before this is ever called.
+        NetworkPolicy::Unrestricted => {}
+    }
+
+    args.push("--user".to_string());
+    args.push(NONROOT_USER.to_string());
+
+    for (k, v) in &spec.env {
+        args.push("-e".to_string());
+        args.push(format!("{k}={v}"));
+    }
+
+    args.push(spec.image.clone());
+    // Keep the container alive so `run`'s `docker exec` can execute into it; the real command
+    // never runs as PID 1 this way, matching rustwide's own reasoning for the same pattern.
+    args.push("sleep".to_string());
+    args.push("infinity".to_string());
+    args
+}
+
+/// Create and start a container for `spec`. Returns the new container's id.
+pub(crate) async fn create_and_start(spec: &JobSpec) -> Result<String, DockerCliError> {
+    if !is_safe_docker_identifier(&spec.image) {
+        return Err(DockerCliError::UnsafeImage(spec.image.clone()));
+    }
+    let id = run_capture(&create_args(spec)).await?;
+    run_capture(&["start".to_string(), id.clone()]).await?;
+    Ok(id)
+}
+
+pub(crate) struct ExecOutcome {
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+}
+
+/// Run `command` inside `container_id` via `docker exec`, streaming each stdout/stderr line
+/// through `events` as it arrives (not buffered until the command finishes). `timeout` bounds the
+/// whole call: on expiry the local `docker exec` client process is killed (best-effort) and
+/// `timed_out: true` is returned -- the job's process may still be running inside the container
+/// at that point, but the container is force-removed by `cleanup` regardless, so nothing leaks
+/// past that point.
+pub(crate) async fn exec_streaming(
+    container_id: &str,
+    command: &[String],
+    events: &dyn EventSink,
+    timeout: Option<Duration>,
+) -> Result<ExecOutcome, DockerCliError> {
+    let mut args = vec!["exec".to_string(), container_id.to_string()];
+    args.extend(command.iter().cloned());
+
+    let mut child = Command::new("docker")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(DockerCliError::Spawn)?;
+    let stdout = child.stdout.take().expect("stdout was piped");
+    let stderr = child.stderr.take().expect("stderr was piped");
+    let mut stdout_lines = BufReader::new(stdout).lines();
+    let mut stderr_lines = BufReader::new(stderr).lines();
+
+    let wait_and_drain = async {
+        let read_stdout = async {
+            while let Ok(Some(line)) = stdout_lines.next_line().await {
+                events.emit_line(OutputStream::Stdout, &line);
+            }
+        };
+        let read_stderr = async {
+            while let Ok(Some(line)) = stderr_lines.next_line().await {
+                events.emit_line(OutputStream::Stderr, &line);
+            }
+        };
+        tokio::join!(read_stdout, read_stderr);
+        child.wait().await
+    };
+
+    let status = match timeout {
+        Some(d) => match tokio::time::timeout(d, wait_and_drain).await {
+            Ok(status) => status.map_err(DockerCliError::Spawn)?,
+            Err(_elapsed) => {
+                let _ = child.kill().await;
+                return Ok(ExecOutcome { exit_code: None, timed_out: true });
+            }
+        },
+        None => wait_and_drain.await.map_err(DockerCliError::Spawn)?,
+    };
+
+    Ok(ExecOutcome { exit_code: status.code(), timed_out: false })
+}
+
+/// `docker rm -f` -- idempotent: a container that's already gone is not an error, matching the
+/// same idempotency contract `saga`'s `helm-runner`/`docker-runner` document for their own
+/// delete/destroy phases (see `tascloud-saga-galvanize-runner-architecture`).
+pub(crate) async fn remove(container_id: &str) -> Result<(), DockerCliError> {
+    let out = Command::new("docker")
+        .args(["rm", "-f", container_id])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(DockerCliError::Spawn)?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.to_ascii_lowercase().contains("no such container") {
+        return Ok(());
+    }
+    Err(DockerCliError::CommandFailed {
+        command: format!("rm -f {container_id}"),
+        stderr: stderr.trim().to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use runner_protocol::{JobId, ResourceLimits, TrustClass};
+
+    use super::*;
+
+    fn spec(network: NetworkPolicy, resources: ResourceLimits) -> JobSpec {
+        JobSpec {
+            job_id: JobId::new(),
+            executor: "oci".to_string(),
+            image: "alpine:3.20".to_string(),
+            command: vec!["echo".to_string(), "hi".to_string()],
+            env: vec![("FOO".to_string(), "bar".to_string())],
+            workdir: None,
+            trust_class: TrustClass::Trusted,
+            network,
+            resources,
+            timeout_secs: None,
+        }
+    }
+
+    #[test]
+    fn none_network_maps_to_network_none_flag() {
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()));
+        let idx = args.iter().position(|a| a == "--network").expect("--network present");
+        assert_eq!(args[idx + 1], "none");
+    }
+
+    #[test]
+    fn allowlist_network_also_maps_to_network_none_until_enforcement_exists() {
+        let args = create_args(&spec(
+            NetworkPolicy::Allowlist(vec!["registry.example.com".to_string()]),
+            ResourceLimits::default(),
+        ));
+        let idx = args.iter().position(|a| a == "--network").expect("--network present");
+        assert_eq!(args[idx + 1], "none");
+    }
+
+    #[test]
+    fn unrestricted_network_omits_the_network_flag_entirely() {
+        let args = create_args(&spec(NetworkPolicy::Unrestricted, ResourceLimits::default()));
+        assert!(!args.contains(&"--network".to_string()));
+    }
+
+    #[test]
+    fn every_job_gets_the_nonroot_user_flag() {
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()));
+        let idx = args.iter().position(|a| a == "--user").expect("--user present");
+        assert_eq!(args[idx + 1], NONROOT_USER);
+    }
+
+    #[test]
+    fn resource_limits_map_to_the_expected_docker_flags() {
+        let resources = ResourceLimits {
+            memory_limit_bytes: Some(536_870_912),
+            cpu_limit: Some(1.5),
+            cpuset_cpus: Some((0, 1)),
+        };
+        let args = create_args(&spec(NetworkPolicy::None, resources));
+        assert_eq!(args[args.iter().position(|a| a == "-m").unwrap() + 1], "536870912");
+        assert_eq!(args[args.iter().position(|a| a == "--cpus").unwrap() + 1], "1.5");
+        assert_eq!(
+            args[args.iter().position(|a| a == "--cpuset-cpus").unwrap() + 1],
+            "0-1"
+        );
+    }
+
+    #[test]
+    fn env_vars_are_passed_through_as_dash_e_pairs() {
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()));
+        let idx = args.iter().position(|a| a == "-e").expect("-e present");
+        assert_eq!(args[idx + 1], "FOO=bar");
+    }
+
+    #[test]
+    fn no_argument_anywhere_ever_mounts_the_docker_socket() {
+        // Defense in depth: even though this crate never builds a mount list at all yet, assert
+        // the invariant directly so a future change that adds mounts can't silently regress it.
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()));
+        assert!(!args.iter().any(|a| a.contains("docker.sock")));
+    }
+
+    #[test]
+    fn the_container_is_kept_alive_via_sleep_infinity_not_run_once() {
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()));
+        assert_eq!(args.last().unwrap(), "infinity");
+        assert_eq!(args[args.len() - 2], "sleep");
+    }
+}

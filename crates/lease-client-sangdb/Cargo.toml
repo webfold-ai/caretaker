@@ -1,0 +1,25 @@
+[package]
+name = "lease-client-sangdb"
+description = "A runner_core::LeaseClient backed by sangdb's real Temporal-equivalent workflow engine (src/workflow, exposed over src/resp.rs's WF* commands) -- one CI job is one Workflow scheduling one Activity; the engine's own poll_activity_task/respond_activity_task_completed are the atomic claim arbiter, so there is no client-side lease TTL/renewal to get right. No redis crate: this crate hand-rolls the (small, well-specified) RESP2 wire encoding directly, matching sangdb's own test suite."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "lease_client_sangdb"
+
+[dependencies]
+runner-core = { workspace = true }
+runner-protocol = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+sangdb = { git = "https://github.com/Ptyktos/sangdb" }
+chrono = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,12 @@
+[package]
+name = "executor-microvm"
+description = "Firecracker / Cloud Hypervisor executor -- NOT YET BUILT, not even prototyped. Placeholder crate so the workspace shape exists and the gap is named, not hidden. See src/lib.rs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "executor_microvm"

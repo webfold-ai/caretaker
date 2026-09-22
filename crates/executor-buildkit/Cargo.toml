@@ -1,0 +1,12 @@
+[package]
+name = "executor-buildkit"
+description = "Dockerfile/image-build executor against a separate BuildKit daemon/worker -- NOT YET BUILT. Placeholder crate so the workspace shape exists and the gap is named, not hidden. See src/lib.rs for the intended spec."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "executor_buildkit"

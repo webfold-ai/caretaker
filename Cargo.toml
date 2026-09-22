@@ -1,0 +1,62 @@
+# lore-runner (renamed from forge-runner, 2026-09-21) — the remote-runner backend for `lore`,
+# the sister CI-execution component to `lore`'s Git/PR/issues/registries workspace.
+#
+# Scope boundary (see each crate's own doc comment for the detail): this workspace owns the
+# runner side only — a native, typed job-lease protocol and the executors that run leased jobs.
+# It does not speak GitHub Actions' or GitLab CI's runner-registration protocols, and does not
+# parse .gitlab-ci.yml/workflow YAML. Those are a deliberately deferred, separate translation
+# layer (an importer that turns their YAML into this workspace's own typed job graph) — see
+# runner-protocol's crate doc for why emulating every runner-protocol behavior was rejected in
+# favor of a smaller native protocol plus an importer.
+#
+# Control-plane migration in progress: the original bespoke BRPOP-hint + SET-NX-EX lease
+# protocol (`lease-client-sangdb`) is being replaced by sangdb's own durable workflow engine
+# (`sangdb::workflow` — a real, tested Temporal-equivalent: event-sourced `WorkflowExecution`,
+# `Service`'s poll/respond RPCs, task-queue-scoped activity dispatch). CI jobs become Activities
+# scheduled by a pipeline-run Workflow; `lore-runner` daemons become Temporal-style Workers. See
+# this workspace's crates for exactly how far that migration has gotten.
+[workspace]
+resolver = "2"
+members = [
+    "crates/runner-protocol",
+    "crates/runner-core",
+    "crates/lease-client-sangdb",
+    "crates/executor-oci",
+    "crates/executor-microvm",
+    "crates/executor-buildkit",
+    "crates/executor-agent",
+    "crates/artifact-client",
+    "crates/log-stream",
+    "crates/attestation",
+    "bins/lore-runner",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Tasmanian-Cloud/lore-runner"
+publish = false
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+uuid = { version = "1", features = ["v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Internal
+runner-protocol = { path = "crates/runner-protocol" }
+runner-core = { path = "crates/runner-core" }
+lease-client-sangdb = { path = "crates/lease-client-sangdb" }
+executor-oci = { path = "crates/executor-oci" }
+executor-microvm = { path = "crates/executor-microvm" }
+executor-buildkit = { path = "crates/executor-buildkit" }
+executor-agent = { path = "crates/executor-agent" }
+artifact-client = { path = "crates/artifact-client" }
+log-stream = { path = "crates/log-stream" }
+attestation = { path = "crates/attestation" }

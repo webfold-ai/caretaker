@@ -1,0 +1,83 @@
+//! What happened when a job ran.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::job::JobId;
+use crate::lease::LeaseId;
+
+/// Mirrors the real, distinguishable ways a job execution ends — not just "exit code 0 or not."
+/// An executor that only has an exit code (most of them) maps cleanly onto `Succeeded`/`Failed`;
+/// `TimedOut`/`OomKilled` exist because a caller deciding whether to retry needs to tell "the
+/// command legitimately failed" apart from "the sandbox killed it," the same distinction
+/// `saga`'s runner-contract makes via `FailureCategory` for infra jobs (see
+/// `tascloud-saga-galvanize-runner-architecture` for that prior art) — this is the CI-job
+/// analogue, not a port of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum JobOutcome {
+    /// The command ran to completion with exit code 0. A nonzero exit is [`JobOutcome::Failed`],
+    /// never a `Succeeded` carrying a nonzero code — there is exactly one way to represent
+    /// "exited 0" so callers can match on the variant instead of also checking a field.
+    Succeeded,
+    Failed { exit_code: i32 },
+    TimedOut,
+    OomKilled,
+    /// Never actually started, or was killed for a reason unrelated to the job's own exit —
+    /// executor setup failure, sandbox creation failure, spec validation failure.
+    Aborted { reason: String },
+}
+
+impl JobOutcome {
+    #[must_use]
+    pub fn is_success(&self) -> bool {
+        matches!(self, JobOutcome::Succeeded)
+    }
+
+    /// Build the outcome from a raw process exit code — the one place `0 vs nonzero` gets
+    /// interpreted, so executors don't each re-derive it.
+    #[must_use]
+    pub fn from_exit_code(exit_code: i32) -> Self {
+        if exit_code == 0 {
+            JobOutcome::Succeeded
+        } else {
+            JobOutcome::Failed { exit_code }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobResult {
+    pub job_id: JobId,
+    pub lease_id: LeaseId,
+    pub outcome: JobOutcome,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_succeeded_counts_as_success() {
+        assert!(JobOutcome::Succeeded.is_success());
+        assert!(!JobOutcome::Failed { exit_code: 1 }.is_success());
+        assert!(!JobOutcome::TimedOut.is_success());
+        assert!(!JobOutcome::OomKilled.is_success());
+        assert!(!JobOutcome::Aborted { reason: "x".to_string() }.is_success());
+    }
+
+    #[test]
+    fn from_exit_code_maps_zero_to_succeeded_and_nonzero_to_failed() {
+        assert_eq!(JobOutcome::from_exit_code(0), JobOutcome::Succeeded);
+        assert_eq!(
+            JobOutcome::from_exit_code(1),
+            JobOutcome::Failed { exit_code: 1 }
+        );
+        assert_eq!(
+            JobOutcome::from_exit_code(-1),
+            JobOutcome::Failed { exit_code: -1 }
+        );
+    }
+}
