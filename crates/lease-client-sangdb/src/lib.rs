@@ -83,6 +83,11 @@ pub struct SangdbConfig {
     /// visibility (`examples/peek_results.rs`) — `sangdb::workflow`'s durable log, queryable via
     /// `WFQUERY`/`WFDESCRIBE`, is the actual source of truth, not this list.
     pub results_key: String,
+    /// Prefix for the keyed-by-run result sidecar: `{result_key_prefix}{wf_id}` holds the signed
+    /// [`JobResult`] for a specific run, overwritten each time [`Self::report_result`] resolves
+    /// one — unlike `results_key`'s shared list, this is safe for a producer to poll for *its own*
+    /// run's result without racing other concurrent consumers. See [`Self::await_result`].
+    pub result_key_prefix: String,
     /// HMAC-SHA256 key used to sign the sidecar keys and outgoing results, and verify incoming
     /// step specs.
     pub signing_key: Vec<u8>,
@@ -101,6 +106,7 @@ impl SangdbConfig {
             pipeline_key_prefix: "lore:pipeline:".to_string(),
             step_key_prefix: "lore:step:".to_string(),
             results_key: "lore:results".to_string(),
+            result_key_prefix: "lore:result:".to_string(),
             signing_key,
             request_timeout: Duration::from_secs(5),
         }
@@ -340,10 +346,19 @@ impl LeaseClient for SangdbLeaseClient {
         let signed = envelope::sign(result.clone(), &self.cfg.signing_key)
             .map_err(|e| LeaseClientError::Request(format!("failed to sign job result: {e}")))?;
         let bytes = serde_json::to_vec(&signed).map_err(|e| LeaseClientError::Request(format!("failed to serialize signed result: {e}")))?;
+
+        // The shared visibility list (best-effort, any consumer may drain it)...
         let mut conn = self.connect().await?;
         conn.command(&[b"RPUSH", self.cfg.results_key.as_bytes(), &bytes], self.cfg.request_timeout)
             .await
             .map_err(|e| LeaseClientError::Request(format!("sangdb rpush results: {e}")))?;
+        // ...and the keyed-by-run sidecar a producer can safely poll for *this run's* result
+        // specifically without racing other concurrent consumers of the shared list above.
+        let result_key = format!("{}{}", self.cfg.result_key_prefix, wf_id);
+        let mut conn = self.connect().await?;
+        conn.command(&[b"SET", result_key.as_bytes(), &bytes], self.cfg.request_timeout)
+            .await
+            .map_err(|e| LeaseClientError::Request(format!("sangdb set keyed result: {e}")))?;
 
         let resp_cmd: &[u8] = if matches!(result.outcome, JobOutcome::Succeeded) { b"WFCOMPLETEACTIVITY" } else { b"WFFAILACTIVITY" };
         let mut conn = self.connect().await?;
@@ -351,6 +366,47 @@ impl LeaseClient for SangdbLeaseClient {
             .await
             .map_err(|e| LeaseClientError::Request(format!("sangdb {}: {e}", String::from_utf8_lossy(resp_cmd))))?;
         Ok(())
+    }
+}
+
+/// What went wrong waiting for a run's result — distinct from [`LeaseClientError`] because
+/// "nobody claimed/finished this run before the deadline" is a normal, expected outcome for a
+/// caller to branch on, not a malformed-response or request failure.
+#[derive(Debug, thiserror::Error)]
+pub enum AwaitResultError {
+    #[error(transparent)]
+    Lease(#[from] LeaseClientError),
+    #[error("no result for run {0} within the deadline")]
+    TimedOut(String),
+}
+
+impl SangdbLeaseClient {
+    /// Poll for a specific run's result (by workflow/run id), signed and verified, until it
+    /// appears or `timeout` elapses. The producer-side counterpart to [`Self::submit_job`]/
+    /// [`Self::submit_pipeline`] — a caller that started a run and wants to actually wait for its
+    /// outcome (e.g. a CI pipeline step) calls this rather than draining the shared results list,
+    /// which is not safe to do when other concurrent runs may also be reporting into it.
+    pub async fn await_result(&self, wf_id: &str, poll_interval: Duration, timeout: Duration) -> Result<JobResult, AwaitResultError> {
+        let result_key = format!("{}{}", self.cfg.result_key_prefix, wf_id);
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let mut conn = self.connect().await?;
+            let reply = conn
+                .command(&[b"GET", result_key.as_bytes()], self.cfg.request_timeout)
+                .await
+                .map_err(|e| LeaseClientError::Request(format!("sangdb get keyed result: {e}")))?;
+            if let RespReply::Bulk(Some(bytes)) = reply {
+                let signed: envelope::SignedEnvelope<JobResult> = serde_json::from_slice(&bytes)
+                    .map_err(|e| LeaseClientError::MalformedResponse(format!("result parse: {e}")))?;
+                envelope::verify(&signed, &self.cfg.signing_key)
+                    .map_err(|_| LeaseClientError::MalformedResponse(format!("result signature invalid for run {wf_id}")))?;
+                return Ok(signed.payload);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(AwaitResultError::TimedOut(wf_id.to_string()));
+            }
+            tokio::time::sleep(poll_interval).await;
+        }
     }
 }
 
@@ -557,6 +613,41 @@ mod tests {
         let result = succeeded(JobId::new(), LeaseId::new());
         let err = client.report_result(&result).await.expect_err("must fail cleanly");
         assert!(matches!(err, LeaseClientError::Request(_)));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[tokio::test]
+    async fn a_producer_can_await_its_own_runs_result() {
+        let (addr, path) = spawn_sangdb().await;
+        let cfg = SangdbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
+        let producer = SangdbLeaseClient::new(cfg.clone());
+        let runner = SangdbLeaseClient::new(cfg);
+        let spec = test_spec("echo hi");
+        producer.submit_job(&spec).await.expect("submit_job");
+
+        // race the wait against the runner actually doing the work, like a real deployment would
+        let wf_id = spec.job_id.to_string();
+        let wait = producer.await_result(&wf_id, Duration::from_millis(20), Duration::from_secs(5));
+        let run = async {
+            let lease = runner.poll_lease(&test_capabilities()).await.expect("poll_lease").expect("must find the job");
+            runner.report_result(&succeeded(lease.job.job_id, lease.lease_id)).await.expect("report_result");
+        };
+        let (result, ()) = tokio::join!(wait, run);
+        assert_eq!(result.expect("await_result").outcome, JobOutcome::Succeeded);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[tokio::test]
+    async fn awaiting_a_result_that_never_comes_times_out_cleanly() {
+        let (addr, path) = spawn_sangdb().await;
+        let cfg = SangdbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
+        let client = SangdbLeaseClient::new(cfg);
+        let err = client
+            .await_result("no-such-run", Duration::from_millis(20), Duration::from_millis(100))
+            .await
+            .expect_err("must time out, not hang");
+        assert!(matches!(err, AwaitResultError::TimedOut(_)));
         std::fs::remove_file(&path).ok();
     }
 
