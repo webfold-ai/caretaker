@@ -1,0 +1,25 @@
+[package]
+name = "caretaker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "caretaker — umbrella library; re-exports every public surface for downstream binaries and tests."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+caretaker-forge = { path = "../caretaker-forge" }
+caretaker-forge-github = { path = "../caretaker-forge-github" }
+caretaker-forge-gitlab = { path = "../caretaker-forge-gitlab" }
+caretaker-forge-gitea = { path = "../caretaker-forge-gitea" }
+caretaker-cargo = { path = "../caretaker-cargo" }
+caretaker-datasource = { path = "../caretaker-datasource" }
+caretaker-inventory = { path = "../caretaker-inventory" }
+caretaker-planner = { path = "../caretaker-planner" }
+caretaker-worker = { path = "../caretaker-worker" }
+caretaker-verification = { path = "../caretaker-verification" }
+caretaker-policy = { path = "../caretaker-policy" }
+caretaker-merge = { path = "../caretaker-merge" }
+caretaker-evidence = { path = "../caretaker-evidence" }
+caretaker-dashboard = { path = "../caretaker-dashboard" }

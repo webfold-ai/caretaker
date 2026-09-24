@@ -1,0 +1,107 @@
+[workspace]
+resolver = "2"
+members = [
+    "caretaker",
+    "caretakerd",
+    "caretakerctl",
+    "caretaker-domain",
+    "caretaker-forge",
+    "caretaker-forge-github",
+    "caretaker-forge-gitlab",
+    "caretaker-forge-gitea",
+    "caretaker-cargo",
+    "caretaker-datasource",
+    "caretaker-inventory",
+    "caretaker-planner",
+    "caretaker-worker",
+    "caretaker-verification",
+    "caretaker-policy",
+    "caretaker-merge",
+    "caretaker-evidence",
+    "caretaker-dashboard",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Ptyktos/caretaker"
+description = "Self-hosted, forge-neutral maintenance control plane for Rust-heavy fleets"
+keywords = ["renovate", "dependabot", "cargo", "rust", "automation"]
+categories = ["development-tools", "version-control"]
+
+[workspace.dependencies]
+sangsec = { git = "https://github.com/Ptyktos/sangsec" }
+sangdb = { git = "https://github.com/Ptyktos/sangdb" }
+hashtrinity = { git = "https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git", branch = "main", default-features = false, features = ["hex", "base64"] }
+
+tokio = { version = "1.40", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+async-trait = "0.1"
+futures = "0.3"
+
+axum = "0.7"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace", "cors"] }
+hyper = { version = "1", features = ["http1", "client"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_with = "3"
+schemars = { version = "0.8", features = ["chrono"] }
+
+thiserror = "1"
+anyhow = "1"
+
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+ulid = { version = "1", features = ["serde"] }
+
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-appender = "0.2"
+
+bytes = "1"
+bitflags = { version = "2", features = ["serde"] }
+indexmap = { version = "2", features = ["serde"] }
+regex = "1"
+once_cell = "1"
+parking_lot = "0.12"
+hex = "0.4"
+sha2 = "0.10"
+base64 = "0.22"
+url = { version = "2", features = ["serde"] }
+
+config = { version = "0.14", default-features = false, features = ["toml"] }
+toml = "0.8"
+toml_edit = "0.22"
+http = "1"
+hmac = "0.12"
+rand = "0.9"
+
+duct = "0.13"
+wait-timeout = "0.2"
+
+clap = { version = "4", features = ["derive", "string", "unicode", "env"] }
+
+[profile.dev]
+incremental = true
+
+[profile.release]
+debug = "line-tables-only"
+incremental = true
+debug-assertions = true
+panic = "abort"
+
+[profile.release-lto]
+inherits = "release"
+incremental = false
+opt-level = 3
+debug = 2
+lto = "fat"
+codegen-units = 4
+debug-assertions = false

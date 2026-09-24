@@ -1,0 +1,24 @@
+[package]
+name = "caretaker-verification"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Verification profile drivers — cargo fmt/check/test/clippy + cargo-audit + cargo-deny + custom."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+caretaker-cargo = { path = "../caretaker-cargo" }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+async-trait = { workspace = true }
+parking_lot = { workspace = true }
+once_cell = { workspace = true }
+schemars = { workspace = true }

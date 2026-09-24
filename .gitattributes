@@ -1,0 +1,11 @@
+* text=auto eol=lf
+
+*.rs         text eol=lf
+*.toml       text eol=lf diff=rust
+*.yaml       text eol=lf
+*.yml        text eol=lf
+*.md         text eol=lf
+*.sql        text eol=lf
+
+Cargo.lock    linguist-generated=true
+target/       linguist-generated=true

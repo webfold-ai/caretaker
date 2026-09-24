@@ -1,0 +1,23 @@
+[package]
+name = "caretaker-planner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Update planner — turns observed dependencies + datasources into versioned, explainable update plans."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+caretaker-cargo = { path = "../caretaker-cargo" }
+caretaker-datasource = { path = "../caretaker-datasource" }
+caretaker-inventory = { path = "../caretaker-inventory" }
+
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+once_cell = { workspace = true }
+parking_lot = { workspace = true }

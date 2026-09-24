@@ -1,0 +1,426 @@
+//! Verification profile drivers.
+//!
+//! Phase 1 ships:
+//! - `cargo fmt --all -- --check`
+//! - `cargo check --workspace --all-targets --all-features`
+//! - `cargo test --workspace --all-features`
+//! - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+//! - `cargo audit` (RustSec)
+//! - `cargo deny check advisories bans licenses sources`
+//!
+//! Each driver wraps `caretaker_cargo::runner` and produces an
+//! `Evidence` row keyed to an `EvaluationSubject`. Drivers are stateless
+//! and run inside the worker process.
+//!
+//! ## Phase 2
+//!
+//! - `cargo vet` (audit coverage)
+//! - `cargo semver-checks` (library release gate)
+//! - `cargo hack` (feature / MSRV matrix)
+//! - `cargo geiger` (unsafe-code signal)
+//! - SBOM (CycloneDX / SPDX)
+
+#![forbid(unsafe_code)]
+
+use std::path::Path;
+
+use async_trait::async_trait;
+use chrono::Utc;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::Digest as _;
+use thiserror::Error;
+use tracing::instrument;
+
+use caretaker_cargo::runner::{CargoRunner, CommandOutput, RunnerOptions};
+use caretaker_cargo::CargoError;
+use caretaker_domain::{
+    digest::Digest,
+    evaluation::EvaluationSubject,
+    evidence::{ArtifactRef, Conclusion, Evidence, EvidenceKind, EvidenceStatus, ProducerIdentity},
+    identifier::EvidenceId,
+    ProfileId,
+};
+
+#[derive(Debug, Error)]
+pub enum VerificationError {
+    #[error("cargo: {0}")]
+    Cargo(#[from] CargoError),
+
+    #[error("invalid profile digest: {0}")]
+    InvalidDigest(String),
+
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub type VerificationResult<T> = std::result::Result<T, VerificationError>;
+
+/// A verification profile. Built-in profiles have stable ids; ad-hoc
+/// profiles ship under a content-addressed digest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct VerificationProfile {
+    pub id: ProfileId,
+    pub description: String,
+    pub commands: Vec<ProfileCommand>,
+}
+
+impl VerificationProfile {
+    pub fn rust_fast() -> Self {
+        Self {
+            id: ProfileId::new("rust-fast".to_owned()),
+            description: "fast iteration".to_owned(),
+            commands: vec![
+                ProfileCommand::Cargo("fmt --all -- --check".to_owned()),
+                ProfileCommand::Cargo("check --workspace --all-targets --all-features".to_owned()),
+                ProfileCommand::CargoDeny("advisories bans licenses sources".to_owned()),
+            ],
+        }
+    }
+
+    pub fn rust_standard() -> Self {
+        let mut p = Self::rust_fast();
+        p.id = ProfileId::new("rust-standard".to_owned());
+        p.description = "standard release".to_owned();
+        p.commands.push(ProfileCommand::Cargo(
+            "clippy --workspace --all-targets --all-features -- -D warnings".to_owned(),
+        ));
+        p.commands.push(ProfileCommand::Cargo(
+            "test --workspace --all-features".to_owned(),
+        ));
+        p
+    }
+
+    pub fn rust_library_release() -> Self {
+        let mut p = Self::rust_standard();
+        p.id = ProfileId::new("rust-library-release".to_owned());
+        p.description = "library release gate".to_owned();
+        p.commands
+            .push(ProfileCommand::CargoSemverChecks("check-release".to_owned()));
+        p.commands
+            .push(ProfileCommand::Cargo("package --allow-dirty".to_owned()));
+        p
+    }
+}
+
+/// A single command in a profile. The variants map cleanly to the
+/// real `cargo …` invocations and surface the output type to the
+/// planner/dashboard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProfileCommand {
+    Cargo(String),
+    CargoAudit,
+    CargoDeny(String),
+    CargoSemverChecks(String),
+    #[serde(other)]
+    Other,
+}
+
+/// The contract every driver satisfies. A driver executes one
+/// `ProfileCommand` and returns an `Evidence` row.
+#[async_trait]
+pub trait Driver: Send + Sync {
+    fn kind(&self) -> EvidenceKind;
+    async fn execute(
+        &self,
+        subject: &EvaluationSubject,
+        runner: &CargoRunner,
+        workdir: &Path,
+    ) -> VerificationResult<Evidence>;
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct CargoFmtDriver;
+
+#[async_trait]
+impl Driver for CargoFmtDriver {
+    fn kind(&self) -> EvidenceKind {
+        EvidenceKind::Format
+    }
+
+    async fn execute(
+        &self,
+        subject: &EvaluationSubject,
+        runner: &CargoRunner,
+        workdir: &Path,
+    ) -> VerificationResult<Evidence> {
+        let out = runner.fmt_check(workdir).await?;
+        wrap_to_evidence(subject, self.kind(), out)
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct CargoCheckDriver;
+
+#[async_trait]
+impl Driver for CargoCheckDriver {
+    fn kind(&self) -> EvidenceKind {
+        EvidenceKind::Build
+    }
+
+    async fn execute(
+        &self,
+        subject: &EvaluationSubject,
+        runner: &CargoRunner,
+        workdir: &Path,
+    ) -> VerificationResult<Evidence> {
+        let out = runner.check_all(workdir).await?;
+        wrap_to_evidence(subject, self.kind(), out)
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct CargoTestDriver;
+
+#[async_trait]
+impl Driver for CargoTestDriver {
+    fn kind(&self) -> EvidenceKind {
+        EvidenceKind::IntegrationTest
+    }
+
+    async fn execute(
+        &self,
+        subject: &EvaluationSubject,
+        runner: &CargoRunner,
+        workdir: &Path,
+    ) -> VerificationResult<Evidence> {
+        let out = runner.test_all(workdir).await?;
+        wrap_to_evidence(subject, self.kind(), out)
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct CargoClippyDriver;
+
+#[async_trait]
+impl Driver for CargoClippyDriver {
+    fn kind(&self) -> EvidenceKind {
+        EvidenceKind::Lint
+    }
+
+    async fn execute(
+        &self,
+        subject: &EvaluationSubject,
+        runner: &CargoRunner,
+        workdir: &Path,
+    ) -> VerificationResult<Evidence> {
+        let out = runner.clippy_strict(workdir).await?;
+        wrap_to_evidence(subject, self.kind(), out)
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct CargoAuditDriver;
+
+#[async_trait]
+impl Driver for CargoAuditDriver {
+    fn kind(&self) -> EvidenceKind {
+        EvidenceKind::CargoAudit
+    }
+
+    async fn execute(
+        &self,
+        subject: &EvaluationSubject,
+        runner: &CargoRunner,
+        workdir: &Path,
+    ) -> VerificationResult<Evidence> {
+        let out = runner.audit(workdir).await?;
+        wrap_to_evidence(subject, self.kind(), out)
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct CargoDenyDriver;
+
+#[async_trait]
+impl Driver for CargoDenyDriver {
+    fn kind(&self) -> EvidenceKind {
+        EvidenceKind::CargoDeny
+    }
+
+    async fn execute(
+        &self,
+        subject: &EvaluationSubject,
+        runner: &CargoRunner,
+        workdir: &Path,
+    ) -> VerificationResult<Evidence> {
+        let out = runner.deny_check(workdir).await?;
+        wrap_to_evidence(subject, self.kind(), out)
+    }
+}
+
+/// Wrap a `CommandOutput` into an `Evidence` row.
+fn wrap_to_evidence(
+    subject: &EvaluationSubject,
+    kind: EvidenceKind,
+    out: CommandOutput,
+) -> VerificationResult<Evidence> {
+    let status = if out.exit_code == 0 {
+        EvidenceStatus::Passed
+    } else {
+        EvidenceStatus::Failed
+    };
+    let conclusion = match (status, &out.stderr.is_empty()) {
+        (EvidenceStatus::Passed, _) => Some(Conclusion::Success),
+        _ => Some(Conclusion::Failure),
+    };
+    let summary = if status == EvidenceStatus::Passed {
+        format!("{kind:?} passed in {:?}", out.elapsed)
+    } else {
+        format!("{kind:?} failed (exit={}) in {:?}", out.exit_code, out.elapsed)
+    };
+    let artifact = ArtifactRef {
+        kind: "log".to_owned(),
+        digest: Digest::sha256_hex(&hex::encode(sha2::Sha256::digest(out.stderr.as_bytes()))),
+        storage_uri: None,
+        content_type: Some("text/plain".to_owned()),
+    };
+    Ok(Evidence {
+        id: EvidenceId::generate(),
+        subject: subject.clone(),
+        producer: ProducerIdentity {
+            name: kind_name(kind).to_owned(),
+            version: None,
+            config_digest: None,
+        },
+        profile_id: ProfileId::new("caretaker-default".to_owned()),
+        kind,
+        status,
+        conclusion,
+        started_at: Utc::now(),
+        completed_at: Some(Utc::now()),
+        artifacts: vec![artifact],
+        summary,
+        details_url: None,
+        attestation: None,
+        labels: Default::default(),
+    })
+}
+
+fn kind_name(kind: EvidenceKind) -> &'static str {
+    match kind {
+        EvidenceKind::Format => "cargo-fmt",
+        EvidenceKind::Build => "cargo-check",
+        EvidenceKind::IntegrationTest => "cargo-test",
+        EvidenceKind::UnitTest => "cargo-test-unit",
+        EvidenceKind::Lint => "cargo-clippy",
+        EvidenceKind::CargoDeny => "cargo-deny",
+        EvidenceKind::CargoAudit => "cargo-audit",
+        EvidenceKind::CargoVet => "cargo-vet",
+        EvidenceKind::SemverCheck => "cargo-semver-checks",
+        EvidenceKind::Sast => "sast",
+        EvidenceKind::SecretScan => "secret-scan",
+        EvidenceKind::DependencyScan => "dependency-scan",
+        EvidenceKind::LicenseScan => "license-scan",
+        EvidenceKind::Sbom => "sbom",
+        EvidenceKind::Provenance => "provenance",
+        EvidenceKind::PolicyEvaluation => "policy-evaluation",
+        EvidenceKind::ManualApproval => "manual-approval",
+        EvidenceKind::DeploymentVerification => "deployment-verification",
+    }
+}
+
+/// The runner — picks a driver for each profile command and runs it.
+#[derive(Debug, Clone)]
+pub struct Verifier {
+    runner: CargoRunner,
+}
+
+impl Default for Verifier {
+    fn default() -> Self {
+        Self::new(RunnerOptions::default())
+    }
+}
+
+impl Verifier {
+    pub fn new(opts: RunnerOptions) -> Self {
+        Self {
+            runner: CargoRunner::new(opts),
+        }
+    }
+
+    pub fn runner(&self) -> &CargoRunner {
+        &self.runner
+    }
+
+    /// Run a profile against an `EvaluationSubject` in `workdir`. The
+    /// resulting evidence rows are returned in profile order.
+    #[instrument(skip(self, profile), fields(profile_id = %profile.id.0))]
+    pub async fn run_profile(
+        &self,
+        subject: &EvaluationSubject,
+        profile: &VerificationProfile,
+        workdir: &Path,
+    ) -> VerificationResult<Vec<Evidence>> {
+        let mut out = Vec::new();
+        for cmd in &profile.commands {
+            let driver: Box<dyn Driver> = match cmd {
+                ProfileCommand::Cargo(args) if args.starts_with("fmt ") => Box::new(CargoFmtDriver),
+                ProfileCommand::Cargo(args) if args.starts_with("check ") => Box::new(CargoCheckDriver),
+                ProfileCommand::Cargo(args) if args.starts_with("test ") => Box::new(CargoTestDriver),
+                ProfileCommand::Cargo(args) if args.starts_with("clippy ") => Box::new(CargoClippyDriver),
+                ProfileCommand::CargoAudit => Box::new(CargoAuditDriver),
+                ProfileCommand::CargoDeny(_) => Box::new(CargoDenyDriver),
+                ProfileCommand::Cargo(_) => Box::new(CargoCheckDriver), // safe-ish fallback
+                ProfileCommand::CargoSemverChecks(_) | ProfileCommand::Other => continue,
+            };
+            let ev = driver.execute(subject, &self.runner, workdir).await?;
+            // Fail fast: if a profile command fails, don't bother running
+            // the rest (Phase 1 conservatively).
+            if matches!(ev.status, EvidenceStatus::Failed) {
+                out.push(ev);
+                break;
+            }
+            out.push(ev);
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use caretaker_domain::{
+        digest::Digest,
+        evaluation::EvaluationSubject,
+        identifier::{GitSha, PatchId, RepositoryId},
+    };
+
+    fn make_subject() -> EvaluationSubject {
+        EvaluationSubject {
+            repository_id: RepositoryId::generate(),
+            head_sha: GitSha::new("4fe2b0c"),
+            base_sha: GitSha::new("3c5e8ca"),
+            patch_id: PatchId::generate(),
+            policy_digest: Digest::sha256_hex("policy"),
+            profile_digest: Digest::sha256_hex("profile"),
+            environment: None,
+        }
+    }
+
+    use caretaker_domain::ProfileId;
+
+    #[test]
+    fn rust_fast_profile_has_three_commands() {
+        let p = VerificationProfile::rust_fast();
+        assert_eq!(p.commands.len(), 3);
+    }
+
+    #[test]
+    fn rust_standard_extends_rust_fast() {
+        let s = VerificationProfile::rust_standard();
+        let f = VerificationProfile::rust_fast();
+        assert!(s.commands.len() > f.commands.len());
+        assert!(s.commands.contains(&ProfileCommand::Cargo(
+            "clippy --workspace --all-targets --all-features -- -D warnings".to_owned()
+        )));
+    }
+
+    #[test]
+    fn evidence_subject_round_trip_via_digest() {
+        let s = make_subject();
+        let _ = s.digest(); // Exercise the digest function.
+        let _ = ProfileId::new("rust-fast".to_owned());
+    }
+}

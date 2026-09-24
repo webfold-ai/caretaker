@@ -1,0 +1,21 @@
+[package]
+name = "caretaker-merge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Merge-candidate engine skeleton — one merge per repo at a time, candidate build + race control. Full implementation lands in Phase 2."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+caretaker-forge = { path = "../caretaker-forge" }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+parking_lot = { workspace = true }
+tokio = { workspace = true }

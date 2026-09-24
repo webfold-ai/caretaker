@@ -1,0 +1,31 @@
+[package]
+name = "caretaker-cargo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Cargo manifest/lockfile manager — minimal-diff patches via `cargo update --precise`, worktree-backed, format-preserving."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+duct = { workspace = true }
+wait-timeout = { workspace = true }
+tempfile = "3"
+sha2 = { workspace = true }
+hex = { workspace = true }
+walkdir = "2"
+once_cell = { workspace = true }
+parking_lot = { workspace = true }
+regex = { workspace = true }

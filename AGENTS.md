@@ -1,0 +1,86 @@
+# caretaker — agent rules
+
+This file is the **only** AGENTS.md that controls the whole `caretaker` workspace.
+Sub-crates do not define their own AGENTS.md. Conventions here are *strict* and
+over-ride convention everywhere else.
+
+## Workspace conventions
+
+- **Edition 2021, MSRV 1.81.** All members pin `version.workspace = true`,
+  `edition.workspace = true`, `rust-version.workspace = true`.
+- **Ptyktos.* dependency style.** `sangsec` and `sangdb` come from `git = https://github.com/Ptyktos/…`.
+  `hashtrinity` from `gitlab.tas.twn.network`. Do **not** mix git and path
+  sources for the same crate — Cargo would compile two copies.
+- **No `unsafe`.** Anywhere. Every safe alternative is acceptable.
+- **No `unwrap`/`expect` in production code.** Library code returns `Result<T, …>`;
+  binary code may `expect`. Tests may `unwrap`. Library code may `unwrap` in
+  `debug_assert!` only.
+- **Errors carry context.** `thiserror` for library errors, `anyhow` for binaries,
+  `tracing::instrument(err)` at the entry of every fallible public function.
+- **No `tokio::spawn` inside a library.** Libraries return `impl Future`; only the
+  daemon binary schedules work.
+- **No `println!` in libraries.** Use `tracing`.
+- **Identifiers are typed.** A change id is a `ChangeId`, an evaluation subject is
+  an `EvaluationSubject`; `String` is not allowed at API boundaries.
+- **All persistence shapes are first declared in `caretaker-domain`.** Other crates
+  reference them; only `migrations/` and `caretaker-evidence` own the SQL.
+
+## Anti-patterns (memory of burned time)
+
+- **Do not write your own Cargo resolver.** `cargo update -p … --precise …` and
+  `cargo metadata --locked --format-version 1` are the only legal ways to resolve.
+- **Do not re-implement SemVer / lockfile validation.** `toml_edit` parses manifests;
+  `toml` parses `Cargo.toml`/`Cargo.lock`; `serde_json` parses `cargo metadata`'s JSON.
+- **Do not scrape crates.io HTML.** Use the JSON API (`https://crates.io/api/v1/crates/{name}`).
+- **Do not use a single omnipotent bot token.** Service principals are separated
+  (`forge-status-writer`, `merge-queue-controller`, `policy-evaluator`, etc. —
+  see `docs/security-policy.md`).
+- **Do not store GitHub PR / GitLab MR IDs as the primary key.** The canonical key
+  is `ChangeId`; native ids are mutable bindings.
+- **Do not trust a webhook as the only source of truth.** Every active repo is
+  reconciled on a schedule.
+- **Do not let `release-plz` and `cargo-release` race the same repo.** Pick one as
+  primary per repo; the other is a manual fallback only.
+- **Do not give AI agents merge authority.** Propose; human approves; daemon merges.
+
+## Ptyktos rung alignment
+
+- **Inference and training are not the work here.** Reuse existing Ptyktos primitives
+  rather than re-deriving them — `sangsec` for detection, `hashtrinity` for crypto /
+  encoding, `sangdb` for the long-term store. Do not import fold/fold/* primitives
+  that pull the ML stack into this binary.
+- **No Python glue.** Service plane stays Rust; Python tooling (if ever) is a
+  one-shot caller that delegates to the daemon HTTP API.
+
+## Verification (rank 0 before merge)
+
+| Cmd | Required for merge |
+|---|---|
+| `cargo fmt --all -- --check` | Yes |
+| `cargo check --workspace --all-targets --quiet` | Yes |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Yes |
+| `cargo test --workspace --quiet` | Yes |
+| `cargo deny check advisories` | Yes |
+
+## Floor (rank 0)
+
+Never edit/write anything whose path contains `.env`, `.pem`, `.key`, `.p12`,
+`.pfx`, `credentials`, `secrets/`, `.ssh/`, `.aws/`, `.gnupg/`, `.git/`,
+`.claude/`, `.agents/`, `.config/opencode`. Never rebase `--force`. Never
+run `cargo clean`. Never commit a token / private key / webhook secret.
+
+## The anti-loop rule
+
+A class of solution that failed once is never re-proposed. Three failed attempts
+on one problem end the attempts and report the boundary. No credential reads; no
+heuristic merge; no per-crate licence exemptions; no overlooking of the
+`migrations/` floor.
+
+## Read order for any task
+
+1. `docs/architecture.md` (the model)
+2. `docs/capability-map.md` (what you own)
+3. `docs/plan-format.md` (the contract a planner emits)
+4. `docs/security-policy.md` (the floor on merge authority)
+5. Then check whether the function you need already exists in `caretaker-domain`,
+   `caretaker-cargo`, `caretaker-datasource`, or `caretaker-verification`.

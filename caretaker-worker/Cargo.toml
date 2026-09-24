@@ -1,0 +1,30 @@
+[package]
+name = "caretaker-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Sandboxed patch generation — isolated worktree + Cargo edit + minimal diff capture. Tool-call policy from sangsec::toolpolicy."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+caretaker-cargo = { path = "../caretaker-cargo" }
+caretaker-planner = { path = "../caretaker-planner" }
+
+# sangsec: tool-call policy for the commands the worker spawns.
+sangsec = { workspace = true }
+
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+parking_lot = { workspace = true }
+once_cell = { workspace = true }
+tempfile = "3"
+tokio = { workspace = true }

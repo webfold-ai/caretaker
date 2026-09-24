@@ -1,0 +1,20 @@
+[package]
+name = "caretaker-forge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Forge-agnostic change lifecycle trait — adapters translate provider APIs into canonical lifecycle events."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+http = { workspace = true }
+reqwest = { workspace = true }

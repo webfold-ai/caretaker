@@ -1,0 +1,26 @@
+[package]
+name = "caretaker-evidence"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Evidence / artifact store client + retention policy. Persists Evidence rows and their referenced artifacts."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+parking_lot = { workspace = true }
+tokio = { workspace = true }
+
+[features]
+default = []
+object-store = []
+# `sqlite` feature exists as a marker; rusqlite is not pulled in this slice.
+sqlite = []

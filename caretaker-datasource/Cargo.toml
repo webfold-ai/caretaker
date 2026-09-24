@@ -1,0 +1,30 @@
+[package]
+name = "caretaker-datasource"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Datasource adapters — crates.io / private Cargo / RustSec / OSV / Git refs / OCI registries."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+caretaker-cargo = { path = "../caretaker-cargo" }
+
+async-trait = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+reqwest = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+once_cell = { workspace = true }
+parking_lot = { workspace = true }
+
+[features]
+default = []
+private-cargo = []

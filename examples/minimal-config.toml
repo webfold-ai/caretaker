@@ -1,0 +1,115 @@
+# Minimum caretaker policy — for a fleet of internal Rust services.
+
+# This file ships with the daemon; tenant / repo overrides live in
+# `<repo>/.caretaker/policy.toml`.
+#
+# The schema is enforced by `caretaker-policy` (TOML + validator).
+# Unknown keys are rejected at load time.
+
+[meta]
+schema = "caretaker-policy/v1"
+name   = "fleet-rust-service-default"
+description = "Defaults for non-critical internal Rust services."
+
+[enrolment]
+match = [
+    { kind = "rust-service", lifecycle = "active" },
+    { kind = "rust-cli",     lifecycle = "active" },
+    { kind = "rust-library", lifecycle = "active" },
+]
+
+[managers.cargo]
+enabled = true
+runners = ["cargo-update", "cargo-metadata"]
+manifest_paths = ["Cargo.toml"]
+lockfile_paths  = ["Cargo.lock"]
+respect_patches = true
+respect_replaces = true
+
+[managers.rust-toolchain]
+enabled = true
+files   = ["rust-toolchain.toml", "rust-toolchain"]
+
+[managers.actions-gitea]
+enabled  = true
+provider = "gitea"
+
+[managers.actions-github]
+enabled  = true
+provider = "github"
+
+# Phase 2 capability — listed here for forward-compatibility. The daemon
+# ignores capabilities marked `phase = 2` unless `caretaker.policy.allow_phase2`
+# is enabled in this tenant.
+[managers.gitlab-ci]
+enabled = false
+phase   = 2
+files   = [".gitlab-ci.yml"]
+
+# Phase 2 capability.
+[managers.dockerfile]
+enabled = false
+phase   = 2
+
+[datasource.crates-io]
+kind     = "crates-io"
+endpoint = "https://crates.io"
+cache_ttl_seconds   = 300
+negative_cache_ttl  = 3600
+respect_yanked      = true
+minimum_release_age_days = 1
+
+[datasource.private-cargo]
+kind     = "git-tag"
+# Per-repo credential overrides; here is the tenant default.
+endpoint = "https://cargo.example.internal"
+credential_ref = "op://prod/cargo-registry-read/token"
+
+[datasource.advisories]
+sources = ["rustsec", "osv"]
+
+[verification]
+default_profile = "rust-standard"
+profiles.rust-fast     = { commands = [
+    "cargo fmt --all -- --check",
+    "cargo check --workspace --all-targets --all-features",
+    "cargo deny check advisories bans licenses sources",
+] }
+profiles.rust-standard = { commands = [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+    "cargo test --workspace --all-features",
+    "cargo deny check advisories bans licenses sources",
+] }
+
+[automerge]
+allow = [
+    { update_types = ["patch"], direct = true,  required_checks = ["rust-fast"], release_age_days_min = 7 },
+    { update_types = ["patch"], direct = false, required_checks = ["rust-fast"], release_age_days_min = 14 },
+]
+deny = [
+    { update_types = ["major"] },
+    { dependency_roles = ["proc-macro", "native-ffi", "tls", "crypto", "allocator"] },
+    { advisory_severity_at_or_above = "high" },
+]
+
+[schedule]
+update_window  = "weekends"
+blackout_windows = [
+    { start = "2026-12-20T00:00:00Z", end = "2027-01-05T00:00:00Z", reason = "freeze" },
+]
+
+[concurrency]
+global_max_open_changes = 200
+per_repo_max_open       = 6
+
+[exceptions]
+default_expiry_days = 30
+require_security_approver = false
+require_owner           = true
+
+[merge]
+strategy                 = "candidate-merge-queue"
+allow_force_push         = false
+require_signed_commits   = true
+protect_branches         = ["main", "master", "release/*"]

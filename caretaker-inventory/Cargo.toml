@@ -1,0 +1,28 @@
+[package]
+name = "caretaker-inventory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Repository inventory, classification, tiering, and ownership records — the durable record the planner walks."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+caretaker-forge = { path = "../caretaker-forge" }
+caretaker-cargo = { path = "../caretaker-cargo" }
+
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+walkdir = "2"
+once_cell = { workspace = true }
+parking_lot = { workspace = true }
+tempfile = "3"
+
+[features]
+default = []
+gh-mock-replay = []

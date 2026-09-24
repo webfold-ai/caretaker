@@ -1,0 +1,25 @@
+[package]
+name = "caretaker-dashboard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Web dashboard — minimal axum handler surface for fleet inventory and per-repo dependency views."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+caretaker-inventory = { path = "../caretaker-inventory" }
+caretaker-forge = { path = "../caretaker-forge" }
+caretaker-planner = { path = "../caretaker-planner" }
+
+axum = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+parking_lot = { workspace = true }
+tokio = { workspace = true }

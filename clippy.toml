@@ -1,0 +1,7 @@
+allow-comparison-to-zero = false
+allow-dbg-in-tests = false
+allow-expect-in-consts = false
+allow-expect-in-tests = false
+allow-mixed-uninlined-format-args = false
+allow-one-hash-in-raw-strings = false
+allow-panic-in-tests = false

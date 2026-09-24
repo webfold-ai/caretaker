@@ -1,0 +1,34 @@
+# Build artifacts
+target/
+**/target/
+
+**/*.rs.bk
+**/*.pdb
+
+# Editor / IDE
+.vscode/
+.idea/
+*.iml
+
+# Logs and temp
+*.log
+*.tmp
+.DS_Store
+
+# Local secret stores
+.env
+.env.*
+!.env.example
+*.local.toml
+
+# Cargo registry and build artifacts
+
+# Generated migrations stub
+.cargo/
+
+# Orca / Ptyktos runtime
+.agent-work/
+scratch/
+
+# Test fixtures that should never reach origin
+fixtures/private/

@@ -1,0 +1,170 @@
+//! Normalised evidence — the unit of work the daemon produces against
+//! an `EvaluationSubject`.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::digest::Digest;
+use crate::evaluation::ProfileId;
+
+/// The producer of an `Evidence` — who measured it. Bot identities are
+/// service principals, never human; human approvals are captured as a
+/// distinct evidence kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProducerIdentity {
+    pub name: String,
+    pub version: Option<String>,
+    pub config_digest: Option<Digest>,
+}
+
+/// A pointer to an artifact that accompanies an `Evidence` (SARIF, JUnit,
+/// SBOM, `cargo audit` JSON, etc.).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactRef {
+    pub kind: String,
+    pub digest: Digest,
+    pub storage_uri: Option<String>,
+    pub content_type: Option<String>,
+}
+
+/// A pointer to a signed attestation (Sigstore bundle, in-toto layout).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttestationRef {
+    pub kind: String,
+    pub digest: Digest,
+    pub signature_uri: Option<String>,
+}
+
+/// The kind of work that produced this evidence. The set is fixed — adding
+/// a new kind is a schema migration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceKind {
+    /// Plain build.
+    Build,
+    /// Unit tests.
+    UnitTest,
+    /// Integration tests.
+    IntegrationTest,
+    /// Static lint / format check.
+    Lint,
+    /// `cargo fmt --check`.
+    Format,
+    /// `cargo deny check …`.
+    CargoDeny,
+    /// `cargo audit` (RustSec / OSV).
+    CargoAudit,
+    /// `cargo vet` audit coverage check.
+    CargoVet,
+    /// `cargo semver-checks` library release compatibility.
+    SemverCheck,
+    /// Static analysis / SAST.
+    Sast,
+    /// Secret scanning.
+    SecretScan,
+    /// Dependency graph scan (e.g., `cargo machete`, unused-deps).
+    DependencyScan,
+    /// License report (e.g., `cargo deny licenses`).
+    LicenseScan,
+    /// SBOM (CycloneDX or SPDX).
+    Sbom,
+    /// in-toto/SLSA provenance.
+    Provenance,
+    /// Generic policy-evaluation result.
+    PolicyEvaluation,
+    /// Human approval captured by a code-owner / release manager.
+    ManualApproval,
+    /// A deployment / post-merge verification.
+    DeploymentVerification,
+}
+
+/// The status of an evidence run. `Failed` ≠ `InfrastructureError`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceStatus {
+    Pending,
+    Running,
+    Passed,
+    Failed,
+    Neutral,
+    Skipped,
+    Cancelled,
+    TimedOut,
+    InfrastructureError,
+}
+
+impl Default for EvidenceStatus {
+    fn default() -> Self {
+        Self::Pending
+    }
+}
+
+impl EvidenceStatus {
+    pub fn is_terminal(self) -> bool {
+        !matches!(self, Self::Pending | Self::Running)
+    }
+
+    pub fn counts_as_passed(self) -> bool {
+        matches!(self, Self::Passed | Self::Skipped)
+    }
+}
+
+/// The conclusion of an evidence run. Optional because `InfrastructureError`
+/// does not imply "code is wrong."
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Conclusion {
+    Success,
+    Failure,
+    Neutral,
+    /// GitHub-compatible "action_required" — the run succeeded but a human
+    /// action is needed.
+    ActionRequired,
+    /// GitHub-compatible "stale" — the evidence is no longer current.
+    Stale,
+}
+
+/// The evidence record itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Evidence {
+    pub id: crate::identifier::EvidenceId,
+    pub subject: crate::evaluation::EvaluationSubject,
+    pub producer: ProducerIdentity,
+    pub profile_id: ProfileId,
+    pub kind: EvidenceKind,
+    pub status: EvidenceStatus,
+    pub conclusion: Option<Conclusion>,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub artifacts: Vec<ArtifactRef>,
+    pub summary: String,
+    pub details_url: Option<Url>,
+    pub attestation: Option<AttestationRef>,
+    pub labels: BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passed_is_terminal() {
+        assert!(EvidenceStatus::Passed.is_terminal());
+        assert!(EvidenceStatus::Failed.is_terminal());
+        assert!(EvidenceStatus::InfrastructureError.is_terminal());
+        assert!(!EvidenceStatus::Running.is_terminal());
+        assert!(!EvidenceStatus::Pending.is_terminal());
+    }
+
+    #[test]
+    fn skipped_counts_as_passed() {
+        assert!(EvidenceStatus::Skipped.counts_as_passed());
+        assert!(EvidenceStatus::Passed.counts_as_passed());
+        assert!(!EvidenceStatus::Neutral.counts_as_passed());
+        assert!(!EvidenceStatus::Failed.counts_as_passed());
+        assert!(!EvidenceStatus::InfrastructureError.counts_as_passed());
+    }
+}
