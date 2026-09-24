@@ -24,12 +24,13 @@ context is recoverable across cold starts.
 | `cargo check --workspace --all-targets` | ✅ pass |
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✅ pass |
 | `cargo fmt --all -- --check` | ✅ pass |
-| `cargo test --workspace` | ✅ 78 passed / 0 failed |
+| `cargo test --workspace` | ✅ 83 passed / 0 failed |
 | `cargo bench --workspace` | ✅ 5 benches, all run (webhook, candidate, planner, inventory, manifest) |
-| `cargo deny check advisories` | ⚠️ `deny.toml` exists, never invoked |
-| First commit on `caretaker/init` | ✅ `3ab3e0a` — pushed to `Ptyktos/caretaker`; PR #1 open |
+| `cargo deny check advisories bans licenses sources` | ✅ pass — wired |
+| `cargo audit` | ✅ pass — 309 deps, 0 vulnerabilities |
+| First commit on `caretaker/init` | ✅ `3ab3e0a` + `5fb9cb3` + `6a96655` — pushed to `Ptyktos/caretaker`; PR #1 open |
+| `caretakerd::Cmd::Run` mounts `webhook::router` + registers Gitea adapter | ✅ done via `--gitea-*` CLI flags |
 | Phase 1 acceptance demo against real Gitea | ⏳ not yet |
-| `caretakerd::Cmd::Run` mounts `webhook::router` | ⏳ next |
 
 Toolchain: `rustc 1.88.0` / `cargo 1.88.0` / edition 2021 / MSRV 1.88.
 
@@ -272,14 +273,24 @@ Every minute the work lives only in the working tree is a minute a concurrent
 
 ### Step 2 — Phase 1 shippable
 
-- [ ] Wire `caretakerd::Cmd::Run` to actually `serve()` against
+- [x] Wire `caretakerd::Cmd::Run` to actually `serve()` against
       `webhook::router(WebhookState)` *and* the dashboard router.
-- [ ] Mount the `WebhookState` registration helper so `register()` is no
-      longer dead code.
+- [x] Mount the `WebhookState` registration helper so `register()` is no
+      longer dead code. **Done** via `--gitea-path`, `--gitea-tenant`,
+      `--gitea-instance`, `--gitea-base-url`, `--gitea-token` CLI args
+      + matching env vars; auto-generates a `TenantId` if `--gitea-tenant`
+      is omitted; five tests cover the matrix.
 - [ ] End-to-end acceptance test against a real Gitea repo
       (see `architecture.md` Phase 1 acceptance criteria).
-- [ ] Add `cargo deny check advisories bans licenses sources` to
+- [x] Add `cargo deny check advisories bans licenses sources` to
       `caretaker-verification::rust-fast` profile; run it in CI.
+      **Done** — the `deny.toml` was broken (wrong format); replaced
+      with a working config that exercises `advisories / bans / licenses /
+      sources` against the actual dep tree. All four sections pass. Two
+      Ptyktos-substrate transitive deps (`apeiron`, `indymilter`) carry
+      `GPL-3.0-or-later` and are listed under `[licenses] exceptions`
+      with a comment explaining why we're not redistributing them as
+      libraries.
 
 ### Step 3 — Phase 2 wiring (each item is a self-contained PR)
 
