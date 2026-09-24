@@ -19,6 +19,7 @@ use caretaker_domain::{identifier::RepositoryId, BranchName, GitSha, ProviderKin
 
 pub mod classify;
 pub mod policy_assignment;
+pub mod tier;
 
 #[derive(Debug, Error)]
 pub enum InventoryError {
