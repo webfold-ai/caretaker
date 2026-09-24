@@ -31,16 +31,44 @@ use serde::Serialize;
 use caretaker_domain::TenantId;
 use caretaker_forge::{ForgeAdapter, NormalisedEvent};
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct WebhookState {
     pub tenant_by_path: Arc<RwLock<BTreeMap<String, TenantId>>>,
     pub adapters_by_path: Arc<RwLock<BTreeMap<String, Arc<dyn ForgeAdapter>>>>,
     pub delivered: Arc<parking_lot::Mutex<u64>>,
+    /// Threat-intel state (replay guard + rate limiter + path guard).
+    /// Phase 1: optional — `Option` lets the test paths skip it.
+    /// Phase 2: always populated by `caretakerd::run`.
+    pub threat_intel: Arc<crate::threats::ThreatIntel>,
 }
 
 impl WebhookState {
+    /// Default-noop constructor for tests. Production wiring uses
+    /// `with_threat_intel` to install the actual guard.
+    #[allow(dead_code)]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            tenant_by_path: Arc::new(RwLock::new(BTreeMap::new())),
+            adapters_by_path: Arc::new(RwLock::new(BTreeMap::new())),
+            delivered: Arc::new(parking_lot::Mutex::new(0)),
+            threat_intel: Arc::new(crate::threats::ThreatIntel::new(
+                std::time::Duration::from_secs(3600),
+                65_536,
+                256,
+                50.0,
+            )),
+        }
+    }
+
+    /// Construct a state with the threat-intel layer wired in. Used
+    /// by `caretakerd::run`; tests default to a no-op threat intel.
+    pub fn with_threat_intel(intel: crate::threats::ThreatIntel) -> Self {
+        Self {
+            tenant_by_path: Arc::new(RwLock::new(BTreeMap::new())),
+            adapters_by_path: Arc::new(RwLock::new(BTreeMap::new())),
+            delivered: Arc::new(parking_lot::Mutex::new(0)),
+            threat_intel: Arc::new(intel),
+        }
     }
 
     pub fn register(&self, path: &str, tenant: TenantId, adapter: Arc<dyn ForgeAdapter>) {
@@ -73,6 +101,28 @@ async fn receive(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    // Threat-intel gate: path validation + replay detection + rate
+    // limit. Run BEFORE the adapter lookup so a flood of bogus paths
+    // doesn't even reach the adapter registry.
+    let delivery_id = headers
+        .get("x-gitea-delivery")
+        .or_else(|| headers.get("x-github-delivery"))
+        .or_else(|| headers.get("x-forgejo-delivery"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    if let Err(rejection) = state.threat_intel.check(&path, delivery_id.as_deref()) {
+        let status = match rejection {
+            crate::threats::ThreatRejection::InvalidPath => StatusCode::NOT_FOUND,
+            crate::threats::ThreatRejection::Replay => StatusCode::UNAUTHORIZED,
+            crate::threats::ThreatRejection::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+        };
+        tracing::warn!(
+            path = %path,
+            rejection = ?rejection,
+            "webhook rejected by threat intel"
+        );
+        return (status, format!("webhook rejected ({})", rejection.status())).into_response();
+    }
     let adapter = {
         let map = state.adapters_by_path.read();
         map.get(&path).cloned()

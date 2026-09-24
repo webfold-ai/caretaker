@@ -24,6 +24,7 @@ use caretaker_domain::authorize::Authorizer;
 use caretaker_domain::TenantId;
 use caretaker_policy::CedarStubAuthorizer;
 
+mod threats;
 mod webhook;
 use webhook::{router as webhook_router, WebhookState};
 
@@ -127,7 +128,23 @@ async fn run(bind: String, reconcile_interval_seconds: u64, forge: RunForgeConfi
         "authorizer ready"
     );
 
-    let webhook_state = WebhookState::new();
+    let webhook_state = WebhookState::with_threat_intel(crate::threats::ThreatIntel::new(
+        // Replay window: 1 hour. A webhook that arrives twice within
+        // 1 hour is a replay attempt; either the forge duplicated
+        // (rare) or an adversary captured and re-delivered (common).
+        std::time::Duration::from_secs(3600),
+        // Replay-guard capacity: 64k entries. Each entry is a delivery
+        // id (string) + timestamp; ~64 bytes per entry → ~4 MiB cap.
+        65_536,
+        // Rate-limit burst: 256 deliveries per forge. That's enough
+        // for a busy forge's webhook burst (push event = ~50 / sec on
+        // the busiest Gitea deployments) without capping the legitimate
+        // delivery rate.
+        256,
+        // Refill: 50 tokens/sec/forge. ~3k deliveries / min / forge;
+        // sustained above that, the bucket drains and we 429.
+        50.0,
+    ));
     register_forge_adapter(&webhook_state, &forge)?;
 
     // Build the merge-candidate engine with the active authorizer. The
