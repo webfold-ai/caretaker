@@ -9,6 +9,7 @@
 #![deny(rust_2018_idioms)]
 #![warn(missing_debug_implementations)]
 
+pub mod authorize;
 pub mod change;
 pub mod dependency;
 pub mod digest;
@@ -21,6 +22,7 @@ pub mod identifier;
 pub mod lifecycle;
 pub mod policy;
 pub mod queue;
+pub mod redact;
 pub mod review;
 
 pub use change::{

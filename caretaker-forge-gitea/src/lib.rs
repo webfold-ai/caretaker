@@ -73,7 +73,7 @@ type HmacSha256 = Hmac<Sha256>;
 ///
 /// Multiple adapter instances live in the same daemon process; the
 /// `Arc<Client>` is shared and connection-pooled.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GiteaAdapter {
     inner: Arc<GiteaAdapterInner>,
 }
@@ -83,12 +83,30 @@ struct GiteaAdapterInner {
     instance: String,
     base_url: url::Url,
     /// Bearer token. Never logged; redacted before any error string.
+    /// Custom Debug impl below redacts the token field.
     bearer_token: String,
     /// Provider variant label (gitea / forgejo). Detected from
     /// `X-Forgejo-Event` header presence.
     variant: Variant,
     /// Cache of the most recent `/version` response.
     http: Client,
+}
+
+// Custom Debug that redacts the bearer token — `derive(Debug)` on a
+// struct containing a credential is the canonical way to leak it via
+// `dbg!()` or any `tracing` field formatter that uses `Debug`.
+impl std::fmt::Debug for GiteaAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GiteaAdapter")
+            .field("instance", &self.inner.instance)
+            .field("base_url", &self.inner.base_url)
+            .field("variant", &self.inner.variant)
+            .field(
+                "bearer_token",
+                &caretaker_domain::redact::redact_token(&self.inner.bearer_token),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

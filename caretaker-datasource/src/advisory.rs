@@ -26,17 +26,33 @@ use crate::{
 
 const OSV_API_BASE: &str = "https://api.osv.dev/v1";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OsvDatasource {
     inner: Arc<Inner>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Inner {
     http: Client,
     base_url: String,
     /// Optional GitHub token to lift rate limits. Empty = anonymous.
+    /// Debug is implemented manually below to redact the token.
     github_token: Option<String>,
+}
+
+// Custom Debug that redacts the GitHub token — `derive(Debug)` on a
+// struct containing a credential is the canonical way to leak it via
+// `dbg!()` or any `tracing` field formatter that uses `Debug`.
+impl std::fmt::Debug for OsvDatasource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OsvDatasource")
+            .field("base_url", &self.inner.base_url)
+            .field(
+                "github_token",
+                &caretaker_domain::redact::redact_optional_token(&self.inner.github_token),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for OsvDatasource {

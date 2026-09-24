@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+pub mod authorize;
 pub mod waiver;
 
 use std::collections::BTreeSet;

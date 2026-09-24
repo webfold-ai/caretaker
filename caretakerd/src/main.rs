@@ -209,13 +209,33 @@ fn print_info() -> Result<()> {
 
 /// Configurable forge adapters wired in by `caretakerd run`. Phase 1: Gitea
 /// only. Phase 2 adds GitHub + GitLab the same way.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct RunForgeConfig {
     gitea_path: String,
     gitea_tenant: Option<String>,
     gitea_instance: String,
     gitea_base_url: Option<String>,
+    /// Bearer token. Debug redaction below; never logged in any tracing
+    /// formatter.
     gitea_token: Option<String>,
+}
+
+// Custom Debug that redacts the Gitea bearer token. Without this,
+// `dbg!(&forge)` or `tracing::debug!(?forge)` would print the token in
+// cleartext. The redactor lives in `caretaker_domain::redact`.
+impl std::fmt::Debug for RunForgeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunForgeConfig")
+            .field("gitea_path", &self.gitea_path)
+            .field("gitea_tenant", &self.gitea_tenant)
+            .field("gitea_instance", &self.gitea_instance)
+            .field("gitea_base_url", &self.gitea_base_url)
+            .field(
+                "gitea_token",
+                &caretaker_domain::redact::redact_optional_token(&self.gitea_token),
+            )
+            .finish()
+    }
 }
 
 fn register_forge_adapter(webhook_state: &webhook::WebhookState, forge: &RunForgeConfig) -> Result<()> {
