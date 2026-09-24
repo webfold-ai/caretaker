@@ -18,6 +18,7 @@ caretaker-domain = { path = "../caretaker-domain" }
 caretaker-forge = { path = "../caretaker-forge" }
 caretaker-forge-gitea = { path = "../caretaker-forge-gitea" }
 caretaker-forge-github = { path = "../caretaker-forge-github" }
+caretaker-merge = { path = "../caretaker-merge" }
 caretaker-policy = { path = "../caretaker-policy" }
 
 tokio = { workspace = true }

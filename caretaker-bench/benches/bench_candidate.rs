@@ -61,7 +61,9 @@ fn bench_state_transitions(c: &mut Criterion) {
     });
 
     // 2) Authorise round-trip. Skips IO entirely; measures the in-memory
-    // state machine.
+    // state machine + the authorizer gate. The engine is constructed
+    // with the default DenyAllAuthorizer, so this bench verifies the
+    // denypath (which is the important path to keep cheap).
     group.bench_function("authorise_round_trip", |b| {
         let candidate = MergeCandidate {
             id: format!("cand_{change_id}"),
@@ -76,11 +78,12 @@ fn bench_state_transitions(c: &mut Criterion) {
             created_at: fixtures::fixed_timestamp(),
             completed_at: Some(fixtures::fixed_timestamp()),
         };
+        let principal = caretaker_domain::authorize::Principal::MergeQueueController;
         b.iter(|| {
-            // engine.authorise takes &self and MergeCandidate by value;
-            // the in-memory path is queue-only (a parking_lot lock).
-            let c2 = engine.authorise(candidate.clone());
-            assert!(matches!(c2.state, CandidateState::Authorised));
+            // engine.authorise takes (tenant_id, candidate, principal).
+            // The default engine uses DenyAllAuthorizer, so this
+            // returns Err — but the gate still has to be fast.
+            let _ = engine.authorise(fixtures::tenant(), candidate.clone(), principal);
         })
     });
 

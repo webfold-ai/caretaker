@@ -38,7 +38,7 @@ use thiserror::Error;
 use tracing::{debug, instrument};
 
 use caretaker_domain::{
-    identifier::{ChangeId, RepositoryId},
+    identifier::{ChangeId, RepositoryId, TenantId},
     queue::MergeMethod,
 };
 
@@ -63,6 +63,23 @@ pub enum CandidateError {
 }
 
 pub type CandidateResult<T> = std::result::Result<T, CandidateError>;
+
+/// Errors that can surface from `CandidateEngine::authorise` /
+/// `authorise_merge`. The `Denied` variant carries enough context to
+/// tell the operator *which principal* was refused and *why* — the
+/// tier-0 deny-list reason, the static-allowlist reason, or the
+/// deny-all sentinel's blanket refusal.
+#[derive(Debug, Error)]
+pub enum MergeAuthoriseError {
+    #[error("merge denied for {principal}: {reason}")]
+    Denied { principal: String, reason: String },
+
+    #[error("authorizer internal: {0}")]
+    Authorizer(String),
+
+    #[error("no change id on candidate: {0}")]
+    NoChangeId(String),
+}
 
 /// A persisted merge-candidate record. Stored per-repository; the
 /// `state` is the engine's projection of the actual git state.
@@ -130,14 +147,44 @@ pub struct CandidateOutcome {
 }
 
 /// The merge-candidate engine.
-#[derive(Debug)]
 pub struct CandidateEngine {
     queue: std::sync::Arc<RepositoryQueue>,
+    authorizer: std::sync::Arc<dyn caretaker_domain::authorize::Authorizer>,
+}
+
+impl std::fmt::Debug for CandidateEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CandidateEngine")
+            .field("queue", &self.queue)
+            .field("authorizer_policy_digest", &self.authorizer.policy_digest())
+            .finish_non_exhaustive()
+    }
 }
 
 impl CandidateEngine {
     pub fn new(queue: std::sync::Arc<RepositoryQueue>) -> Self {
-        Self { queue }
+        // Deny-by-default until a real authorizer is injected. The
+        // `with_authorizer` constructor is what production wiring uses;
+        // this default keeps the unit tests honest (every test that calls
+        // authorise() will fail unless it wires an authorizer).
+        Self {
+            queue,
+            authorizer: std::sync::Arc::new(caretaker_domain::authorize::DenyAllAuthorizer::new()),
+        }
+    }
+
+    /// Inject an `Authorizer`. Production wiring passes the loaded
+    /// `CedarStubAuthorizer` (Phase 1) or compiled Cedar engine (Phase 3).
+    pub fn with_authorizer(
+        queue: std::sync::Arc<RepositoryQueue>,
+        authorizer: std::sync::Arc<dyn caretaker_domain::authorize::Authorizer>,
+    ) -> Self {
+        Self { queue, authorizer }
+    }
+
+    /// The active authorizer (for tests + future telemetry).
+    pub fn authorizer(&self) -> &dyn caretaker_domain::authorize::Authorizer {
+        self.authorizer.as_ref()
     }
 
     /// Build a candidate locally and capture its SHA.
@@ -209,12 +256,78 @@ impl CandidateEngine {
 
     /// Authorise a candidate for merge. The caller is responsible for
     /// having observed a green evaluation against `candidate.candidate_sha`.
-    pub fn authorise(&self, mut candidate: MergeCandidate) -> MergeCandidate {
+    ///
+    /// This step gates on the injected `Authorizer`: an unauthorised
+    /// merge is a rank-0 floor violation (the architecture doc rule
+    /// "Do not give AI agents merge authority" is enforced here, not
+    /// in policy documents).
+    ///
+    /// Errors from the authorizer are propagated as `MergeAuthoriseError`
+    /// — the caller must handle them. The default behaviour is
+    /// `DenyAllAuthorizer`, which fails closed.
+    pub fn authorise(
+        &self,
+        tenant_id: TenantId,
+        candidate: MergeCandidate,
+        principal: caretaker_domain::authorize::Principal,
+    ) -> Result<MergeCandidate, MergeAuthoriseError> {
+        let mut candidate = candidate;
+        let resource = caretaker_domain::authorize::Resource {
+            tenant_id,
+            repository_id: candidate.repository_id.clone(),
+            change_id: candidate.ordered_change_ids.first().cloned().ok_or_else(|| {
+                MergeAuthoriseError::NoChangeId("candidate has no ordered_change_ids".to_owned())
+            })?,
+        };
+        let verdict = self
+            .authorizer
+            .authorize(
+                principal,
+                caretaker_domain::authorize::Action::ApproveForMerge,
+                &resource,
+            )
+            .map_err(|e| MergeAuthoriseError::Authorizer(e.to_string()))?;
+        if !verdict.is_allowed() {
+            return Err(MergeAuthoriseError::Denied {
+                principal: principal.as_str().to_owned(),
+                reason: verdict.reason,
+            });
+        }
         if candidate.state == CandidateState::Built {
             candidate.state = CandidateState::Tested;
         }
         candidate.state = CandidateState::Authorised;
-        candidate
+        Ok(candidate)
+    }
+
+    /// Perform the actual merge API call. Same gating as `authorise`:
+    /// every merge goes through `Action::Merge`. Tier-0 repositories
+    /// refuse this even for `MergeQueueController` per the Cedar-stub
+    /// tier-0 deny list.
+    pub fn authorise_merge(
+        &self,
+        tenant_id: TenantId,
+        candidate: &MergeCandidate,
+        principal: caretaker_domain::authorize::Principal,
+    ) -> Result<(), MergeAuthoriseError> {
+        let resource = caretaker_domain::authorize::Resource {
+            tenant_id,
+            repository_id: candidate.repository_id.clone(),
+            change_id: candidate.ordered_change_ids.first().cloned().ok_or_else(|| {
+                MergeAuthoriseError::NoChangeId("candidate has no ordered_change_ids".to_owned())
+            })?,
+        };
+        let verdict = self
+            .authorizer
+            .authorize(principal, caretaker_domain::authorize::Action::Merge, &resource)
+            .map_err(|e| MergeAuthoriseError::Authorizer(e.to_string()))?;
+        if !verdict.is_allowed() {
+            return Err(MergeAuthoriseError::Denied {
+                principal: principal.as_str().to_owned(),
+                reason: verdict.reason,
+            });
+        }
+        Ok(())
     }
 
     /// Release the queue entry. Idempotent.
@@ -292,6 +405,164 @@ impl CandidateFreshness {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use caretaker_domain::authorize::Principal;
+    use caretaker_domain::identifier::{ChangeId, RepositoryId, TenantId};
+    use caretaker_policy::CedarStubAuthorizer;
+
+    fn candidate_for_auth_test() -> MergeCandidate {
+        MergeCandidate {
+            id: "cand_test".to_owned(),
+            repository_id: "repo_01CARETAKERBENAUTHTESTREPO0AAAAAA".parse().unwrap(),
+            target_sha: "0".repeat(40),
+            candidate_sha: Some("1".repeat(40)),
+            ordered_change_ids: vec![
+                ChangeId::from_str_loose("chg_01CARETAKERBENAUTHTESTCHG0AAAAAAA").unwrap()
+            ],
+            strategy: MergeStrategy::Synthetic,
+            evaluation_profile: "rust-fast".to_string(),
+            policy_digest: "sha256:0".repeat(8),
+            state: CandidateState::Built,
+            created_at: chrono::Utc::now(),
+            completed_at: Some(chrono::Utc::now()),
+        }
+    }
+
+    fn tenant_for_auth_test() -> TenantId {
+        "tenant_01CARETAKERBENAUTHTESTTENANT0AAAAA".parse().unwrap()
+    }
+
+    #[test]
+    fn default_engine_denies_everything() {
+        // Default `CandidateEngine::new()` uses DenyAllAuthorizer.
+        // Every authorise / authorise_merge call must fail closed.
+        let engine = CandidateEngine::new(std::sync::Arc::new(RepositoryQueue::default()));
+        let candidate = candidate_for_auth_test();
+        let result = engine.authorise(
+            tenant_for_auth_test(),
+            candidate.clone(),
+            Principal::MergeQueueController,
+        );
+        assert!(matches!(result, Err(MergeAuthoriseError::Denied { .. })));
+        let merge_result = engine.authorise_merge(
+            tenant_for_auth_test(),
+            &candidate,
+            Principal::MergeQueueController,
+        );
+        assert!(matches!(merge_result, Err(MergeAuthoriseError::Denied { .. })));
+    }
+
+    #[test]
+    fn cedar_stub_authorizer_allows_queue_controller_to_approve() {
+        let engine = CandidateEngine::with_authorizer(
+            std::sync::Arc::new(RepositoryQueue::default()),
+            std::sync::Arc::new(CedarStubAuthorizer::new()),
+        );
+        let candidate = candidate_for_auth_test();
+        let result = engine.authorise(tenant_for_auth_test(), candidate, Principal::MergeQueueController);
+        assert!(result.is_ok(), "queue controller should be allowed to approve");
+    }
+
+    #[test]
+    fn cedar_stub_authorizer_blocks_agent_proposer_from_approving() {
+        let engine = CandidateEngine::with_authorizer(
+            std::sync::Arc::new(RepositoryQueue::default()),
+            std::sync::Arc::new(CedarStubAuthorizer::new()),
+        );
+        let candidate = candidate_for_auth_test();
+        let result = engine.authorise(tenant_for_auth_test(), candidate, Principal::AgentProposer);
+        assert!(
+            matches!(result, Err(MergeAuthoriseError::Denied { .. })),
+            "agent proposer must be blocked from approving; got {result:?}",
+        );
+    }
+
+    #[test]
+    fn cedar_stub_authorizer_blocks_tier0_merge() {
+        // The Tier-0 deny list must block even the merge-queue-controller.
+        // This is the architecture rule for two-eyes human approval.
+        let authorizer = CedarStubAuthorizer::new();
+        let repo: RepositoryId = "repo_01CARETAKERBENTIER0TEST00000000AAA".parse().unwrap();
+        authorizer.deny_tier0_merge(repo.clone());
+        let engine = CandidateEngine::with_authorizer(
+            std::sync::Arc::new(RepositoryQueue::default()),
+            std::sync::Arc::new(authorizer),
+        );
+        let mut candidate = candidate_for_auth_test();
+        candidate.repository_id = repo;
+        // Approve succeeds for the queue controller.
+        let approved = engine.authorise(
+            tenant_for_auth_test(),
+            candidate.clone(),
+            Principal::MergeQueueController,
+        );
+        assert!(approved.is_ok(), "approval should still work; got {approved:?}");
+        // But the merge itself is refused because the repo is Tier-0.
+        let merge = engine.authorise_merge(
+            tenant_for_auth_test(),
+            &candidate,
+            Principal::MergeQueueController,
+        );
+        assert!(
+            matches!(merge, Err(MergeAuthoriseError::Denied { .. })),
+            "Tier-0 merge must be denied; got {merge:?}"
+        );
+    }
+
+    #[test]
+    fn cedar_stub_authorizer_blocks_security_response_from_merging() {
+        // Security-response-controller fast-tracks its own PRs in
+        // Tier-2/3 only — the allowlist does NOT grant Action::Merge.
+        // A bot that opens an urgent PR for RUSTSEC-… must still hand
+        // off the merge to merge-queue-controller (or to a human).
+        let engine = CandidateEngine::with_authorizer(
+            std::sync::Arc::new(RepositoryQueue::default()),
+            std::sync::Arc::new(CedarStubAuthorizer::new()),
+        );
+        let candidate = candidate_for_auth_test();
+        let merge = engine.authorise_merge(
+            tenant_for_auth_test(),
+            &candidate,
+            Principal::SecurityResponseController,
+        );
+        assert!(
+            matches!(merge, Err(MergeAuthoriseError::Denied { .. })),
+            "security-response-controller must not be allowed to merge"
+        );
+    }
+
+    #[test]
+    fn cedar_stub_authorizer_deny_message_includes_reason() {
+        let authorizer = CedarStubAuthorizer::new();
+        let engine = CandidateEngine::with_authorizer(
+            std::sync::Arc::new(RepositoryQueue::default()),
+            std::sync::Arc::new(authorizer),
+        );
+        let candidate = candidate_for_auth_test();
+        let result = engine.authorise(tenant_for_auth_test(), candidate, Principal::AgentProposer);
+        match result {
+            Err(MergeAuthoriseError::Denied { principal, reason }) => {
+                assert_eq!(principal, "agent-proposer");
+                assert!(
+                    reason.contains("agent-proposer"),
+                    "denial reason should mention the principal; got {reason:?}"
+                );
+            }
+            other => panic!("expected Denied, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn authorise_round_trip_resets_to_authorised_state() {
+        let engine = CandidateEngine::with_authorizer(
+            std::sync::Arc::new(RepositoryQueue::default()),
+            std::sync::Arc::new(CedarStubAuthorizer::new()),
+        );
+        let mut candidate = candidate_for_auth_test();
+        candidate.state = CandidateState::Built;
+        let result = engine.authorise(tenant_for_auth_test(), candidate, Principal::MergeQueueController);
+        let approved = result.expect("authorise succeeds");
+        assert_eq!(approved.state, CandidateState::Authorised);
+    }
 
     #[test]
     fn freshness_stale_detection() {

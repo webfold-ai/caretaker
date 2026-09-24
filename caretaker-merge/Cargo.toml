@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 caretaker-domain = { path = "../caretaker-domain" }
 caretaker-forge = { path = "../caretaker-forge" }
+caretaker-policy = { path = "../caretaker-policy" }
 
 serde = { workspace = true }
 serde_json = { workspace = true }

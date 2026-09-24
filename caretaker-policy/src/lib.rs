@@ -9,6 +9,7 @@
 #![warn(missing_debug_implementations)]
 
 pub mod authorize;
+pub use authorize::CedarStubAuthorizer;
 pub mod waiver;
 
 use std::collections::BTreeSet;

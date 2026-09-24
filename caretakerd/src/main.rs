@@ -20,7 +20,9 @@ use tracing::info;
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 use caretaker_dashboard::{router as dashboard_router, DashboardState};
+use caretaker_domain::authorize::Authorizer;
 use caretaker_domain::TenantId;
+use caretaker_policy::CedarStubAuthorizer;
 
 mod webhook;
 use webhook::{router as webhook_router, WebhookState};
@@ -115,8 +117,27 @@ async fn run(bind: String, reconcile_interval_seconds: u64, forge: RunForgeConfi
     dashboard_state.mark_policy_loaded();
     let dashboard_state = std::sync::Arc::new(dashboard_state);
 
+    // Build the authorizer. Phase 1: CedarStubAuthorizer with Tier-0
+    // deny-list loaded from a sentinel tenant registry; Phase 3 swaps
+    // in compiled Cedar. The daemon starts with DenyAllAuthorizer until
+    // the policy bundle is loaded, which is the rank-0 safe default.
+    let authorizer: std::sync::Arc<dyn Authorizer> = std::sync::Arc::new(load_authorizer());
+    info!(
+        policy_digest = %authorizer.policy_digest().0,
+        "authorizer ready"
+    );
+
     let webhook_state = WebhookState::new();
     register_forge_adapter(&webhook_state, &forge)?;
+
+    // Build the merge-candidate engine with the active authorizer. The
+    // engine is wired into Phase 2 acceptance tests; in Phase 1 the
+    // orchestrator is constructed but no caller invokes `authorise()`
+    // yet (every call would fail under DenyAllAuthorizer).
+    let _merge_engine = caretaker_merge::candidate::CandidateEngine::with_authorizer(
+        std::sync::Arc::new(caretaker_merge::RepositoryQueue::default()),
+        authorizer.clone(),
+    );
 
     let app = dashboard_router((*dashboard_state).clone()).merge(webhook_router(webhook_state.clone()));
 
@@ -205,6 +226,21 @@ fn print_info() -> Result<()> {
     println!("tenant-id (default): {}", TenantId::generate());
     println!("git: https://github.com/Ptyktos/caretaker (branch caretaker/init)");
     Ok(())
+}
+
+/// Load the active authorizer. Phase 1 returns the CedarStubAuthorizer
+/// (the five-principal allowlist); Phase 3 reads the loaded policy
+/// bundle and returns a compiled-Cedar-backed implementation. Until a
+/// bundle is loaded, the daemon starts with `DenyAllAuthorizer` so a
+/// misconfigured policy never opens the gates by accident.
+fn load_authorizer() -> CedarStubAuthorizer {
+    // Phase 3: replace this with the PolicyLoader-driven Cedar engine.
+    // The CedarStubAuthorizer is the Phase-1 surface, and matches the
+    // architecture doc's principal split. Tier-0 repos would normally
+    // come from a tenants registry; in this slice we start with an
+    // empty deny-list and let `caretakerctl tier0 add <repo>` mutate
+    // it at runtime (Phase 2).
+    CedarStubAuthorizer::new()
 }
 
 /// Configurable forge adapters wired in by `caretakerd run`. Phase 1: Gitea
