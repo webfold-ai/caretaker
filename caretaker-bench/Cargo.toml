@@ -1,0 +1,55 @@
+[package]
+name = "caretaker-bench"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Ptyktos-flavoured benchmarks for caretaker — webhook handler, merge-candidate state machine, planner, inventory, cargo manifest parsing. External benchmark is ForgeMark (https://github.com/entireio/forgemark) for forge transport throughput."
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bench]]
+name = "bench_webhook"
+harness = false
+
+[[bench]]
+name = "bench_candidate"
+harness = false
+
+[[bench]]
+name = "bench_planner"
+harness = false
+
+[[bench]]
+name = "bench_inventory"
+harness = false
+
+[[bench]]
+name = "bench_manifest"
+harness = false
+
+[dependencies]
+caretaker-cargo = { path = "../caretaker-cargo" }
+caretaker-datasource = { path = "../caretaker-datasource" }
+caretaker-domain = { path = "../caretaker-domain" }
+caretaker-forge = { path = "../caretaker-forge" }
+caretaker-forge-gitea = { path = "../caretaker-forge-gitea" }
+caretaker-inventory = { path = "../caretaker-inventory" }
+caretaker-merge = { path = "../caretaker-merge" }
+parking_lot = { workspace = true }
+caretaker-planner = { path = "../caretaker-planner" }
+
+criterion = { version = "0.5", features = ["html_reports"] }
+tokio = { workspace = true }
+axum = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+once_cell = { workspace = true }
+chrono = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+url = { workspace = true }
+ulid = { workspace = true }

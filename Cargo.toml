@@ -19,6 +19,7 @@ members = [
     "caretaker-merge",
     "caretaker-evidence",
     "caretaker-dashboard",
+    "caretaker-bench",
 ]
 
 [workspace.package]

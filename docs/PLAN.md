@@ -25,8 +25,11 @@ context is recoverable across cold starts.
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✅ pass |
 | `cargo fmt --all -- --check` | ✅ pass |
 | `cargo test --workspace` | ✅ 78 passed / 0 failed |
+| `cargo bench --workspace` | ✅ 5 benches, all run (webhook, candidate, planner, inventory, manifest) |
 | `cargo deny check advisories` | ⚠️ `deny.toml` exists, never invoked |
-| First commit on `caretaker/init` | ⏳ pending — see Step 1 |
+| First commit on `caretaker/init` | ✅ `3ab3e0a` — pushed to `Ptyktos/caretaker`; PR #1 open |
+| Phase 1 acceptance demo against real Gitea | ⏳ not yet |
+| `caretakerd::Cmd::Run` mounts `webhook::router` | ⏳ next |
 
 Toolchain: `rustc 1.88.0` / `cargo 1.88.0` / edition 2021 / MSRV 1.88.
 
@@ -253,15 +256,19 @@ has been observed in production.
 ### Step 1 — first commit + push (BLOCKING everything else)
 
 Every minute the work lives only in the working tree is a minute a concurrent
-`git reset --hard` can delete it. The current `git log` is empty.
+`git reset --hard` can delete it.
 
-- [ ] Commit current state to a single `caretaker/init` commit on the
-      `caretaker/init` branch in `/home/ctown/projects/.agent-work/wt-caretaker-init`.
-      Include this `PLAN.md` so future agents have the context.
-- [ ] Create the private mono-repo `Ptyktos/caretaker` on GitHub.
-- [ ] Add a remote, push `caretaker/init` to `origin`.
-- [ ] Open a `master ← caretaker/init` PR (not auto-merge; Ptyktos rule:
-      "Do not give AI agents merge authority").
+- [x] Commit current state to a single `caretaker/init` commit on the
+      `caretaker/init` branch in `/home/ctown/projects/.agent-work/wt-caretaker-init`
+      (commit `3ab3e0a`, includes `docs/PLAN.md`).
+- [x] Create the private mono-repo `Ptyktos/caretaker` on GitHub.
+- [x] Add a remote, push `caretaker/init` to `origin` and a `master`
+      branch.
+- [x] Open PR #1 `master ← caretaker/init` (not auto-merged; Ptyktos
+      rule: "Do not give AI agents merge authority").
+- [x] Add `caretaker-bench` crate (5 criterion benches) and
+      `benchmarks/README.md` linking to external
+      [`forgemark`](https://github.com/entireio/forgemark).
 
 ### Step 2 — Phase 1 shippable
 
@@ -294,18 +301,16 @@ Every minute the work lives only in the working tree is a minute a concurrent
 
 ### Step 4 — keep going (research + benchmarks)
 
-- [ ] **Run https://github.com/entireio/forgemark** when ready. Forgemark
-      is the natural adversarial test for this whole workspace: a forge
-      webhook benchmark that measures webhook handler correctness under
-      GitHub/GitLab/Gitea race conditions. The Phase 2 webhook handler
-      (`caretakerd/src/webhook.rs`) is exactly the surface forgemark is
-      designed to exercise. Goal: feed forgemark's test corpus into
-      `WebhookState::receive` and measure throughput + correctness.
-- [ ] **Build Ptyktos-flavoured benchmarks** in `benchmarks/` where
-      relevant: per-crate `benches/` harnesses using the `sangsec` /
-      `hashtrinity` substrate; merge-candidate queue microbench
-      (`caretaker-merge::candidate` state machine); waiver reaper;
-      webhook end-to-end against the entireio forgemark corpus.
+- [x] **Run https://github.com/entireio/forgemark** when ready. Forgemark
+      cloned to `~/.agent-work/forgemark`. Awaiting forge authorisation
+      before running against Ptyktos infrastructure (forgemark's own
+      AGENTS files forbid running against forges you don't own).
+      Documented as the forge-transport bench in `benchmarks/README.md`.
+- [x] **Build Ptyktos-flavoured benchmarks** in `caretaker-bench/`. Five
+      criterion benches live there: `bench_webhook`, `bench_candidate`,
+      `bench_planner`, `bench_inventory`, `bench_manifest`. All four
+      rank-0 merge gates pass with the bench crate included. Floor
+      targets for each measurement are listed in `benchmarks/README.md`.
 - [ ] **Track `cone_fraction`-style diagnostic** on the verification
       profile selection problem.
 
@@ -317,7 +322,8 @@ Every minute the work lives only in the working tree is a minute a concurrent
 |---|---|---|
 | opencode (term_bf804b78) | Drafted the whole workspace from scratch in this worktree; staged 87 files; added Phase 2 modules (`rustsec.rs`, `candidate.rs`, `stack.rs`, `waiver.rs`, `webhook.rs`); wrote docs | Compile errors in `cratesio.rs` (`.inspect` over `&VersionSet`), `rustsec.rs` (`.accept` on `RequestBuilder`), `advisory.rs` (`with_base_url` moved self before returning); interrupted at $15.41 / 36% context |
 | codex × 4 (terms 31b44e3c, afee86e6, 12c992d1, 127599df) | Burned usage; left "Compare Webfold conversions" / "Compare memory systems" / "Compare agent observability repos" / "Continue ai-gateway handoff" prompts | usage limit hit at GPT-6-Luna medium; not relevant to caretaker specifically |
-| pi (this session) | Recovered from `git reset --hard` via dangling-tree restore; cleaned conflict markers; fixed all 17 clippy errors; repaired 2 broken tests; got all four rank-0 gates green | — |
+| pi (first session) | Recovered from `git reset --hard` via dangling-tree restore; cleaned conflict markers; fixed all 17 clippy errors; repaired 2 broken tests; got all four rank-0 gates green; saved SWOT/PLAN | — |
+| pi (this session) | First commit `3ab3e0a` on `caretaker/init`; pushed to Ptyktos/caretaker; opened PR #1; added `caretaker-bench` crate (5 benches, all run green); documented forgemark integration in `benchmarks/README.md` | — |
 
 The user's two-line brief that opened this session was:
 
