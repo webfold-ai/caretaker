@@ -43,13 +43,11 @@ impl WebhookState {
         Self::default()
     }
 
-    #[allow(dead_code)]
     pub fn register(&self, path: &str, tenant: TenantId, adapter: Arc<dyn ForgeAdapter>) {
         self.tenant_by_path.write().insert(path.to_owned(), tenant);
         self.adapters_by_path.write().insert(path.to_owned(), adapter);
     }
 
-    #[allow(dead_code)]
     pub fn deliveries(&self) -> u64 {
         *self.delivered.lock()
     }

@@ -42,6 +42,26 @@ enum Cmd {
         /// Reconciliation interval in seconds.
         #[arg(long, env = "CARETAKER_RECONCILE_INTERVAL", default_value_t = 300)]
         reconcile_interval_seconds: u64,
+
+        /// Gitea / Forgejo webhook path. When set together with the
+        /// `--gitea-*` flags below, the daemon constructs a
+        /// `GiteaAdapter` and binds it to this path under
+        /// `POST /webhooks/{path}`.
+        #[arg(long, env = "CARETAKER_GITEA_PATH", default_value = "gitea-prod")]
+        gitea_path: String,
+        /// Tenant id that owns the Gitea adapter. ULID-formatted.
+        #[arg(long, env = "CARETAKER_GITEA_TENANT")]
+        gitea_tenant: Option<String>,
+        /// Gitea instance label (informational; appears in webhook
+        /// payload metadata).
+        #[arg(long, env = "CARETAKER_GITEA_INSTANCE", default_value = "gitea-prod")]
+        gitea_instance: String,
+        /// Gitea base URL, e.g. `https://gitea.example`.
+        #[arg(long, env = "CARETAKER_GITEA_BASE_URL")]
+        gitea_base_url: Option<String>,
+        /// Gitea bearer token. Read at startup; never logged.
+        #[arg(long, env = "CARETAKER_GITEA_TOKEN")]
+        gitea_token: Option<String>,
     },
     /// Validate the embedded policy bundle and print its digest, then exit.
     ValidatePolicy,
@@ -57,7 +77,25 @@ async fn main() -> Result<()> {
         Cmd::Run {
             bind,
             reconcile_interval_seconds,
-        } => run(bind, reconcile_interval_seconds).await,
+            gitea_path,
+            gitea_tenant,
+            gitea_instance,
+            gitea_base_url,
+            gitea_token,
+        } => {
+            run(
+                bind,
+                reconcile_interval_seconds,
+                RunForgeConfig {
+                    gitea_path,
+                    gitea_tenant,
+                    gitea_instance,
+                    gitea_base_url,
+                    gitea_token,
+                },
+            )
+            .await
+        }
         Cmd::ValidatePolicy => validate_policy(),
         Cmd::Info => print_info(),
     }
@@ -72,24 +110,31 @@ fn init_tracing() {
         .try_init();
 }
 
-async fn run(bind: String, reconcile_interval_seconds: u64) -> Result<()> {
+async fn run(bind: String, reconcile_interval_seconds: u64, forge: RunForgeConfig) -> Result<()> {
     let dashboard_state = DashboardState::new();
     dashboard_state.mark_policy_loaded();
     let dashboard_state = std::sync::Arc::new(dashboard_state);
 
     let webhook_state = WebhookState::new();
+    register_forge_adapter(&webhook_state, &forge)?;
 
     let app = dashboard_router((*dashboard_state).clone()).merge(webhook_router(webhook_state.clone()));
 
     let listener = TcpListener::bind(&bind)
         .await
         .with_context(|| format!("binding to {bind}"))?;
-    info!(bind = %bind, "caretakerd listening (dashboard + webhooks)");
+    info!(
+        bind = %bind,
+        gitea_path = %forge.gitea_path,
+        gitea_registered = forge.gitea_base_url.is_some(),
+        "caretakerd listening (dashboard + webhooks)"
+    );
 
     let reconcile_handle = {
         let state = dashboard_state.clone();
+        let webhook_counter = webhook_state.clone();
         tokio::spawn(async move {
-            run_reconciliation(state, reconcile_interval_seconds).await;
+            run_reconciliation(state, reconcile_interval_seconds, webhook_counter).await;
         })
     };
 
@@ -97,11 +142,19 @@ async fn run(bind: String, reconcile_interval_seconds: u64) -> Result<()> {
     let result = server.await;
 
     reconcile_handle.abort();
+    info!(
+        deliveries = webhook_state.deliveries(),
+        "caretakerd shutdown complete"
+    );
     result.context("server exited with an error")?;
     Ok(())
 }
 
-async fn run_reconciliation(state: std::sync::Arc<DashboardState>, interval_seconds: u64) {
+async fn run_reconciliation(
+    state: std::sync::Arc<DashboardState>,
+    interval_seconds: u64,
+    webhook_state: webhook::WebhookState,
+) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_seconds.max(1)));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     info!(interval_seconds, "starting reconciliation loop");
@@ -111,8 +164,9 @@ async fn run_reconciliation(state: std::sync::Arc<DashboardState>, interval_seco
         // native snapshots, and emits `ReconciliationFoundDrift`
         // events for any drift.
         let count = state.repositories.read().len();
-        if count > 0 {
-            info!(count, "reconciliation tick");
+        let webhook_deliveries = webhook_state.deliveries();
+        if count > 0 || webhook_deliveries > 0 {
+            info!(repos = count, webhook_deliveries, "reconciliation tick");
         }
     }
 }
@@ -151,4 +205,144 @@ fn print_info() -> Result<()> {
     println!("tenant-id (default): {}", TenantId::generate());
     println!("git: https://github.com/Ptyktos/caretaker (branch caretaker/init)");
     Ok(())
+}
+
+/// Configurable forge adapters wired in by `caretakerd run`. Phase 1: Gitea
+/// only. Phase 2 adds GitHub + GitLab the same way.
+#[derive(Debug, Clone)]
+struct RunForgeConfig {
+    gitea_path: String,
+    gitea_tenant: Option<String>,
+    gitea_instance: String,
+    gitea_base_url: Option<String>,
+    gitea_token: Option<String>,
+}
+
+fn register_forge_adapter(webhook_state: &webhook::WebhookState, forge: &RunForgeConfig) -> Result<()> {
+    // A Gitea adapter only needs registration when a base URL is provided.
+    // The token / tenant are optional — when missing, the adapter is
+    // constructed anonymously and the daemon logs the partial config so the
+    // operator can fix it.
+    let Some(base_url) = forge.gitea_base_url.clone() else {
+        info!(
+            "no --gitea-base-url set; the Gitea webhook route is unbound (POST /webhooks/{path} will 404)",
+            path = forge.gitea_path
+        );
+        return Ok(());
+    };
+
+    let tenant_id = match forge.gitea_tenant.as_deref() {
+        Some(s) => s
+            .parse::<TenantId>()
+            .with_context(|| format!("parsing --gitea-tenant {s:?} as TenantId"))?,
+        None => {
+            // No tenant specified — generate one and surface it in the
+            // log so the operator can pin it via env var.
+            let t = TenantId::generate();
+            info!(generated_tenant = %t, "no --gitea-tenant set; generated a fresh one");
+            t
+        }
+    };
+
+    let bearer = forge.gitea_token.clone().unwrap_or_default();
+    let base_url =
+        url::Url::parse(&base_url).with_context(|| format!("parsing --gitea-base-url {base_url:?}"))?;
+
+    let adapter: std::sync::Arc<dyn caretaker_forge::ForgeAdapter> =
+        std::sync::Arc::new(caretaker_forge_gitea::GiteaAdapter::new(
+            tenant_id.clone(),
+            forge.gitea_instance.clone(),
+            base_url,
+            bearer,
+        ));
+    webhook_state.register(&forge.gitea_path, tenant_id.clone(), adapter);
+    info!(
+        path = %forge.gitea_path,
+        tenant = %tenant_id,
+        "registered Gitea webhook adapter"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_no_base_url_is_a_noop() {
+        let state = webhook::WebhookState::new();
+        let forge = RunForgeConfig {
+            gitea_path: "gitea-prod".to_owned(),
+            gitea_tenant: None,
+            gitea_instance: "gitea-prod".to_owned(),
+            gitea_base_url: None,
+            gitea_token: None,
+        };
+        // No base URL means the route is unbound; verify no panic, no
+        // registration happens, and the counter stays at 0.
+        register_forge_adapter(&state, &forge).expect("no-op");
+        assert_eq!(state.deliveries(), 0);
+        assert!(state.adapters_by_path.read().get("gitea-prod").is_none());
+    }
+
+    #[test]
+    fn register_with_base_url_binds_adapter() {
+        let state = webhook::WebhookState::new();
+        let forge = RunForgeConfig {
+            gitea_path: "gitea-prod".to_owned(),
+            gitea_tenant: None, // auto-generate
+            gitea_instance: "gitea-prod".to_owned(),
+            gitea_base_url: Some("https://gitea.example".to_owned()),
+            gitea_token: Some("test-token".to_owned()),
+        };
+        register_forge_adapter(&state, &forge).expect("register");
+        assert!(state.adapters_by_path.read().get("gitea-prod").is_some());
+    }
+
+    #[test]
+    fn register_with_tenant_id_uses_it() {
+        let state = webhook::WebhookState::new();
+        // A pre-allocated TenantId parses back to the same value.
+        let tenant = TenantId::generate();
+        let tenant_str = tenant.to_string();
+        let forge = RunForgeConfig {
+            gitea_path: "gitea-prod".to_owned(),
+            gitea_tenant: Some(tenant_str),
+            gitea_instance: "gitea-prod".to_owned(),
+            gitea_base_url: Some("https://gitea.example".to_owned()),
+            gitea_token: None,
+        };
+        register_forge_adapter(&state, &forge).expect("register");
+        let map = state.tenant_by_path.read();
+        let bound = map.get("gitea-prod").cloned();
+        assert_eq!(bound, Some(tenant));
+    }
+
+    #[test]
+    fn register_with_invalid_tenant_id_errors() {
+        let state = webhook::WebhookState::new();
+        let forge = RunForgeConfig {
+            gitea_path: "gitea-prod".to_owned(),
+            gitea_tenant: Some("not-a-tenant-id".to_owned()),
+            gitea_instance: "gitea-prod".to_owned(),
+            gitea_base_url: Some("https://gitea.example".to_owned()),
+            gitea_token: None,
+        };
+        let result = register_forge_adapter(&state, &forge);
+        assert!(result.is_err(), "invalid tenant id must surface as an error");
+    }
+
+    #[test]
+    fn register_with_invalid_base_url_errors() {
+        let state = webhook::WebhookState::new();
+        let forge = RunForgeConfig {
+            gitea_path: "gitea-prod".to_owned(),
+            gitea_tenant: None,
+            gitea_instance: "gitea-prod".to_owned(),
+            gitea_base_url: Some("not-a-url".to_owned()),
+            gitea_token: None,
+        };
+        let result = register_forge_adapter(&state, &forge);
+        assert!(result.is_err(), "invalid base url must surface as an error");
+    }
 }
