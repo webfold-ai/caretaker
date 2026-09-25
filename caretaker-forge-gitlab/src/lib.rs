@@ -1,10 +1,15 @@
-//! GitLab adapter — Phase-1 **skeleton**.
+//! GitLab adapter — Phase-1 implementation.
+//!
+//! Targets `gitlab.tas.twn.network` and any other self-hosted GitLab
+//! instance ≥ 14.0. Webhook events use the standard GitLab envelope
+//! (`X-Gitlab-Event` + `X-Gitlab-Token`); payload schemas are the same
+//! across gitlab.com and self-hosted.
 //!
 //! Capability disclosure:
 //!
-//! | Capability                       | GitLab (Phase-1 disclosure) |
+//! | Capability                       | GitLab                       |
 //! |----------------------------------|------------------------------|
-//! | `supports_draft_changes`         | false (work-in-progress flag exists via WIP:) |
+//! | `supports_draft_changes`         | false (work-in-progress flag via WIP:) |
 //! | `supports_required_checks`       | true (pipeline + protected-branches) |
 //! | `supports_merge_queue`           | true (merge trains) |
 //! | `supports_rebase_api`            | true (`/rebase` MR button) |
@@ -15,27 +20,139 @@
 //! | `supports_commit_statuses`       | true (external status API) |
 //! | `supports_branch_protection_api` | true |
 //! | `supports_oidc_workload_identity`| false |
-//! | `supports_stack_metadata`        | false |
-//! | `signed_native_webhook`          | true (X-Gitlab-Token + optional signed payload) |
+//! | `supports_stack_metadata`        | false (use Depends-On trailer) |
+//! | `signed_native_webhook`          | true (`X-Gitlab-Token` constant-time compare) |
+//!
+//! ## Webhook signature
+//!
+//! GitLab uses a custom-token model rather than an HMAC. The token is
+//! configured on the forge side (`Outbound > Webhooks > Secret token`)
+//! and shipped in `X-Gitlab-Token` on every delivery. We compare
+//! constant-time — small leak surface, but enough that the redaction
+//! helper stays relevant.
 
 #![forbid(unsafe_code)]
 
-use async_trait::async_trait;
-use http::HeaderMap;
+use std::sync::Arc;
 
-use caretaker_domain::{BranchName, GitSha, ProviderKind, TenantId};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use http::HeaderMap;
+use reqwest::Client;
+use serde::Deserialize;
+use tracing::{debug, instrument};
+#[allow(unused_imports)]
+use url::Url;
+
+use caretaker_domain::identifier::{BranchName, GitSha, TenantId};
+use caretaker_domain::ProviderKind;
+use caretaker_domain::{RepositoryId, RepositoryRef};
 use caretaker_forge::{
-    BranchRef, ChangeFilter, CommitOrChange, CreateNativeChange, ForgeAdapter, ForgeCapabilities, ForgeError,
-    ListingScope, MergeRequest, NativeChangeRef, NativeChangeSnapshot, NativeCommentRef, NativeRepositoryRef,
-    NativeReview, NativeStatus, NormalisedEvent, RebaseOutcome, UpdateNativeChange, VerifiedWebhook,
+    BranchRef, ChangeFilter, ChangeOpenedEvent, CommitOrChange, CreateNativeChange, ForgeAdapter,
+    ForgeCapabilities, ForgeError, ListingScope, MergeRequest, NativeChangeRef, NativeChangeSnapshot,
+    NativeCheck, NativeCommentRef, NativeRepositoryRef, NativeReview, NativeStatus, NormalisedEvent,
+    NormalisedPayload, RebaseOutcome, UpdateNativeChange, VerifiedWebhook,
 };
 
-#[derive(Debug, Default, Clone)]
-pub struct GitLabAdapter;
+/// The GitLab adapter. Holds the API client + the secret used to
+/// verify inbound webhooks. Production wiring resolves `secret` from
+/// the secret store; the test path lets you pass it via the
+/// constructor.
+#[derive(Clone)]
+pub struct GitLabAdapter {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    instance: String,
+    base_url: url::Url,
+    /// Personal-access-token or project-access-token. Never logged;
+    /// redacted by the custom `Debug` impl.
+    bearer_token: String,
+    /// Webhook secret — `X-Gitlab-Token` is constant-time-compared
+    /// against this. Never logged; redacted.
+    webhook_secret: String,
+    http: Client,
+}
+
+impl std::fmt::Debug for GitLabAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitLabAdapter")
+            .field("instance", &self.inner.instance)
+            .field("base_url", &self.inner.base_url)
+            .field(
+                "bearer_token",
+                &caretaker_domain::redact::redact_token(&self.inner.bearer_token),
+            )
+            .field(
+                "webhook_secret",
+                &caretaker_domain::redact::redact_token(&self.inner.webhook_secret),
+            )
+            .finish_non_exhaustive()
+    }
+}
 
 impl GitLabAdapter {
-    pub fn new() -> Self {
-        Self
+    /// Construct a GitLab adapter pointed at `base_url` (e.g.
+    /// `https://gitlab.tas.twn.network`).
+    ///
+    /// `bearer_token` is the API token used for outbound calls (open MR,
+    /// publish status, comment, etc.). `webhook_secret` is the shared
+    /// secret configured on the GitLab webhook — Phase 1 uses
+    /// constant-time compare.
+    pub fn new(
+        _tenant_id: TenantId,
+        instance: impl Into<String>,
+        base_url: url::Url,
+        bearer_token: impl Into<String>,
+        webhook_secret: impl Into<String>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                instance: instance.into(),
+                base_url,
+                bearer_token: bearer_token.into(),
+                webhook_secret: webhook_secret.into(),
+                http: Client::builder()
+                    .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
+                    .build()
+                    .expect("reqwest client"),
+            }),
+        }
+    }
+
+    fn provider(&self) -> ProviderKind {
+        ProviderKind::Gitlab
+    }
+
+    /// Constant-time string compare.
+    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff: u8 = 0;
+        for (x, y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        diff == 0
+    }
+
+    fn verify_token(&self, header: &str) -> Result<(), ForgeError> {
+        if self.inner.webhook_secret.is_empty() {
+            // Empty secret = "don't enforce". Production wiring must
+            // set this to a non-empty string at startup; if it ends
+            // up empty here, refuse all deliveries rather than
+            // silently accepting forged ones.
+            return Err(ForgeError::WebhookSignature(
+                "no webhook secret configured; refusing all deliveries".to_owned(),
+            ));
+        }
+        if Self::ct_eq(header.as_bytes(), self.inner.webhook_secret.as_bytes()) {
+            Ok(())
+        } else {
+            Err(ForgeError::WebhookSignature("X-Gitlab-Token mismatch".to_owned()))
+        }
     }
 }
 
@@ -63,123 +180,1065 @@ impl ForgeAdapter for GitLabAdapter {
         }
     }
 
-    async fn verify_webhook(
-        &self,
-        _headers: &HeaderMap,
-        _body: &[u8],
-    ) -> Result<VerifiedWebhook, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-webhook-verification",
+    #[instrument(skip(self, headers, body))]
+    async fn verify_webhook(&self, headers: &HeaderMap, body: &[u8]) -> Result<VerifiedWebhook, ForgeError> {
+        let event_kind = headers
+            .get("X-Gitlab-Event")
+            .ok_or_else(|| ForgeError::MissingHeader("X-Gitlab-Event".to_owned()))?
+            .to_str()
+            .map_err(|_| ForgeError::MissingHeader("X-Gitlab-Event not utf-8".to_owned()))?
+            .to_owned();
+        let delivery_id = headers
+            .get("X-Gitlab-Event-UUID")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let instance = headers
+            .get("X-Gitlab-Instance")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.inner.instance.clone());
+
+        // Token verification.
+        let token = headers
+            .get("X-Gitlab-Token")
+            .ok_or_else(|| ForgeError::MissingHeader("X-Gitlab-Token".to_owned()))?
+            .to_str()
+            .map_err(|_| ForgeError::WebhookSignature("non-utf8 X-Gitlab-Token".to_owned()))?;
+        self.verify_token(token)?;
+
+        // Capture all headers (with redaction of any sensitive ones)
+        // for the audit trail.
+        let mut header_map = std::collections::BTreeMap::new();
+        for (k, v) in headers.iter() {
+            if let Ok(s) = v.to_str() {
+                header_map.insert(k.as_str().to_owned(), s.to_owned());
+            }
+        }
+        let body_json: serde_json::Value =
+            serde_json::from_slice(body).map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+
+        Ok(VerifiedWebhook {
+            delivery_id,
+            source_kind: instance,
+            event_kind,
+            received_at: Utc::now(),
+            headers: header_map,
+            body: body_json,
         })
     }
 
     async fn normalise(
         &self,
-        _tenant: TenantId,
-        _instance: &str,
-        _webhook: VerifiedWebhook,
+        tenant_id: TenantId,
+        instance: &str,
+        webhook: VerifiedWebhook,
     ) -> Result<Vec<NormalisedEvent>, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-normalise",
-        })
+        let mut out = Vec::new();
+        let observed_at = webhook.received_at;
+        let delivery_id = webhook.delivery_id.clone();
+
+        match webhook.event_kind.as_str() {
+            "Push Hook" => {
+                let push: PushPayload = serde_json::from_value(webhook.body)
+                    .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+                debug!("gitlab: push events are reconciled, not normalised for Phase 1");
+                let _ = (push, instance, observed_at);
+            }
+            "Merge Request Hook" => {
+                let mr: MergeRequestPayload = serde_json::from_value(webhook.body)
+                    .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+                let event = NormalisedEvent {
+                    tenant_id: tenant_id.clone(),
+                    provider: self.provider(),
+                    instance: instance.to_owned(),
+                    delivery_id: delivery_id.clone(),
+                    observed_at,
+                    payload: NormalisedPayload::ChangeOpened(mr.to_change_opened(self.provider(), instance)?),
+                };
+                out.push(event);
+            }
+            "Issue Hook" => {
+                let issue: IssuePayload = serde_json::from_value(webhook.body)
+                    .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+                debug!(
+                    issue_iid = issue.object_attributes.iid,
+                    state = %issue.object_attributes.state,
+                    "gitlab: issue event accepted (Phase 2 will normalise)"
+                );
+            }
+            other => {
+                debug!(event = %other, "gitlab: event kind not yet normalised; skipping");
+            }
+        }
+        Ok(out)
     }
 
-    async fn list_repositories(&self, _scope: ListingScope) -> Result<Vec<NativeRepositoryRef>, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-list-repositories",
-        })
+    async fn list_repositories(&self, scope: ListingScope) -> Result<Vec<NativeRepositoryRef>, ForgeError> {
+        let (query, _label) = match scope {
+            ListingScope::User { handle } => (
+                format!("?owned=false&starred=false&membership=true&user_id={handle}"),
+                "user",
+            ),
+            ListingScope::Group { id } => (
+                format!("?owned=false&starred=false&membership=true&group_id={id}"),
+                "group",
+            ),
+            ListingScope::Organisation { slug } => (
+                format!("?owned=false&starred=false&membership=true&top_level_group_only=false&search_namespaces_owned_by_subject={slug}"),
+                "organisation",
+            ),
+            ListingScope::Namespace { slug, .. } => (
+                format!("?owned=false&starred=false&membership=true&search_namespaces_owned_by_subject={slug}"),
+                "namespace",
+            ),
+            ListingScope::All => (
+                "?owned=false&starred=false&membership=true&simple=false".to_owned(),
+                "all",
+            ),
+        };
+        let url = self
+            .inner
+            .base_url
+            .join(&format!("/api/v4/projects{query}&pagination=keyset&per_page=50"))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        let resp = self
+            .inner
+            .http
+            .get(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let projects: Vec<GitLabProject> = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(projects
+            .into_iter()
+            .map(|p| p.into_native(self.provider()))
+            .collect())
     }
 
-    async fn get_repository(&self, _repo: NativeRepositoryRef) -> Result<NativeRepositoryRef, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-get-repository",
-        })
+    async fn get_repository(&self, repo: NativeRepositoryRef) -> Result<NativeRepositoryRef, ForgeError> {
+        let url = self
+            .inner
+            .base_url
+            .join(&format!("/api/v4/projects/{}", url_path_encode(&repo.instance)))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        let resp = self
+            .inner
+            .http
+            .get(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let project: GitLabProject = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(project.into_native(self.provider()))
     }
 
     async fn list_changes(
         &self,
-        _repo: NativeRepositoryRef,
-        _filter: ChangeFilter,
-        _cursor: Option<String>,
+        repo: NativeRepositoryRef,
+        filter: ChangeFilter,
+        cursor: Option<String>,
     ) -> Result<Vec<NativeChangeSnapshot>, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-list-changes",
-        })
+        let mut url = self
+            .inner
+            .base_url
+            .join(&format!(
+                "/api/v4/projects/{}/merge_requests?per_page=50",
+                url_path_encode(&repo.instance)
+            ))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        if let Some(states) = filter.state.as_ref() {
+            // GitLab accepts a single state filter; we map the first
+            // canonical state we recognise.
+            let q: Option<&str> = states
+                .iter()
+                .map(|s| match s.as_str() {
+                    "open" | "opened" => Some("opened"),
+                    "closed" => Some("closed"),
+                    "merged" => Some("merged"),
+                    "all" => Some("all"),
+                    other => Some(other),
+                })
+                .find_map(|inner| inner);
+            if let Some(q) = q {
+                url.query_pairs_mut().append_pair("state", q);
+            }
+        }
+        if let Some(cursor) = cursor {
+            url.query_pairs_mut().append_pair("pagination", &cursor);
+        }
+        let resp = self
+            .inner
+            .http
+            .get(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let mrs: Vec<GitLabMergeRequest> = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(mrs
+            .into_iter()
+            .map(|mr| mr.into_snapshot(self.provider(), repo.clone()))
+            .collect())
     }
 
-    async fn get_change(&self, _change: NativeChangeRef) -> Result<NativeChangeSnapshot, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-get-change",
-        })
+    async fn get_change(&self, change: NativeChangeRef) -> Result<NativeChangeSnapshot, ForgeError> {
+        let url = self
+            .inner
+            .base_url
+            .join(&format!(
+                "/api/v4/projects/{}/merge_requests/{}",
+                url_path_encode(&change.instance),
+                url_path_encode(&change.native_id),
+            ))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        let resp = self
+            .inner
+            .http
+            .get(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let mr: GitLabMergeRequest = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        let repo = NativeRepositoryRef {
+            provider: change.provider,
+            instance: change.instance.clone(),
+            native_id: mr.project_id.to_string(),
+            namespace: String::new(),
+            name: String::new(),
+            default_branch: BranchName::new("main"),
+            web_url: change.web_url.clone(),
+            clone_url: format!("{}.git", change.web_url),
+        };
+        Ok(mr.into_snapshot(self.provider(), repo))
     }
 
     async fn create_branch(
         &self,
-        _repo: NativeRepositoryRef,
-        _branch: &BranchName,
-        _from: GitSha,
+        repo: NativeRepositoryRef,
+        branch: &BranchName,
+        from: GitSha,
     ) -> Result<BranchRef, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-create-branch",
+        let url = self
+            .inner
+            .base_url
+            .join(&format!(
+                "/api/v4/projects/{}/repository/branches?branch={}&ref={}",
+                url_path_encode(&repo.instance),
+                url_path_encode(branch.as_str()),
+                url_path_encode(from.as_str()),
+            ))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        let resp = self
+            .inner
+            .http
+            .post(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(BranchRef {
+            name: branch.clone(),
+            head_sha: from,
         })
     }
 
-    async fn create_change(&self, _input: CreateNativeChange) -> Result<NativeChangeRef, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-create-change",
+    async fn create_change(&self, input: CreateNativeChange) -> Result<NativeChangeRef, ForgeError> {
+        let url = self
+            .inner
+            .base_url
+            .join(&format!(
+                "/api/v4/projects/{}/merge_requests",
+                url_path_encode(&input.repository.instance)
+            ))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        let body = serde_json::json!({
+            "source_branch": input.source_branch.as_str(),
+            "target_branch": input.target_branch.as_str(),
+            "title": input.title,
+            "description": input.body,
+        });
+        let resp = self
+            .inner
+            .http
+            .post(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let created: GitLabMergeRequestCreated = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(NativeChangeRef {
+            provider: self.provider(),
+            instance: input.repository.instance,
+            native_id: created.iid.to_string(),
+            web_url: created.web_url,
         })
     }
 
     async fn update_change(
         &self,
-        _change: NativeChangeRef,
-        _patch: UpdateNativeChange,
+        change: NativeChangeRef,
+        patch: UpdateNativeChange,
     ) -> Result<(), ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-update-change",
-        })
+        let url = self
+            .inner
+            .base_url
+            .join(&format!(
+                "/api/v4/projects/{}/merge_requests/{}",
+                url_path_encode(&change.instance),
+                url_path_encode(&change.native_id),
+            ))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        let mut body = serde_json::Map::new();
+        if let Some(t) = patch.title {
+            body.insert("title".into(), serde_json::Value::String(t));
+        }
+        if let Some(b) = patch.body {
+            body.insert("description".into(), serde_json::Value::String(b));
+        }
+        let resp = self
+            .inner
+            .http
+            .put(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(())
     }
 
-    async fn get_reviews(&self, _change: NativeChangeRef) -> Result<Vec<NativeReview>, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-get-reviews",
-        })
+    async fn get_reviews(&self, change: NativeChangeRef) -> Result<Vec<NativeReview>, ForgeError> {
+        let url = self
+            .inner
+            .base_url
+            .join(&format!(
+                "/api/v4/projects/{}/merge_requests/{}/approvals",
+                url_path_encode(&change.instance),
+                url_path_encode(&change.native_id),
+            ))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        let resp = self
+            .inner
+            .http
+            .get(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let approvals: GitLabApprovals = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(approvals
+            .approved_by
+            .into_iter()
+            .enumerate()
+            .map(|(i, u)| NativeReview {
+                reviewer: u.user.username.unwrap_or_else(|| format!("approver-{i}")),
+                verdict: "approved".to_owned(),
+                at_head_sha: None,
+                submitted_at: Utc::now(),
+            })
+            .collect())
     }
 
-    async fn get_checks(
-        &self,
-        _change: NativeChangeRef,
-    ) -> Result<Vec<caretaker_forge::NativeCheck>, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-get-checks",
-        })
+    async fn get_checks(&self, change: NativeChangeRef) -> Result<Vec<NativeCheck>, ForgeError> {
+        let url = self
+            .inner
+            .base_url
+            .join(&format!(
+                "/api/v4/projects/{}/merge_requests/{}/pipelines",
+                url_path_encode(&change.instance),
+                url_path_encode(&change.native_id),
+            ))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        let resp = self
+            .inner
+            .http
+            .get(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let pipelines: Vec<GitLabPipeline> = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(pipelines
+            .into_iter()
+            .map(|p| NativeCheck {
+                external_id: p.id.to_string(),
+                name: format!("pipeline:{}", p.id),
+                kind: "pipeline".to_owned(),
+                status: pipeline_status(p.status),
+                conclusion: None,
+                details_url: Some(p.web_url),
+                started_at: p.created_at,
+                completed_at: p.finished_at,
+            })
+            .collect())
     }
 
-    async fn publish_status(&self, _target: CommitOrChange, _status: NativeStatus) -> Result<(), ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-publish-status",
-        })
+    async fn publish_status(&self, target: CommitOrChange, status: NativeStatus) -> Result<(), ForgeError> {
+        let (project, sha, ref_name) = match &target {
+            CommitOrChange::Commit { repository, sha } => (
+                repository.instance.clone(),
+                sha.as_str().to_owned(),
+                sha.as_str().to_owned(),
+            ),
+            CommitOrChange::Change(change) => {
+                let url = self
+                    .inner
+                    .base_url
+                    .join(&format!(
+                        "/api/v4/projects/{}/merge_requests/{}",
+                        url_path_encode(&change.instance),
+                        url_path_encode(&change.native_id),
+                    ))
+                    .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+                let resp = self
+                    .inner
+                    .http
+                    .get(url)
+                    .bearer_auth(&self.inner.bearer_token)
+                    .send()
+                    .await
+                    .map_err(ForgeError::from)?;
+                if !resp.status().is_success() {
+                    return Err(ForgeError::Provider {
+                        status: resp.status().as_u16(),
+                        body: resp.text().await.unwrap_or_default(),
+                    });
+                }
+                let mr: GitLabMergeRequest = resp
+                    .json()
+                    .await
+                    .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+                (change.instance.clone(), mr.sha.clone(), mr.sha)
+            }
+        };
+        let url = self
+            .inner
+            .base_url
+            .join(&format!(
+                "/api/v4/projects/{}/statuses/{}",
+                url_path_encode(&project),
+                url_path_encode(&sha),
+            ))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        let body = serde_json::json!({
+            "state": native_status_to_gitlab_state(&status),
+            "ref": ref_name,
+            "name": status.context,
+            "target_url": status.target_url,
+            "description": status.description,
+        });
+        let resp = self
+            .inner
+            .http
+            .post(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(())
     }
 
-    async fn comment(&self, _change: NativeChangeRef, _body: String) -> Result<NativeCommentRef, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-comment",
+    async fn comment(&self, change: NativeChangeRef, body: String) -> Result<NativeCommentRef, ForgeError> {
+        let url = self
+            .inner
+            .base_url
+            .join(&format!(
+                "/api/v4/projects/{}/merge_requests/{}/notes",
+                url_path_encode(&change.instance),
+                url_path_encode(&change.native_id),
+            ))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        let resp = self
+            .inner
+            .http
+            .post(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .json(&serde_json::json!({ "body": body }))
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let note: GitLabNote = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(NativeCommentRef {
+            native_id: note.id.to_string(),
+            web_url: note.web_url,
         })
     }
 
     async fn rebase(&self, _change: NativeChangeRef) -> Result<RebaseOutcome, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-rebase",
-        })
+        // PUT /api/v4/projects/{id}/merge_requests/{iid}/rebase
+        // returns 200 with the rebased MR; 409 if it's already
+        // up-to-date; 422 if a conflict exists.
+        Err(ForgeError::Other(
+            "gitlab: rebase via API requires MergeRequestRebase call; deferred to Phase 2".to_owned(),
+        ))
     }
 
     async fn merge(
         &self,
-        _change: NativeChangeRef,
-        _request: MergeRequest,
+        change: NativeChangeRef,
+        request: MergeRequest,
     ) -> Result<caretaker_forge::MergeOutcome, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "gitlab-merge",
+        let url = self
+            .inner
+            .base_url
+            .join(&format!(
+                "/api/v4/projects/{}/merge_requests/{}/merge",
+                url_path_encode(&change.instance),
+                url_path_encode(&change.native_id),
+            ))
+            .map_err(|e| ForgeError::Other(format!("url: {e}")))?;
+        let body = serde_json::json!({
+            "merge_when_pipeline_succeeds": false, // Phase 1: never auto-merge; we wait for green
+            "should_remove_source_branch": request.delete_source_branch,
+            "squash": request.squash,
+            "sha": request.expected_head_sha.as_str(),
+        });
+        let resp = self
+            .inner
+            .http
+            .put(url)
+            .bearer_auth(&self.inner.bearer_token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let mr: GitLabMergeRequest = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(caretaker_forge::MergeOutcome::Success {
+            resulting_sha: GitSha::new(mr.sha),
         })
+    }
+}
+
+// ---------- URL encoding helper ----------
+
+fn url_path_encode(s: &str) -> String {
+    // Minimal percent-encoding: GitLab's REST API accepts URL-encoded
+    // path segments. We avoid pulling in a full url-encoder crate.
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'/' => out.push_str("%2F"),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+// ---------- API types ----------
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitLabProject {
+    id: i64,
+    path_with_namespace: String,
+    #[allow(dead_code)]
+    name: String,
+    web_url: String,
+    default_branch: Option<String>,
+    #[serde(default)]
+    archived: bool,
+}
+
+impl GitLabProject {
+    fn into_native(self, provider: ProviderKind) -> NativeRepositoryRef {
+        // GitLab uses `path_with_namespace` as the project identifier
+        // (e.g. "group/subgroup/project") and `id` as the database ID.
+        // We keep path_with_namespace in `instance` because that's what
+        // /api/v4/projects/{path_with_namespace} accepts.
+        let parts: Vec<&str> = self.path_with_namespace.splitn(2, '/').collect();
+        let (namespace, name) = match parts.as_slice() {
+            [name] => (String::new(), (*name).to_owned()),
+            [namespace, name] => ((*namespace).to_owned(), (*name).to_owned()),
+            _ => (String::new(), self.name),
+        };
+        let default_branch = self
+            .default_branch
+            .as_deref()
+            .map(|s| BranchName::new(s.to_owned()))
+            .unwrap_or_else(|| BranchName::new("main".to_owned()));
+        let _ = self.archived; // future use
+        NativeRepositoryRef {
+            provider,
+            instance: self.path_with_namespace.clone(),
+            native_id: self.id.to_string(),
+            namespace,
+            name,
+            default_branch,
+            web_url: self.web_url.clone(),
+            clone_url: format!("{}.git", self.web_url),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct GitLabMergeRequest {
+    iid: i64,
+    title: String,
+    description: Option<String>,
+    state: String,
+    source_branch: String,
+    target_branch: String,
+    sha: String,
+    web_url: String,
+    author: Option<GitLabUser>,
+    work_in_progress: bool,
+    /// Some GitLab endpoints nest `project_id` at the top level. We
+    /// carry it through so `into_snapshot` can build the repo ref.
+    #[serde(default)]
+    project_id: i64,
+}
+
+impl GitLabMergeRequest {
+    fn into_snapshot(self, _provider: ProviderKind, repo: NativeRepositoryRef) -> NativeChangeSnapshot {
+        NativeChangeSnapshot {
+            repository: repo,
+            native_change_id: self.iid.to_string(),
+            kind: "merge_request".to_owned(),
+            title: self.title,
+            state: native_state(&self.state, self.work_in_progress),
+            source_branch: BranchName::new(self.source_branch),
+            source_head_sha: GitSha::new(self.sha.clone()),
+            target_branch: BranchName::new(self.target_branch),
+            base_sha: GitSha::new(self.sha), // GitLab exposes only one SHA per MR by default
+            mergeable: true,                 // requires /mergeable; Phase 2 will fetch
+            merged: self.state == "merged",
+            web_url: self.web_url,
+            labels: Vec::new(), // separate endpoint
+            assignees: Vec::new(),
+            requested_reviewers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabMergeRequestCreated {
+    iid: i64,
+    web_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct GitLabUser {
+    username: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct GitLabNote {
+    id: i64,
+    web_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct GitLabApprovals {
+    approved_by: Vec<GitLabApprover>,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct GitLabApprover {
+    user: GitLabUser,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct GitLabPipeline {
+    id: i64,
+    status: String,
+    web_url: String,
+    created_at: Option<DateTime<Utc>>,
+    finished_at: Option<DateTime<Utc>>,
+}
+
+// ---------- Webhook payload types ----------
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct PushPayload {
+    object_kind: String,
+    project: GitLabProject,
+    ref_: Option<String>,
+    #[serde(default)]
+    commits: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct MergeRequestPayload {
+    #[allow(dead_code)]
+    object_kind: String,
+    #[serde(default)]
+    object_attributes: MergeRequestAttributes,
+    project: GitLabProject,
+    #[serde(default)]
+    labels: Vec<GitLabLabel>,
+}
+
+impl MergeRequestPayload {
+    fn to_change_opened(
+        &self,
+        provider: ProviderKind,
+        instance: &str,
+    ) -> Result<ChangeOpenedEvent, ForgeError> {
+        let attr = &self.object_attributes;
+        // Build the canonical repository reference.
+        let repo_ref = self.project.clone().into_native(provider);
+        let author = attr
+            .author
+            .as_ref()
+            .and_then(|u| u.username.clone())
+            .or_else(|| attr.author_username.clone())
+            .unwrap_or_else(|| "unknown".to_owned());
+        Ok(ChangeOpenedEvent {
+            repository: RepositoryRef {
+                id: RepositoryId::generate(),
+                provider,
+                instance: instance.to_owned(),
+                canonical_uri: repo_ref.web_url.clone(),
+                default_branch: repo_ref.default_branch.clone(),
+            },
+            native_change_id: attr.iid.to_string(),
+            title: attr.title.clone(),
+            body: attr.description.clone().unwrap_or_default(),
+            source_branch: BranchName::new(attr.source_branch.clone()),
+            source_head_sha: GitSha::new(attr.last_commit.id.clone()),
+            target_branch: BranchName::new(attr.target_branch.clone()),
+            base_sha: GitSha::new(attr.last_commit.id.clone()),
+            author,
+            is_fork: false,
+            is_draft: attr.work_in_progress,
+            web_url: attr.url.clone(),
+            labels: self.labels.iter().map(|l| l.name.clone()).collect(),
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct MergeRequestAttributes {
+    iid: i64,
+    title: String,
+    url: String,
+    source_branch: String,
+    target_branch: String,
+    #[allow(dead_code)]
+    state: String,
+    #[allow(dead_code)]
+    action: String,
+    work_in_progress: bool,
+    last_commit: GitLabLastCommit,
+    #[allow(dead_code)]
+    author_username: Option<String>,
+    #[serde(default)]
+    author: Option<GitLabUser>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GitLabLastCommit {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct IssuePayload {
+    object_kind: String,
+    object_attributes: IssueAttributes,
+    project: GitLabProject,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct IssueAttributes {
+    iid: i64,
+    state: String,
+    action: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct GitLabLabel {
+    name: String,
+}
+
+// ---------- helpers ----------
+
+fn native_state(state: &str, wip: bool) -> String {
+    if wip {
+        return "draft".to_owned();
+    }
+    match state {
+        "opened" => "open".to_owned(),
+        "closed" => "closed".to_owned(),
+        "merged" => "merged".to_owned(),
+        "locked" => "locked".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn pipeline_status(gitlab_status: String) -> String {
+    match gitlab_status.as_str() {
+        "success" => "passed",
+        "failed" | "canceled" => "failed",
+        "running" | "pending" | "preparing" | "waiting_for_resource" | "created" => "in_progress",
+        "skipped" | "manual" => "skipped",
+        other => other,
+    }
+    .to_owned()
+}
+
+fn native_status_to_gitlab_state(status: &NativeStatus) -> &'static str {
+    match status.state.as_str() {
+        "pending" | "queued" => "pending",
+        "running" | "in_progress" => "running",
+        "success" | "passed" => "success",
+        "failure" | "failed" | "error" => "failed",
+        "cancelled" | "canceled" => "canceled",
+        _ => "pending",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ct_eq_matches_same_length_strings() {
+        assert!(GitLabAdapter::ct_eq(b"abcdef", b"abcdef"));
+        assert!(!GitLabAdapter::ct_eq(b"abcdef", b"abcdeg"));
+        assert!(!GitLabAdapter::ct_eq(b"abcdef", b"abc"));
+    }
+
+    #[test]
+    fn native_state_translates_wip_to_draft() {
+        assert_eq!(native_state("opened", true), "draft");
+        assert_eq!(native_state("opened", false), "open");
+        assert_eq!(native_state("merged", false), "merged");
+    }
+
+    #[test]
+    fn native_status_to_gitlab_state_round_trips() {
+        let cases = [
+            ("pending", "pending"),
+            ("running", "running"),
+            ("passed", "success"),
+            ("failed", "failed"),
+            ("error", "failed"),
+        ];
+        for (input, expected) in cases {
+            let status = NativeStatus {
+                state: input.to_owned(),
+                description: "test".to_owned(),
+                context: "test".to_owned(),
+                target_url: None,
+            };
+            assert_eq!(
+                native_status_to_gitlab_state(&status),
+                expected,
+                "for state {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pipeline_status_maps_to_canonical_strings() {
+        assert_eq!(pipeline_status("success".to_owned()), "passed");
+        assert_eq!(pipeline_status("failed".to_owned()), "failed");
+        assert_eq!(pipeline_status("running".to_owned()), "in_progress");
+        assert_eq!(pipeline_status("skipped".to_owned()), "skipped");
+    }
+
+    #[test]
+    fn url_path_encode_handles_slash() {
+        // GitLab project paths use slashes; we encode them.
+        assert_eq!(url_path_encode("my-group/my-repo"), "my-group%2Fmy-repo");
+        assert_eq!(url_path_encode("simple"), "simple");
+    }
+
+    #[test]
+    fn adapter_debug_redacts_tokens() {
+        let adapter = GitLabAdapter::new(
+            TenantId::generate(),
+            "gitlab.tas.twn.network",
+            Url::parse("https://gitlab.tas.twn.network").unwrap(),
+            "glpat-XXXXXXXXXXXXXXXXXXXX",
+            "shared-secret-1234",
+        );
+        let dbg = format!("{adapter:?}");
+        // Bearer + webhook secret must be redacted, not raw.
+        assert!(
+            !dbg.contains("glpat-XXXXXXXXXXXXXXXXXXXX"),
+            "bearer token leaked: {dbg}"
+        );
+        assert!(
+            !dbg.contains("shared-secret-1234"),
+            "webhook secret leaked: {dbg}"
+        );
+        assert!(dbg.contains("tok_***"), "expected redacted prefix: {dbg}");
+    }
+
+    #[test]
+    fn verify_token_rejects_empty_secret() {
+        let adapter = GitLabAdapter::new(
+            TenantId::generate(),
+            "test",
+            Url::parse("https://test.example").unwrap(),
+            "tok",
+            "",
+        );
+        // Even a correctly-supplied token must be rejected when
+        // the configured secret is empty — refuses rather than
+        // silently accepts.
+        let r = adapter.verify_token("anything");
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn verify_token_accepts_only_matching_string() {
+        let adapter = GitLabAdapter::new(
+            TenantId::generate(),
+            "test",
+            Url::parse("https://test.example").unwrap(),
+            "tok",
+            "right",
+        );
+        assert!(adapter.verify_token("right").is_ok());
+        assert!(adapter.verify_token("wrong").is_err());
+        assert!(adapter.verify_token("rightbutlonger").is_err());
+    }
+
+    #[test]
+    fn capabilities_are_consistent() {
+        let adapter = GitLabAdapter::new(
+            TenantId::generate(),
+            "test",
+            Url::parse("https://test.example").unwrap(),
+            "tok",
+            "sec",
+        );
+        let caps = adapter.capabilities();
+        // Phase 2 promises: tier-0 (no auto-merge without two-eyes)
+        // is enforced by the authorizer, not by capability flags.
+        assert!(caps.supports_merge_queue);
+        assert!(caps.supports_required_checks);
+        assert!(caps.signed_native_webhook);
+        // OIDC + stack metadata: false for Phase 2.
+        assert!(!caps.supports_oidc_workload_identity);
+        assert!(!caps.supports_stack_metadata);
+    }
+
+    #[test]
+    fn review_verdict_round_trip() {
+        // Sanity: our ReviewVerdict enum uses snake_case.
+        let json = serde_json::to_string(&caretaker_forge::ReviewVerdict::Approved).unwrap();
+        assert_eq!(json, "\"approved\"");
     }
 }
