@@ -99,3 +99,47 @@ If any of those move by an order of magnitude, the PR should call it out.
 
 Forgemark has a `#race/<run-id>` mode that would slot in cleanly as the
 "compare forge vendors" arm of the Phase 2 acceptance tests.
+
+## Evidence collection
+
+Two shell scripts in this directory also produce the §3 compliance
+evidence stream:
+
+| Script | Purpose | When |
+|---|---|---|
+| `collect_evidence.sh` | runs the rank-0 merge gates + `cargo audit` + `cargo deny`; emits one `Rank0GateResult` + `CargoAuditResult` + `CargoDenyResult` per run | every PR; every protected-branch commit; on demand by an auditor |
+| `record_bench_evidence.sh` | runs `cargo bench` then parses criterion's `target/criterion/*/new/estimates.json`; emits one `BenchResult` per bench | weekly cadence; after every merge-queue change |
+
+Both scripts accept the same env vars:
+
+| Env var | Effect |
+|---|---|
+| `CARETAKER_EVIDENCE_FILE` | write events to this file (in addition to stdout). Phase 2: S3 path or `/var/log/evidence.jsonl`. |
+| `CARETAKER_EVIDENCE_RUNNER` | the `runner` field on every `Rank0GateResult` (default `ci`; set to `auditor-oncall` etc.) |
+| `CARETAKER_WORKSPACE_TARGET` | override the cargo target dir (default: `$HOME/.cache/cargo-target`) |
+
+The JSONL output is the auditor's primary interface. Example
+queries:
+
+```bash
+# All gate results for a given commit
+$ grep '"commit":"afe9804f' /var/log/evidence.jsonl | jq 'select(.kind=="rank0_gate")'
+
+# All authorizer decisions for tenant_01 in the last 30 days
+$ grep '"tenant_id":"tenant_01"' /var/log/evidence.jsonl | jq 'select(.kind=="authorizer_verdict")'
+
+# Every denied merge attempt
+$ grep '"decision":"deny"' /var/log/evidence.jsonl | jq 'select(.kind=="merge_attempt")'
+```
+
+The wire format is the same `caretaker_evidence::EvidenceEvent` enum
+that the daemon emits at runtime, signed with ED25519 over the
+canonical JSON of the event.
+
+## Verifying script output
+
+The integration test
+`caretaker-evidence/tests/scripts_emit_compatible_jsonl.rs` runs
+`collect_evidence.sh` at CI time and asserts that every JSONL line
+is parseable as `caretaker_evidence::SignedEvidence`. A drift
+between the script and the Rust schema fails-fast the PR.
