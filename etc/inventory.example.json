@@ -1,0 +1,34 @@
+{
+  "repositories": [
+    {
+      "forge": "github",
+      "instance": "github.com",
+      "namespace": "Ptyktos",
+      "name": "stripe-webhook-handler",
+      "tier": "tier-0",
+      "human_review_required": true
+    },
+    {
+      "forge": "github",
+      "instance": "github.com",
+      "namespace": "Ptyktos",
+      "name": "monitoring",
+      "tier": "tier-1"
+    },
+    {
+      "forge": "gitlab",
+      "instance": "gitlab.tas.twn.network",
+      "namespace": "twn",
+      "name": "ptyktos-platform",
+      "tier": "tier-0",
+      "human_review_required": true
+    },
+    {
+      "forge": "gitea",
+      "instance": "gitea.acme.local",
+      "namespace": "internal",
+      "name": "wiki",
+      "tier": "tier-2"
+    }
+  ]
+}

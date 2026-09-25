@@ -20,6 +20,7 @@ caretaker-forge-gitea = { path = "../caretaker-forge-gitea" }
 caretaker-forge-gitlab = { path = "../caretaker-forge-gitlab" }
 caretaker-forge-github = { path = "../caretaker-forge-github" }
 caretaker-evidence = { path = "../caretaker-evidence" }
+caretaker-inventory = { path = "../caretaker-inventory" }
 caretaker-merge = { path = "../caretaker-merge" }
 caretaker-policy = { path = "../caretaker-policy" }
 
@@ -37,3 +38,5 @@ chrono = { workspace = true }
 url = { workspace = true }
 parking_lot = { workspace = true }
 http = { workspace = true }
+[dev-dependencies]
+tempfile = "3"

@@ -16,11 +16,12 @@ use anyhow::{Context, Result};
 use axum::serve;
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
-use tracing::info;
+use tracing::{error, info, warn};
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 use caretaker_dashboard::{router as dashboard_router, DashboardState};
 use caretaker_domain::authorize::Authorizer;
+use caretaker_domain::forge_kind::ProviderKind;
 use caretaker_domain::TenantId;
 use caretaker_policy::CedarStubAuthorizer;
 
@@ -48,6 +49,21 @@ enum Cmd {
 
         #[command(flatten)]
         forge: Box<ForgeCliArgs>,
+
+        /// Path to the inventory JSON file. The file lists every
+        /// repository caretaker manages, with its tier classification.
+        /// Phase 3 §11.3: refuse-to-start if any Tier-0 repository
+        /// maps to a forge path that has bot credentials configured.
+        /// Phase-1 default: refuse-to-start is opt-in (--strict-tier0).
+        #[arg(long, env = "CARETAKER_INVENTORY")]
+        inventory: Option<std::path::PathBuf>,
+
+        /// When --inventory is set, refuse to start the daemon if any
+        /// Tier-0 repository maps to a registered forge path that
+        /// carries credentials. Without this flag, the inventory is
+        /// loaded but the deny check is bypassed (Phase 1).
+        #[arg(long, env = "CARETAKER_STRICT_TIER0", default_value_t = false)]
+        strict_tier0: bool,
     },
     /// Validate the embedded policy bundle and print its digest, then exit.
     ValidatePolicy,
@@ -118,6 +134,8 @@ async fn main() -> Result<()> {
             bind,
             reconcile_interval_seconds,
             forge,
+            inventory,
+            strict_tier0,
         } => {
             run(
                 bind,
@@ -138,6 +156,8 @@ async fn main() -> Result<()> {
                     github_base_url: forge.github_base_url.clone(),
                     github_token: forge.github_token.clone(),
                     github_webhook_secret: forge.github_webhook_secret.clone(),
+                    inventory: inventory.clone(),
+                    strict_tier0,
                 },
             )
             .await
@@ -325,6 +345,8 @@ fn load_authorizer() -> CedarStubAuthorizer {
 /// simultaneously.
 #[derive(Clone)]
 struct RunForgeConfig {
+    inventory: Option<std::path::PathBuf>,
+    strict_tier0: bool,
     // Gitea / Forgejo.
     gitea_path: String,
     gitea_tenant: Option<String>,
@@ -390,10 +412,148 @@ impl std::fmt::Debug for RunForgeConfig {
 }
 
 fn register_forge_adapter(webhook_state: &webhook::WebhookState, forge: &RunForgeConfig) -> Result<()> {
+    // Phase 3 §11.3 / §18 question 4: Tier-0 config-layer deny.
+    //
+    // The runtime authorizer refuses Tier-0 merges, but a misconfigured
+    // operator can still load Tier-0 bot credentials into the daemon —
+    // the bot could then post comments, push branches, or publish
+    // status checks via the forge API (none of those are gated by
+    // `Action::Merge`). The only way to guarantee no Tier-0 bot
+    // credentials reach the process is to refuse-to-start.
+    //
+    // When `--strict-tier0` AND `--inventory` are both set, we load
+    // the inventory at startup and check every registered forge path
+    // that has credentials against the Tier-0 entries. Any conflict
+    // fails the daemon immediately, with a clear error message.
+    if forge.strict_tier0 {
+        if let Some(inventory_path) = &forge.inventory {
+            let cfg = caretaker_inventory::config::InventoryConfig::from_file(inventory_path)
+                .with_context(|| format!("loading inventory file {}", inventory_path.display()))?;
+            let lookup = cfg.lookup();
+            let forge_paths: Vec<(String, ProviderKind, String)> = forge_paths_for_deny_check(forge);
+            let outcome = lookup.tier0_deny_check(&forge_paths, |path| forge_has_credentials(forge, path));
+            match outcome {
+                caretaker_inventory::config::TierCheckOutcome::Allow => {
+                    info!(
+                        inventory = %inventory_path.display(),
+                        "Tier-0 deny check passed; no Tier-0 repos map to credentialed forges"
+                    );
+                }
+                caretaker_inventory::config::TierCheckOutcome::Refuse(refused) => {
+                    for r in &refused {
+                        error!(
+                            forge_path = %r.forge_path,
+                            forge = %r.forge,
+                            instance = %r.instance,
+                            tier_repositories = ?r.tier_repositories,
+                            "Tier-0 config-layer deny: refusing to start with Tier-0 bot credentials"
+                        );
+                    }
+                    anyhow::bail!(
+                        "Tier-0 config-layer deny: {} forge path(s) carry credentials for Tier-0 repos: {}. \
+                         To start anyway, remove the credentials or pass --strict-tier0=false.",
+                        refused.len(),
+                        refused
+                            .iter()
+                            .flat_map(|r| r.tier_repositories.iter())
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                }
+            }
+        } else {
+            warn!("--strict-tier0 set but no --inventory provided; the deny check is bypassed");
+        }
+    } else if forge.inventory.is_some() {
+        info!("inventory loaded but --strict-tier0 is off; the deny check is bypassed (Phase 1 default)");
+    }
+
     register_gitea_adapter(webhook_state, forge)?;
     register_gitlab_adapter(webhook_state, forge)?;
     register_github_adapter(webhook_state, forge)?;
     Ok(())
+}
+
+/// Returns `(path, ProviderKind, instance)` tuples for every forge the
+/// daemon is configured to register, including the path even when no
+/// base URL is set (the deny check skips non-credentialed paths).
+fn forge_paths_for_deny_check(forge: &RunForgeConfig) -> Vec<(String, ProviderKind, String)> {
+    let mut out = Vec::new();
+    if forge.gitea_base_url.is_some() {
+        let host = url_host(&forge.gitea_base_url);
+        out.push((
+            forge.gitea_path.clone(),
+            caretaker_domain::ProviderKind::Gitea,
+            host,
+        ));
+    }
+    if forge.gitlab_base_url.is_some() {
+        let host = url_host(&forge.gitlab_base_url);
+        out.push((
+            forge.gitlab_path.clone(),
+            caretaker_domain::ProviderKind::Gitlab,
+            host,
+        ));
+    }
+    if forge.github_token.is_some() && forge.github_webhook_secret.is_some() {
+        out.push((
+            forge.github_path.clone(),
+            caretaker_domain::ProviderKind::Github,
+            github_instance(&forge.github_base_url),
+        ));
+    }
+    out
+}
+
+fn url_host(url: &Option<String>) -> String {
+    url.as_deref()
+        .and_then(|s| url::Url::parse(s).ok())
+        .and_then(|u| u.host_str().map(|h| h.to_owned()))
+        .or_else(|| url.clone())
+        .unwrap_or_default()
+}
+
+/// GitHub's API URL is `api.github.com`, while repository inventory
+/// identifies the public forge instance as `github.com`.
+fn github_instance(base_url: &str) -> String {
+    match url::Url::parse(base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+    {
+        Some(host) if host == "api.github.com" => "github.com".to_owned(),
+        Some(host) => host,
+        None => base_url.to_owned(),
+    }
+}
+
+/// True when the given forge path has a token + webhook secret
+/// configured. The Tier-0 deny check only fires when the operator
+/// has armed the path with credentials; an unbound route is a
+/// no-op for Tier-0 traffic and stays Allow.
+fn forge_has_credentials(forge: &RunForgeConfig, path: &str) -> bool {
+    if path == forge.gitea_path {
+        return forge
+            .gitea_token
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+    }
+    if path == forge.gitlab_path {
+        return forge.gitlab_token.as_deref().is_some_and(|s| !s.is_empty())
+            && forge
+                .gitlab_webhook_secret
+                .as_deref()
+                .is_some_and(|s| !s.is_empty());
+    }
+    if path == forge.github_path {
+        return forge.github_token.as_deref().is_some_and(|s| !s.is_empty())
+            && forge
+                .github_webhook_secret
+                .as_deref()
+                .is_some_and(|s| !s.is_empty());
+    }
+    false
 }
 
 /// Register a Gitea / Forgejo adapter at `gitea_path`. Skips when no
@@ -574,6 +734,8 @@ mod tests {
             github_base_url: "https://api.github.com".to_owned(),
             github_token: None,
             github_webhook_secret: None,
+            inventory: None,
+            strict_tier0: false,
         };
         // No base URL means the route is unbound; verify no panic, no
         // registration happens, and the counter stays at 0.
@@ -601,6 +763,8 @@ mod tests {
             github_base_url: "https://api.github.com".to_owned(),
             github_token: None,
             github_webhook_secret: None,
+            inventory: None,
+            strict_tier0: false,
         };
         register_forge_adapter(&state, &forge).expect("register");
         assert!(state.adapters_by_path.read().get("gitea-prod").is_some());
@@ -628,6 +792,8 @@ mod tests {
             github_base_url: "https://api.github.com".to_owned(),
             github_token: None,
             github_webhook_secret: None,
+            inventory: None,
+            strict_tier0: false,
         };
         register_forge_adapter(&state, &forge).expect("register");
         let map = state.tenant_by_path.read();
@@ -654,6 +820,8 @@ mod tests {
             github_base_url: "https://api.github.com".to_owned(),
             github_token: None,
             github_webhook_secret: None,
+            inventory: None,
+            strict_tier0: false,
         };
         let result = register_forge_adapter(&state, &forge);
         assert!(result.is_err(), "invalid tenant id must surface as an error");
@@ -678,8 +846,181 @@ mod tests {
             github_base_url: "https://api.github.com".to_owned(),
             github_token: None,
             github_webhook_secret: None,
+            inventory: None,
+            strict_tier0: false,
         };
         let result = register_forge_adapter(&state, &forge);
         assert!(result.is_err(), "invalid base url must surface as an error");
     }
+}
+
+#[test]
+fn tier0_deny_blocks_start_with_tier0_credentials() {
+    // Tier-0 inventory + GitHub path with credentials + strict-tier0
+    // ⇒ refuse-to-start.
+    let state = webhook::WebhookState::new();
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+            tmp.path(),
+            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"Ptyktos","name":"stripe-webhook-handler","tier":"tier-0"}]}"#,
+        )
+        .unwrap();
+    let forge = RunForgeConfig {
+        gitea_path: "gitea-prod".to_owned(),
+        gitea_tenant: None,
+        gitea_instance: "gitea-prod".to_owned(),
+        gitea_base_url: None,
+        gitea_token: None,
+        gitlab_path: "gitlab-prod".to_owned(),
+        gitlab_tenant: None,
+        gitlab_base_url: None,
+        gitlab_token: None,
+        gitlab_webhook_secret: None,
+        github_path: "github-prod".to_owned(),
+        github_tenant: None,
+        github_base_url: "https://api.github.com".to_owned(),
+        github_token: Some("tier-0-token".to_owned()),
+        github_webhook_secret: Some("tier-0-secret".to_owned()),
+        inventory: Some(tmp.path().to_path_buf()),
+        strict_tier0: true,
+    };
+    let result = register_forge_adapter(&state, &forge);
+    assert!(result.is_err(), "Tier-0 deny must refuse startup");
+    let msg = format!("{}", result.unwrap_err());
+    assert!(
+        msg.contains("Tier-0 config-layer deny"),
+        "error message should explain the refusal: {msg}"
+    );
+    assert!(
+        msg.contains("stripe-webhook-handler"),
+        "error message should name the Tier-0 repo: {msg}"
+    );
+}
+
+#[test]
+fn tier0_deny_allows_when_inventory_empty() {
+    // Empty inventory ⇒ no Tier-0 repos ⇒ allow.
+    let state = webhook::WebhookState::new();
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(tmp.path(), r#"{"repositories":[]}"#).unwrap();
+    let forge = RunForgeConfig {
+        gitea_path: "gitea-prod".to_owned(),
+        gitea_tenant: None,
+        gitea_instance: "gitea-prod".to_owned(),
+        gitea_base_url: None,
+        gitea_token: None,
+        gitlab_path: "gitlab-prod".to_owned(),
+        gitlab_tenant: None,
+        gitlab_base_url: None,
+        gitlab_token: None,
+        gitlab_webhook_secret: None,
+        github_path: "github-prod".to_owned(),
+        github_tenant: None,
+        github_base_url: "https://api.github.com".to_owned(),
+        github_token: Some("token".to_owned()),
+        github_webhook_secret: Some("secret".to_owned()),
+        inventory: Some(tmp.path().to_path_buf()),
+        strict_tier0: true,
+    };
+    assert!(register_forge_adapter(&state, &forge).is_ok());
+}
+
+#[test]
+fn tier0_deny_allows_when_repo_is_not_tier0() {
+    // Tier-1 entry ⇒ allow.
+    let state = webhook::WebhookState::new();
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+            tmp.path(),
+            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"Ptyktos","name":"monitoring","tier":"tier-1"}]}"#,
+        )
+        .unwrap();
+    let forge = RunForgeConfig {
+        gitea_path: "gitea-prod".to_owned(),
+        gitea_tenant: None,
+        gitea_instance: "gitea-prod".to_owned(),
+        gitea_base_url: None,
+        gitea_token: None,
+        gitlab_path: "gitlab-prod".to_owned(),
+        gitlab_tenant: None,
+        gitlab_base_url: None,
+        gitlab_token: None,
+        gitlab_webhook_secret: None,
+        github_path: "github-prod".to_owned(),
+        github_tenant: None,
+        github_base_url: "https://api.github.com".to_owned(),
+        github_token: Some("token".to_owned()),
+        github_webhook_secret: Some("secret".to_owned()),
+        inventory: Some(tmp.path().to_path_buf()),
+        strict_tier0: true,
+    };
+    assert!(register_forge_adapter(&state, &forge).is_ok());
+}
+
+#[test]
+fn tier0_deny_allows_when_strict_tier0_off() {
+    // Without --strict-tier0, the deny check is bypassed (Phase 1
+    // default; the inventory file is loaded for later use but
+    // Tier-0 conflicts are not enforced).
+    let state = webhook::WebhookState::new();
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+            tmp.path(),
+            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"Ptyktos","name":"stripe-webhook-handler","tier":"tier-0"}]}"#,
+        )
+        .unwrap();
+    let forge = RunForgeConfig {
+        gitea_path: "gitea-prod".to_owned(),
+        gitea_tenant: None,
+        gitea_instance: "gitea-prod".to_owned(),
+        gitea_base_url: None,
+        gitea_token: None,
+        gitlab_path: "gitlab-prod".to_owned(),
+        gitlab_tenant: None,
+        gitlab_base_url: None,
+        gitlab_token: None,
+        gitlab_webhook_secret: None,
+        github_path: "github-prod".to_owned(),
+        github_tenant: None,
+        github_base_url: "https://api.github.com".to_owned(),
+        github_token: Some("tier-0-token".to_owned()),
+        github_webhook_secret: Some("tier-0-secret".to_owned()),
+        inventory: Some(tmp.path().to_path_buf()),
+        strict_tier0: false,
+    };
+    assert!(register_forge_adapter(&state, &forge).is_ok());
+}
+
+#[test]
+fn tier0_deny_ignores_unconfigured_forge_paths() {
+    // The Tier-0 entry is on GitHub. The registered GitHub path has
+    // NO credentials — it's a no-op for that forge. Allow.
+    let state = webhook::WebhookState::new();
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+            tmp.path(),
+            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"Ptyktos","name":"stripe-webhook-handler","tier":"tier-0"}]}"#,
+        )
+        .unwrap();
+    let forge = RunForgeConfig {
+        gitea_path: "gitea-prod".to_owned(),
+        gitea_tenant: None,
+        gitea_instance: "gitea-prod".to_owned(),
+        gitea_base_url: None,
+        gitea_token: None,
+        gitlab_path: "gitlab-prod".to_owned(),
+        gitlab_tenant: None,
+        gitlab_base_url: None,
+        gitlab_token: None,
+        gitlab_webhook_secret: None,
+        github_path: "github-prod".to_owned(),
+        github_tenant: None,
+        github_base_url: "https://api.github.com".to_owned(),
+        // NO credentials ⇒ no Tier-0 risk ⇒ allow.
+        github_token: None,
+        github_webhook_secret: None,
+        inventory: Some(tmp.path().to_path_buf()),
+        strict_tier0: true,
+    };
+    assert!(register_forge_adapter(&state, &forge).is_ok());
 }

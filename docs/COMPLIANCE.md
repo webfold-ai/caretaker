@@ -893,13 +893,41 @@ This spec is **production-ready** when:
 |---|---|---|---|
 | Implement `caretaker-evidence` crate (§11.1) | engineer | 1 day | unblocks every framework |
 | Wire evidence into existing code (§11.2) | engineer | 1 day | enables evidence stream |
-| Write auditor-facing `caretakerctl evidence` subcommand | engineer | 0.5 day | unblocks §10 |
+| Expose signed evidence stream and retention endpoints | engineer | 0.5 day | unblocks §10 |
 | Set up S3 evidence bucket + lifecycle policy | platform | 0.5 day | unblocks §11.3 |
 | Internal walkthrough (a "dry-run audit") | yokoszn + QSA candidate | 1 day | catches gaps before external audit |
 | External audit (PCI-DSS QSA + ISO 27001 + ISO 42001 + SOC 2) | yokoszn | 3 months | production sign-off |
 | ISO 9001 audit | yokoszn | 2 months | can run in parallel |
 
-## 18. Open questions for yokoszn
+## 18. Production config-layer protection
+
+The daemon now supports an inventory-backed Tier-0 startup deny:
+
+```sh
+caretakerd run \
+  --inventory /etc/caretaker/inventory.json \
+  --strict-tier0
+```
+
+`inventory.json` is a controlled, integrity-protected deployment artifact whose
+`repositories` entries identify `forge`, `instance`, `namespace`, `name`, and
+`tier` (`tier-0` through `tier-3`). Before registering any forge adapter,
+`caretakerd` compares Tier-0 entries against configured forge credentials. A
+matching credentialed path causes startup to fail and names the affected
+repositories. This prevents a Tier-0 token from entering the process even for
+non-merge operations such as comments, branches, statuses, or pushes.
+
+The check is deliberately opt-in during Phase 1 for backwards compatibility;
+production deployments MUST set both `--inventory` and `--strict-tier0` (or the
+corresponding `CARETAKER_INVENTORY` and `CARETAKER_STRICT_TIER0` environment
+variables). The runtime authorizer remains an independent defense-in-depth
+control.
+
+The example schema is at `etc/inventory.example.json`. The implementation and
+startup tests are in `caretaker-inventory/src/config.rs` and
+`caretakerd/src/main.rs`.
+
+## 19. Open questions for yokoszn
 
 1. Do we want an **annual external pen-test** in addition to the rank-0
    gates? (Recommended yes; ~$50k/year.)
@@ -908,10 +936,8 @@ This spec is **production-ready** when:
    all five to avoid duplicated control work.)
 3. Do we have an **internal audit** function separate from yokoszn?
    (Required for ISO 27001 + ISO 9001; recommended for SOC 2.)
-4. Do we want **Tier-0 deny enforcement at the daemon config layer** in
-   addition to the authorizer? (Current: Authorizer refuses. Phase 2:
-   also refuse to even load the config if Tier-0 has bot credentials
-   configured.)
+4. Has the QSA confirmed Stripe's reduced PCI scope and the exact
+   repositories that must remain Tier-0?
 5. Are there any **cross-region audit-log replication** requirements?
    (Currently: single-region stdout JSONL. For Phase-3 multi-region:
    need separate append-only buckets with cross-region replication.)
