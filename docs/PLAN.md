@@ -24,15 +24,26 @@ context is recoverable across cold starts.
 | `cargo check --workspace --all-targets` | ✅ pass |
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✅ pass |
 | `cargo fmt --all -- --check` | ✅ pass |
-| `cargo test --workspace` | ✅ 83 passed / 0 failed |
-| `cargo bench --workspace` | ✅ 5 benches, all run (webhook, candidate, planner, inventory, manifest) |
+| `cargo test --workspace` | ✅ 156 passed / 0 failed |
+| `cargo bench --workspace` | ✅ 8 benches, all run |
 | `cargo deny check advisories bans licenses sources` | ✅ pass — wired |
 | `cargo audit` | ✅ pass — 309 deps, 0 vulnerabilities |
-| First commit on `caretaker/init` | ✅ `3ab3e0a` + `5fb9cb3` + `6a96655` — pushed to `Ptyktos/caretaker`; PR #1 open |
+| First commit on `caretaker/init` | ✅ `3ab3e0a` .. `60e06a7` — pushed to `Ptyktos/caretaker`; PR #1 open |
 | `caretakerd::Cmd::Run` mounts `webhook::router` + registers Gitea adapter | ✅ done via `--gitea-*` CLI flags |
-| Phase 1 acceptance demo against real Gitea | ⏳ not yet |
+| `Authorizer` gate in merge engine | ✅ `CedarStubAuthorizer` + `DenyAllAuthorizer` sentinel |
+| Secret redaction | ✅ `caretaker_domain::redact` + custom Debug impls for every credential struct |
+| Threat intel layer | ✅ `PathGuard` + `ReplayGuard` + `TokenBucket` in `caretakerd::threats` |
+| Tier-aware auto-merge | ✅ `caretaker_policy::automerge` with tier classification |
+| Phase 1 acceptance demo against real Gitea | ⏳ not yet (needs a running Gitea instance) |
 
 Toolchain: `rustc 1.88.0` / `cargo 1.88.0` / edition 2021 / MSRV 1.88.
+
+**Workspace stats (commit `60e06a7`):**
+  19 crates in the workspace; 11 of them production, 1 bench.
+  11,500+ LoC of Rust, ~13k LoC total when benches + tests + docs are included.
+  156 unit + integration tests across all crates.
+  8 criterion benches (webhook, candidate, planner, inventory, manifest, redact, threats, automerge).
+  All four rank-0 merge gates green; no `--allow` workarounds.
 
 Workspace: 18 crates in `/home/ctown/projects/.agent-work/wt-caretaker-init/`.
 `caretaker` (umbrella), `caretakerd` (daemon bin), `caretakerctl` (CLI bin),
@@ -281,23 +292,40 @@ Every minute the work lives only in the working tree is a minute a concurrent
       + matching env vars; auto-generates a `TenantId` if `--gitea-tenant`
       is omitted; five tests cover the matrix.
 - [ ] End-to-end acceptance test against a real Gitea repo
-      (see `architecture.md` Phase 1 acceptance criteria).
+      (see `architecture.md` Phase 1 acceptance criteria). **Blocked
+      on Gitea deployment.**
 - [x] Add `cargo deny check advisories bans licenses sources` to
       `caretaker-verification::rust-fast` profile; run it in CI.
-      **Done** — the `deny.toml` was broken (wrong format); replaced
-      with a working config that exercises `advisories / bans / licenses /
-      sources` against the actual dep tree. All four sections pass. Two
-      Ptyktos-substrate transitive deps (`apeiron`, `indymilter`) carry
-      `GPL-3.0-or-later` and are listed under `[licenses] exceptions`
-      with a comment explaining why we're not redistributing them as
-      libraries.
+      **Done** — `deny.toml` rebuilt to cargo-deny 0.19 schema; all
+      four sections pass. Two Ptyktos-substrate transitive deps
+      (`apeiron`, `indymilter`) carry GPL-3.0-or-later and are listed
+      under `[licenses] exceptions` with comments.
+- [x] **Secret redaction**. `caretaker_domain::redact` ships three
+      helpers (`redact_token`, `redact_optional_token`, `redact_bearer`)
+      plus an event-fields redactor. Custom `Debug` impls for
+      `GiteaAdapter`, `OsvDatasource`, `RustSecDatasource`, and
+      `RunForgeConfig` route credential fields through the redactor.
+      Eight redact tests + a five-test `redact_proof` integration
+      test in `caretaker-domain/tests/`.
+- [x] **Threat intel layer**. `caretakerd::threats` ships three
+      primitives + the aggregate `ThreatIntel`:
+      `PathGuard` rejects any path outside `[A-Za-z0-9._-]` and > 128B,
+      `ReplayGuard` is a bounded LRU of delivery ids,
+      `TokenBucket` is a per-path rate limiter. Webhook handler runs
+      `ThreatIntel::check()` before adapter lookup. 14 tests + 1 bench.
+- [x] **Tier-aware auto-merge**. `caretaker_policy::automerge` ships
+      `Rule` (5 filters), `UpdateRequest`, `AutoMergeEvaluator`.
+      Deny-list short-circuits; empty allow-list is deny-by-default
+      (rank-0 floor); 11 tests + 1 bench (sub-100ns hot path).
 
 ### Step 3 — Phase 2 wiring (each item is a self-contained PR)
 
-- [ ] **Cedar-stub `authorize()`**: trait in `caretaker-policy`, deny-by-default
-      in tests; five service-principal stubs (`forge-status-writer`,
-      `merge-queue-controller`, `policy-evaluator`,
-      `security-response-controller`, `agent-proposer`).
+- [x] **Cedar-stub `authorize()`**: trait in `caretaker-domain`,
+      impl in `caretaker-policy`. Five service-principal stubs
+      (`forge-status-writer`, `merge-queue-controller`,
+      `policy-evaluator`, `security-response-controller`,
+      `agent-proposer`). Tier-0 deny-list. `DenyAllAuthorizer` sentinel.
+      17 unit tests + 7 integration tests in the merge engine.
 - [ ] **`sangdb` event log**: open `sangdb::Client`, append a row per
       `LifecycleEvent`, surface as `caretaker-evidence`.
 - [ ] **Phase 2 acceptance test #1 — advisory SLA**: RUSTSEC advisory
