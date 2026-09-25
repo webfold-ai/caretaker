@@ -1,0 +1,138 @@
+# spbench (CodSpeed fork) configuration — caretaker
+#
+# spbench = Ptyktos's fork of CodSpeed, with sangdb-backed storage
+# and eBPF observation. Used for §3.9 BenchResult evidence + §12
+# SLO-cadence monitoring.
+#
+# The simulator + comparator instrument the bench binaries; the
+# stored runs land in ~/.sang-codspeed/db (sangdb). Our evidence
+# pipeline (benchmarks/spbench_evidence.sh) reads that store and
+# emits signed BenchResult events into the JSONL evidence stream.
+#
+# Why this matters for compliance:
+# - Simulation mode gives <1% variance, so yesterday's bench and
+#   today's bench compare cleanly. §12 SLO monitoring needs this
+#   determinism.
+# - spbench's regression detection (>10% drift = CI fail) is the
+#   automated control that satisfies §12's "a regression above the
+#   SLO triggers an investigation" requirement.
+# - All bench results land in sangdb (the same append-only store
+#   the evidence spec recommends), satisfying §11.3's "one store
+#   for compliance retention" property.
+
+$schema: https://raw.githubusercontent.com/CodSpeedHQ/codspeed/refs/heads/main/schemas/codspeed.schema.json
+
+# Per-benchmark config. The defaults below match criterion's
+# defaults; spbench's simulation mode ignores warmup/measurement_time
+# (it's deterministic) but we set them anyway so the JSONL record
+# carries the canonical fields for the auditor.
+options:
+  warmup-time: "3s"
+  measurement-time: "2s"
+  sample-size: 10
+  mode: "simulation"  # <1% variance; switch to "walltime" for I/O-bound benches
+
+# Regression thresholds. A bench whose mean drifts by more than
+# `regression-threshold` against the baseline fails CI.
+# Pin: ±10% matches the §12 SLO drift threshold (ISO 9001 9.1.1).
+regression-threshold: 0.10
+
+benchmarks:
+  - name: "caretaker-bench::bench_webhook"
+    binary: bench_webhook
+    description: >
+      Webhook handler throughput (verify + normalise). Sentinel for
+      "what's our floor when the forge is throwing 1k webhook/s
+      at us?"
+    options:
+      warmup-time: "3s"
+      measurement-time: "2s"
+    slo:
+      ns_per_op_max: 50_000_000  # 50 ms; revisit with §12 review
+      drift_alert_pct: 10.0
+
+  - name: "caretaker-bench::bench_candidate"
+    binary: bench_candidate
+    description: >
+      Merge-candidate state machine. Sentinel for the §3.7
+      MergeAttempt evidence path: the candidate builder is on the
+      critical path between webhook delivery and the merge attempt
+      event.
+    options:
+      warmup-time: "3s"
+      measurement-time: "2s"
+    slo:
+      ns_per_op_max: 50_000_000
+      drift_alert_pct: 10.0
+
+  - name: "caretaker-bench::bench_automerge"
+    binary: bench_automerge
+    description: >
+      Tier-aware auto-merge evaluator (§3.2 authorizer + §3.7 merge
+      attempt + §6.2 Tier-0 deny). The composite that fires for
+      every merge-decision event.
+    options:
+      warmup-time: "3s"
+      measurement-time: "2s"
+    slo:
+      ns_per_op_max: 50_000_000
+      drift_alert_pct: 10.0
+
+  - name: "caretaker-bench::bench_threats"
+    binary: bench_threats
+    description: >
+      Threat-intel layer (path guard + replay guard + rate limit).
+      Sentinel for the §3.3 ThreatIntelRejection hot path.
+    options:
+      warmup-time: "3s"
+      measurement-time: "2s"
+    slo:
+      ns_per_op_max: 50_000_000
+      drift_alert_pct: 10.0
+
+  - name: "caretaker-bench::bench_redact"
+    binary: bench_redact
+    description: >
+      Token-redaction helpers (§3.8 RedactionEvent). Hot path for
+      every Debug print of a credential-bearing struct.
+    options:
+      warmup-time: "3s"
+      measurement-time: "2s"
+    slo:
+      ns_per_op_max: 50_000_000
+      drift_alert_pct: 10.0
+
+  - name: "caretaker-bench::bench_planner"
+    binary: bench_planner
+    description: >
+      Planner `choose_target` rule evaluation (§7.4 AI transparency).
+    options:
+      warmup-time: "3s"
+      measurement-time: "2s"
+    slo:
+      ns_per_op_max: 50_000_000
+      drift_alert_pct: 10.0
+
+  - name: "caretaker-bench::bench_inventory"
+    binary: bench_inventory
+    description: >
+      Inventory classification + tier resolution. Hot path for
+      the §3.7 MergeAttempt tier field population.
+    options:
+      warmup-time: "3s"
+      measurement-time: "2s"
+    slo:
+      ns_per_op_max: 50_000_000
+      drift_alert_pct: 10.0
+
+  - name: "caretaker-bench::bench_manifest"
+    binary: bench_manifest
+    description: >
+      Cargo manifest parse + edit round-trip. Phase-2 dependency-
+      update hot path.
+    options:
+      warmup-time: "3s"
+      measurement-time: "2s"
+    slo:
+      ns_per_op_max: 50_000_000
+      drift_alert_pct: 10.0

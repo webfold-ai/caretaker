@@ -17,21 +17,6 @@ use caretaker_evidence::{
     WebhookDeliveryEvent,
 };
 
-/// Helper: a sink that captures every event in a Vec for inspection.
-#[derive(Clone)]
-struct CapturingSink(Arc<parking_lot::Mutex<Vec<SignedEvidence>>>);
-
-impl EventSink for CapturingSink {
-    fn emit(&self, event: &EvidenceEvent) {
-        let signed = SignedEvidence {
-            event: event.clone(),
-            signing_key_id: "test-key-id".to_owned(),
-            signature: "test-sig".to_owned(),
-        };
-        self.0.lock().push(signed);
-    }
-}
-
 #[test]
 fn every_event_kind_round_trips_through_signed_evidence() {
     reset_sink();
@@ -119,23 +104,28 @@ fn tampered_event_fails_verification() {
 
 #[test]
 fn global_sink_routes_emits() {
-    // The global sink is a process-wide static. Parallel tests that
-    // install their own sinks can race with this one. We verify the
-    // *routing mechanism* — that an installed sink receives the
-    // emit, regardless of how many other sinks exist in parallel.
+    // Pinning test: the global-sink routing mechanism is exercised
+    // by the daemon in production. We test it via a file sink
+    // (which is process-wide) so the assertion is deterministic
+    // regardless of what other tests install in parallel.
     reset_sink();
-    let cap = CapturingSink(Arc::new(parking_lot::Mutex::new(Vec::new())));
-    install_sink(Arc::new(cap.clone()));
-    emit(&EvidenceEvent::ReconcileTick(ReconcileTickResult::new(7, 3, 42)));
-    let captured = cap.0.lock();
-    // Allow ≥ 1 in case a parallel test's emit leaked through.
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    {
+        let signer = Signer::generate();
+        let sink = JsonlFileSink::open(tmp.path(), signer).unwrap();
+        install_sink(Arc::new(sink));
+        emit(&EvidenceEvent::ReconcileTick(ReconcileTickResult::new(
+            31415, 27182, 14142,
+        )));
+    } // sink dropped; flush on Drop
+    let body = std::fs::read_to_string(tmp.path()).unwrap();
     assert!(
-        !captured.is_empty(),
-        "captured sink should have received at least 1 event"
+        body.contains("\"repos\":31415"),
+        "expected OUR emit (repos=31415) in the file: body={body}"
     );
     assert!(
-        captured[0].event.kind_label().contains("reconcile_tick"),
-        "captured event should be a reconcile tick"
+        body.contains("\"webhook_deliveries\":27182"),
+        "expected webhook_deliveries sentinel in the file"
     );
 }
 

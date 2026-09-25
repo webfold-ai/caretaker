@@ -253,24 +253,67 @@ in the event — only the field name. This satisfies `PCI-DSS Req 3.4`
 
 ### 3.9 Benches (ISO 9001 9.1.1, SOC 2 CC7.2)
 
-Source: criterion.rs benches (Phase 1 wiring emits the JSONL).
+Source: criterion.rs benches (Phase 1) and `sang-codspeed`
+(spbench — Ptyktos's CodSpeed fork) in Phase 2. The bench results
+flow through `benchmarks/spbench_evidence.sh` which writes
+signed `BenchResult` events into the JSONL stream.
 
 ```jsonc
 {
   "kind": "bench",
   "ts": "2026-01-15T03:22:05.000Z",
+  "commit": "afe9804f...",
   "bench": "bench_candidate",
-  "variant": "authorise_round_trip",
-  "n": 50000,
+  "variant": "default",
+  "n": 10,
   "ns_per_op": 524.72,
-  "p50_ns": 510.4,
-  "sample_size": 100,
-  "measurement_time_s": 2.0
+  "stddev_ns": 12.3,
+  "sample_size": 10,
+  "measurement_time_s": 2.0,
+  "spbench_run_id": "afe9804:215948"
 }
 ```
 
-Retention: 90 days. Benches are performance-baseline evidence — a
-regression above the SLO triggers an investigation.
+When a baseline is passed (`--base <run-id>`), the script also
+emits `baseline_run_id` and `drift_pct`:
+
+```jsonc
+{
+  "kind": "bench",
+  ...
+  "spbench_run_id": "afe9804:268534",
+  "baseline_run_id": "6f3d4ea:267828",
+  "drift_pct": -12.7390
+}
+```
+
+The SLO gate (`benchmarks/spbench_slo_gate.sh`) reads the current
+JSONL stream + a baseline file, computes per-bench drift, fails
+the run when any bench regresses > ±10% (configurable via
+`CARETAKER_SLO_DRIFT_PCT`), and emits a `Rank0GateResult` recording
+the verdict so the auditor's stream shows the SLO check ran.
+
+Retention: 90 days for `BenchResult` events; the underlying spbench
+records in `~/.sang-codspeed/db/runs/` are retained 1 year (the
+sangdb store; cross-region replication per `infra/evidence-retention.tf`
+applies if the bucket is wired up).
+
+#### Why spbench and not raw criterion
+
+criterion's `target/criterion/*/new/estimates.json` is a nested
+directory of nested JSON files; the walltime numbers have ~20%
+variance between runs because they measure real time including
+syscalls and cache misses. The auditor's SLO-drift question is
+"did the bench regress, or did the host machine hiccup?" —
+criterion alone can't answer it.
+
+spbench's simulation mode is deterministic CPU simulation with
+<1% variance: yesterday's bench and today's bench compare
+cleanly. Combined with spbench's built-in regression detection
+(>10% drift = CI fail), the SLO contract is automated. The
+Ptyktos integration also stores results in sangdb (the same
+append-only store the evidence spec recommends), giving us "one
+store for compliance retention".
 
 ### 3.10 Reconcile ticks (ISO 9001 9.1.1, SOC 2 CC7.2)
 

@@ -143,3 +143,31 @@ The integration test
 `collect_evidence.sh` at CI time and asserts that every JSONL line
 is parseable as `caretaker_evidence::SignedEvidence`. A drift
 between the script and the Rust schema fails-fast the PR.
+
+## SLO gate (spbench)
+
+When `sang-codspeed` (the Ptyktos CodSpeed fork) is on PATH, the
+benchmarks are run through `benchmarks/spbench_evidence.sh` and
+the SLO gate is enforced by `benchmarks/spbench_slo_gate.sh`.
+The gate fails the run when any bench regresses > ±10% of its
+baseline (configurable via `CARETAKER_SLO_DRIFT_PCT`).
+
+```bash
+# Capture this run as the new baseline.
+CARETAKER_EVIDENCE_FILE=/var/log/bench.jsonl \
+    benchmarks/spbench_evidence.sh
+
+# Compare the current stream against yesterday's baseline.
+CARETAKER_EVIDENCE_FILE=/var/log/bench.jsonl \
+CARETAKER_BASELINE_FILE=/var/log/bench-baseline.jsonl \
+    benchmarks/spbench_slo_gate.sh
+```
+
+The gate emits a `Rank0GateResult` event with `gate=spbench-slo`
+on both PASS and FAIL paths, so the auditor's stream shows the
+SLO check ran. Failures list the regressing benches with their
+baseline + head + drift values.
+
+The `codspeed.yml` at the repo root is the configuration spbench
+reads when running as `sang-codspeed run`. The SLO thresholds
+and warmup/measurement time are pinned there.
