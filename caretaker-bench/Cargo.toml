@@ -19,6 +19,10 @@ name = "bench_candidate"
 harness = false
 
 [[bench]]
+name = "bench_automerge"
+harness = false
+
+[[bench]]
 name = "bench_threats"
 harness = false
 
@@ -48,6 +52,7 @@ caretaker-inventory = { path = "../caretaker-inventory" }
 caretaker-merge = { path = "../caretaker-merge" }
 parking_lot = { workspace = true }
 caretaker-planner = { path = "../caretaker-planner" }
+caretaker-policy = { path = "../caretaker-policy" }
 
 criterion = { version = "0.5", features = ["html_reports"] }
 tokio = { workspace = true }

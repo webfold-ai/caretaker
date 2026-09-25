@@ -257,6 +257,7 @@ dependencies = [
  "caretaker-inventory",
  "caretaker-merge",
  "caretaker-planner",
+ "caretaker-policy",
  "chrono",
  "criterion",
  "hex",
@@ -497,6 +498,7 @@ version = "0.1.0"
 dependencies = [
  "caretaker-cargo",
  "caretaker-domain",
+ "caretaker-inventory",
  "chrono",
  "hex",
  "parking_lot",

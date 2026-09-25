@@ -10,6 +10,7 @@
 
 pub mod authorize;
 pub use authorize::CedarStubAuthorizer;
+pub mod automerge;
 pub mod waiver;
 
 use std::collections::BTreeSet;
