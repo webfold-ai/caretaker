@@ -21,3 +21,4 @@ blake3 = "1.5"
 
 [dev-dependencies]
 tempfile = "3"
+caretaker-domain = { path = "../caretaker-domain" }
