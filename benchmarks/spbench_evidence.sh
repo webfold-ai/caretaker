@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # benchmarks/spbench_evidence.sh
 #
-# Run the criterion benches via spbench (sang-codspeed — Ptyktos's
+# Run the criterion benches via spbench (Ptyktos's fork of
 # CodSpeed fork) and emit BenchResult events into the evidence
 # stream. Replaces benchmarks/record_bench_evidence.sh when spbench
 # is on PATH.
@@ -31,8 +31,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 COMMIT="$(cd "$REPO_ROOT" && git rev-parse HEAD 2>/dev/null || echo 'unknown')"
 EVIDENCE_FILE="${CARETAKER_EVIDENCE_FILE:-}"
-SPBENCH_BIN="${SPBENCH_BIN:-sang-codspeed}"
-SPBENCH_DB="${CARETAKER_SPBENCH_DB:-$HOME/.sang-codspeed/db}"
+SPBENCH_BIN="${SPBENCH_BIN:-spbench}"
+SPBENCH_DB="${CARETAKER_SPBENCH_DB:-$HOME/.spbench/db}"
 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/cargo-target}"
 
 # Optional: compare against a previous run for regression reporting.

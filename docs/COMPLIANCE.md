@@ -253,7 +253,7 @@ in the event — only the field name. This satisfies `PCI-DSS Req 3.4`
 
 ### 3.9 Benches (ISO 9001 9.1.1, SOC 2 CC7.2)
 
-Source: criterion.rs benches (Phase 1) and `sang-codspeed`
+Source: criterion.rs benches (Phase 1) and `spbench`
 (spbench — Ptyktos's CodSpeed fork) in Phase 2. The bench results
 flow through `benchmarks/spbench_evidence.sh` which writes
 signed `BenchResult` events into the JSONL stream.
@@ -294,7 +294,7 @@ the run when any bench regresses > ±10% (configurable via
 the verdict so the auditor's stream shows the SLO check ran.
 
 Retention: 90 days for `BenchResult` events; the underlying spbench
-records in `~/.sang-codspeed/db/runs/` are retained 1 year (the
+records in `~/.spbench/db/runs/` are retained 1 year (the
 sangdb store; cross-region replication per `infra/evidence-retention.tf`
 applies if the bucket is wired up).
 

@@ -59,7 +59,7 @@ cargo bench --workspace --bench bench_manifest
 
 Each bench writes Criterion HTML reports to
 `target/criterion/<bench_name>/report/index.html` and prints NDJSON lines
-suitable for ingestion by Ptyktos's `sang-codspeed` / `spbench`.
+suitable for ingestion by Ptyktos's `spbench` (CodSpeed fork).
 
 ### What the numbers should be when this slice is right
 
@@ -146,7 +146,7 @@ between the script and the Rust schema fails-fast the PR.
 
 ## SLO gate (spbench)
 
-When `sang-codspeed` (the Ptyktos CodSpeed fork) is on PATH, the
+When `spbench` is on PATH, the
 benchmarks are run through `benchmarks/spbench_evidence.sh` and
 the SLO gate is enforced by `benchmarks/spbench_slo_gate.sh`.
 The gate fails the run when any bench regresses > ±10% of its
@@ -169,5 +169,5 @@ SLO check ran. Failures list the regressing benches with their
 baseline + head + drift values.
 
 The `codspeed.yml` at the repo root is the configuration spbench
-reads when running as `sang-codspeed run`. The SLO thresholds
+reads when running as `spbench run`. The SLO thresholds
 and warmup/measurement time are pinned there.
