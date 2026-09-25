@@ -76,6 +76,17 @@ struct Inner {
 
 impl std::fmt::Debug for GitHubAdapter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Compliance evidence: §3.8 — every Debug print of a
+        // GitHubAdapter emits a RedactionEvent recording that
+        // redaction happened on `bearer_token` and `webhook_secret`.
+        // The event records the field name and shape only; the
+        // values never enter the evidence stream.
+        caretaker_evidence::emit(&caretaker_evidence::EvidenceEvent::RedactionEvent(
+            caretaker_evidence::RedactionEvent::new("bearer_token", "String", "GitHubAdapter::fmt"),
+        ));
+        caretaker_evidence::emit(&caretaker_evidence::EvidenceEvent::RedactionEvent(
+            caretaker_evidence::RedactionEvent::new("webhook_secret", "String", "GitHubAdapter::fmt"),
+        ));
         f.debug_struct("GitHubAdapter")
             .field("base_url", &self.inner.base_url)
             .field(

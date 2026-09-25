@@ -19,6 +19,14 @@
 /// The leading `tok_` prefix is a stable signal to log readers that
 /// redaction happened; the trailing `abc` lets operators correlate
 /// without exposing the full secret.
+///
+/// Compliance: high-level callers (`RunForgeConfig::fmt`,
+/// `GitHubAdapter::fmt`, `GitLabAdapter::fmt`) emit a `RedactionEvent`
+/// to the global evidence stream alongside this function's call.
+/// The event records the field shape (the field name) but NEVER
+/// the value. Pinning the shape-only contract is the dedicated
+/// regression test in
+/// `caretaker_evidence::tests::redaction_event_does_not_carry_secret`.
 pub fn redact_token(secret: &str) -> String {
     if secret.is_empty() {
         return "<empty>".to_owned();

@@ -304,30 +304,87 @@ impl CandidateEngine {
     /// every merge goes through `Action::Merge`. Tier-0 repositories
     /// refuse this even for `MergeQueueController` per the Cedar-stub
     /// tier-0 deny list.
+    ///
+    /// Emits a `MergeAttemptEvent` to the global evidence stream on
+    /// every call — both allow and deny — satisfying PCI-DSS Req 10.5.1,
+    /// ISO 27001 A.8.15, ISO 9001 9.1.1, ISO 42001 A.8.6, SOC 2 CC7.3.
     pub fn authorise_merge(
         &self,
         tenant_id: TenantId,
         candidate: &MergeCandidate,
         principal: caretaker_domain::authorize::Principal,
     ) -> Result<(), MergeAuthoriseError> {
+        let change_id = candidate.ordered_change_ids.first().cloned().ok_or_else(|| {
+            MergeAuthoriseError::NoChangeId("candidate has no ordered_change_ids".to_owned())
+        })?;
         let resource = caretaker_domain::authorize::Resource {
-            tenant_id,
+            tenant_id: tenant_id.clone(),
             repository_id: candidate.repository_id.clone(),
-            change_id: candidate.ordered_change_ids.first().cloned().ok_or_else(|| {
-                MergeAuthoriseError::NoChangeId("candidate has no ordered_change_ids".to_owned())
-            })?,
+            change_id: change_id.clone(),
         };
-        let verdict = self
-            .authorizer
-            .authorize(principal, caretaker_domain::authorize::Action::Merge, &resource)
-            .map_err(|e| MergeAuthoriseError::Authorizer(e.to_string()))?;
-        if !verdict.is_allowed() {
-            return Err(MergeAuthoriseError::Denied {
-                principal: principal.as_str().to_owned(),
-                reason: verdict.reason,
-            });
+        let verdict =
+            self.authorizer
+                .authorize(principal, caretaker_domain::authorize::Action::Merge, &resource);
+        let policy_digest = self.authorizer.policy_digest().to_string();
+        match verdict {
+            Ok(v) if v.is_allowed() => {
+                let event = caretaker_evidence::MergeAttemptEvent::allow(
+                    principal.as_str(),
+                    tenant_id.to_string(),
+                    candidate.repository_id.to_string(),
+                    change_id.to_string(),
+                    candidate
+                        .candidate_sha
+                        .clone()
+                        .unwrap_or_else(|| candidate.target_sha.clone()),
+                    candidate.target_sha.clone(),
+                    candidate.target_sha.clone(),
+                    policy_digest,
+                    "unknown", // tier resolution happens in inventory/merge-caller; left "unknown" here
+                );
+                caretaker_evidence::emit(&caretaker_evidence::EvidenceEvent::MergeAttempt(event));
+                Ok(())
+            }
+            Ok(v) => {
+                let event = caretaker_evidence::MergeAttemptEvent::deny(
+                    principal.as_str(),
+                    tenant_id.to_string(),
+                    candidate.repository_id.to_string(),
+                    change_id.to_string(),
+                    candidate
+                        .candidate_sha
+                        .clone()
+                        .unwrap_or_else(|| candidate.target_sha.clone()),
+                    candidate.target_sha.clone(),
+                    candidate.target_sha.clone(),
+                    policy_digest,
+                    "unknown",
+                );
+                caretaker_evidence::emit(&caretaker_evidence::EvidenceEvent::MergeAttempt(event));
+                Err(MergeAuthoriseError::Denied {
+                    principal: principal.as_str().to_owned(),
+                    reason: v.reason,
+                })
+            }
+            Err(e) => {
+                let event = caretaker_evidence::MergeAttemptEvent::deny(
+                    principal.as_str(),
+                    tenant_id.to_string(),
+                    candidate.repository_id.to_string(),
+                    change_id.to_string(),
+                    candidate
+                        .candidate_sha
+                        .clone()
+                        .unwrap_or_else(|| candidate.target_sha.clone()),
+                    candidate.target_sha.clone(),
+                    candidate.target_sha.clone(),
+                    policy_digest,
+                    "unknown",
+                );
+                caretaker_evidence::emit(&caretaker_evidence::EvidenceEvent::MergeAttempt(event));
+                Err(MergeAuthoriseError::Authorizer(e.to_string()))
+            }
         }
-        Ok(())
     }
 
     /// Release the queue entry. Idempotent.

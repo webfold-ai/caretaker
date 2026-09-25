@@ -121,6 +121,28 @@ async fn receive(
             rejection = ?rejection,
             "webhook rejected by threat intel"
         );
+        // Compliance evidence: PCI-DSS Req 11.5, ISO 27001 A.5.7 / A.5.24,
+        // ISO 9001 9.1.1, ISO 42001 A.8.4, SOC 2 CC7.4.
+        let peer = headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_owned());
+        let user_agent = headers
+            .get("user-agent")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_owned());
+        let mut event =
+            caretaker_evidence::ThreatIntelRejectionEvent::new(path.clone(), format!("{rejection:?}"));
+        if let Some(id) = delivery_id.clone() {
+            event = event.with_delivery_id(id);
+        }
+        if let Some(p) = peer.clone() {
+            event = event.with_peer(p);
+        }
+        if let Some(ua) = user_agent.clone() {
+            event = event.with_user_agent(ua);
+        }
+        caretaker_evidence::emit(&caretaker_evidence::EvidenceEvent::ThreatIntelRejection(event));
         return (status, format!("webhook rejected ({})", rejection.status())).into_response();
     }
     let adapter = {
@@ -168,6 +190,27 @@ async fn receive(
     let count = normalised.len();
     *state.delivered.lock() += 1;
     tracing::info!(path = %path, count, "webhook accepted");
+    // Compliance evidence: §3.6 — every accepted webhook delivery
+    // emits a WebhookDeliveryEvent with path, delivery_id, peer,
+    // event_kind, outcome, events_emitted, authorizer_decision.
+    let peer = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    let mut event = caretaker_evidence::WebhookDeliveryEvent::new(
+        path.clone(),
+        adapter.provider_kind().as_str(),
+        "normalised",
+        "allow",
+        count as u32,
+    );
+    if let Some(id) = delivery_id.clone() {
+        event = event.with_delivery_id(id);
+    }
+    if let Some(p) = peer {
+        event = event.with_peer(p);
+    }
+    caretaker_evidence::emit(&caretaker_evidence::EvidenceEvent::WebhookDelivery(event));
     // The lifecycle engine consumes NormalisedEvent; Phase 2 routes
     // them through the in-memory queue. Phase 3 wires Postgres + the
     // outbox publisher.

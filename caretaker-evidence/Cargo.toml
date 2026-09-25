@@ -1,26 +1,23 @@
 [package]
 name = "caretaker-evidence"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Evidence / artifact store client + retention policy. Persists Evidence rows and their referenced artifacts."
+description = "Append-only evidence stream for caretaker's compliance posture. Every event an auditor might request is emitted here. See docs/COMPLIANCE.md §3 for the catalogue."
 publish = false
 
 [dependencies]
-caretaker-domain = { path = "../caretaker-domain" }
-
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 chrono = { workspace = true }
-tracing = { workspace = true }
-async-trait = { workspace = true }
+serde_with = "3"
 parking_lot = { workspace = true }
-tokio = { workspace = true }
+ed25519-compact = { version = "2.1", features = ["std"] }
+blake3 = "1.5"
 
-[features]
-default = []
-object-store = []
-# `sqlite` feature exists as a marker; rusqlite is not pulled in this slice.
-sqlite = []
+[dev-dependencies]
+tempfile = "3"

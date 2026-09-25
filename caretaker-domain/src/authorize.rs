@@ -166,18 +166,108 @@ pub trait Authorizer: Send + Sync {
     fn policy_digest(&self) -> Digest;
 }
 
-/// Convenience for callers: collapses `authorize(...).map(|v| v.is_allowed())`
-/// and converts errors into `Deny` (deny-by-default).
+/// Convenience for callers: collapses `authorize(...).map(|v| v.is_allowed())`,
+/// converts errors into `Deny` (deny-by-default), and emits an
+/// `AuthorizerVerdict` event to the global evidence stream.
+///
+/// The verdict is emitted **after** the call so callers on the hot
+/// path can treat this as fire-and-forget; the event sink is
+/// non-blocking (see `caretaker_evidence`).
 pub fn is_allowed<A: Authorizer + ?Sized>(
     authorizer: &A,
     principal: Principal,
     action: Action,
     resource: &Resource,
 ) -> bool {
-    authorizer
-        .authorize(principal, action, resource)
-        .map(|v| v.is_allowed())
-        .unwrap_or(false)
+    let result = authorizer.authorize(principal, action, resource);
+    let verdict = result.as_ref();
+    let allowed = verdict.map(|v| v.is_allowed()).unwrap_or(false);
+    let reason = match verdict {
+        Ok(v) => v.reason.clone(),
+        Err(e) => format!("authorizer error (deny-by-default): {e}"),
+    };
+    let policy_digest = authorizer.policy_digest().to_string();
+    let event = if allowed {
+        caretaker_evidence::AuthorizerVerdictEvent::allow(
+            principal.as_str(),
+            action.as_str(),
+            reason,
+            policy_digest,
+            std::any::type_name::<A>(),
+            resource.tenant_id.to_string(),
+            resource.repository_id.to_string(),
+            resource.change_id.to_string(),
+        )
+    } else {
+        caretaker_evidence::AuthorizerVerdictEvent::deny(
+            principal.as_str(),
+            action.as_str(),
+            reason,
+            policy_digest,
+            std::any::type_name::<A>(),
+            resource.tenant_id.to_string(),
+            resource.repository_id.to_string(),
+            resource.change_id.to_string(),
+        )
+    };
+    caretaker_evidence::emit(&caretaker_evidence::EvidenceEvent::AuthorizerVerdict(event));
+    allowed
+}
+
+/// Convenience for callers that need the verdict itself (with the
+/// reason field), not just the bool. Emits the same `AuthorizerVerdict`
+/// event as `is_allowed` so the audit trail is uniform.
+pub fn evaluate<A: Authorizer + ?Sized>(
+    authorizer: &A,
+    principal: Principal,
+    action: Action,
+    resource: &Resource,
+) -> Result<Verdict, AuthorizeError> {
+    let result = authorizer.authorize(principal, action, resource);
+    let verdict = result.as_ref();
+    let reason = match verdict {
+        Ok(v) => v.reason.clone(),
+        Err(e) => format!("authorizer error (deny-by-default): {e}"),
+    };
+    let policy_digest = authorizer.policy_digest().to_string();
+    let event = if let Ok(v) = verdict {
+        if v.is_allowed() {
+            caretaker_evidence::AuthorizerVerdictEvent::allow(
+                principal.as_str(),
+                action.as_str(),
+                reason,
+                policy_digest,
+                std::any::type_name::<A>(),
+                resource.tenant_id.to_string(),
+                resource.repository_id.to_string(),
+                resource.change_id.to_string(),
+            )
+        } else {
+            caretaker_evidence::AuthorizerVerdictEvent::deny(
+                principal.as_str(),
+                action.as_str(),
+                reason,
+                policy_digest,
+                std::any::type_name::<A>(),
+                resource.tenant_id.to_string(),
+                resource.repository_id.to_string(),
+                resource.change_id.to_string(),
+            )
+        }
+    } else {
+        caretaker_evidence::AuthorizerVerdictEvent::deny(
+            principal.as_str(),
+            action.as_str(),
+            reason,
+            policy_digest,
+            std::any::type_name::<A>(),
+            resource.tenant_id.to_string(),
+            resource.repository_id.to_string(),
+            resource.change_id.to_string(),
+        )
+    };
+    caretaker_evidence::emit(&caretaker_evidence::EvidenceEvent::AuthorizerVerdict(event));
+    result
 }
 
 /// Sentinel authorizer that **denies everything**. Used in tests and as

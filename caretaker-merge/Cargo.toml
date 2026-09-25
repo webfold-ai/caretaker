@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 caretaker-domain = { path = "../caretaker-domain" }
+caretaker-evidence = { path = "../caretaker-evidence" }
 caretaker-forge = { path = "../caretaker-forge" }
 caretaker-policy = { path = "../caretaker-policy" }
 

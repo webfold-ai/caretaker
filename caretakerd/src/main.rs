@@ -161,6 +161,11 @@ async fn run(bind: String, reconcile_interval_seconds: u64, forge: RunForgeConfi
     dashboard_state.mark_policy_loaded();
     let dashboard_state = std::sync::Arc::new(dashboard_state);
 
+    // Install the evidence sink. The signer is generated once at
+    // startup; its key id is logged so an operator can record it in
+    // the audit-log signing-key registry.
+    install_evidence_sink();
+
     // Build the authorizer. Phase 1: CedarStubAuthorizer with Tier-0
     // deny-list loaded from a sentinel tenant registry; Phase 3 swaps
     // in compiled Cedar. The daemon starts with DenyAllAuthorizer until
@@ -241,14 +246,25 @@ async fn run_reconciliation(
     info!(interval_seconds, "starting reconciliation loop");
     loop {
         interval.tick().await;
+        let started = std::time::Instant::now();
         // Phase 1: a no-op tick. Phase 2 walks the inventory, pulls
         // native snapshots, and emits `ReconciliationFoundDrift`
         // events for any drift.
         let count = state.repositories.read().len();
         let webhook_deliveries = webhook_state.deliveries();
+        let duration_ms = started.elapsed().as_millis() as u64;
         if count > 0 || webhook_deliveries > 0 {
             info!(repos = count, webhook_deliveries, "reconciliation tick");
         }
+        // Compliance evidence: PCI-DSS Req 10.6, ISO 27001 A.8.16,
+        // ISO 9001 9.1.1, ISO 42001 A.8.6, SOC 2 CC7.2.
+        caretaker_evidence::emit(&caretaker_evidence::EvidenceEvent::ReconcileTick(
+            caretaker_evidence::ReconcileTickResult::new(
+                count as u32,
+                webhook_deliveries as u32,
+                duration_ms,
+            ),
+        ));
     }
 }
 
@@ -489,6 +505,50 @@ fn parse_or_generate_tenant(forge: &str, raw: Option<&str>) -> Result<TenantId> 
             Ok(t)
         }
     }
+}
+
+/// Install the process-global evidence sink. Reads the env var
+/// `CARETAKER_EVIDENCE_FILE` to choose the destination (default:
+/// stdout). The signer is generated once at startup and the key id
+/// is logged so an operator can record it in the audit-log
+/// signing-key registry.
+///
+/// `CARETAKER_EVIDENCE_DISABLED=1` installs a NullSink; tests use
+/// this to silence output.
+fn install_evidence_sink() {
+    use std::sync::Arc;
+    if std::env::var("CARETAKER_EVIDENCE_DISABLED").is_ok() {
+        caretaker_evidence::install_sink(Arc::new(caretaker_evidence::NullSink));
+        info!("evidence sink: disabled (NullSink)");
+        return;
+    }
+    let signer = caretaker_evidence::Signer::generate();
+    let key_id = signer.signing_key_id().to_owned();
+    let sink: Arc<dyn caretaker_evidence::EventSink> = match std::env::var("CARETAKER_EVIDENCE_FILE").ok() {
+        Some(path) => match caretaker_evidence::JsonlFileSink::open(&path, signer.clone()) {
+            Ok(file_sink) => {
+                let file: Arc<dyn caretaker_evidence::EventSink> = Arc::new(file_sink);
+                info!(path = %path, "evidence sink: file-backed JSONL");
+                Arc::new(caretaker_evidence::StdoutFanOutSink::wrap(file))
+            }
+            Err(e) => {
+                tracing::error!(error = %e, path = %path,
+                        "failed to open evidence file; falling back to stdout-only");
+                Arc::new(caretaker_evidence::StdoutFanOutSink::wrap(Arc::new(
+                    caretaker_evidence::StdoutJsonlSink::in_memory(signer.clone()),
+                )))
+            }
+        },
+        None => {
+            info!("evidence sink: stdout");
+            Arc::new(caretaker_evidence::StdoutFanOutSink::wrap(Arc::new(
+                caretaker_evidence::StdoutJsonlSink::in_memory(signer.clone()),
+            )))
+        }
+    };
+    caretaker_evidence::install_thread_local_signer(signer);
+    caretaker_evidence::install_sink(sink);
+    info!(signing_key_id = %key_id, "evidence signer ready");
 }
 
 #[cfg(test)]
