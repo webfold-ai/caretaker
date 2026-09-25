@@ -17,6 +17,7 @@ caretaker-dashboard = { path = "../caretaker-dashboard" }
 caretaker-domain = { path = "../caretaker-domain" }
 caretaker-forge = { path = "../caretaker-forge" }
 caretaker-forge-gitea = { path = "../caretaker-forge-gitea" }
+caretaker-forge-gitlab = { path = "../caretaker-forge-gitlab" }
 caretaker-forge-github = { path = "../caretaker-forge-github" }
 caretaker-merge = { path = "../caretaker-merge" }
 caretaker-policy = { path = "../caretaker-policy" }

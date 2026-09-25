@@ -30,7 +30,7 @@ use webhook::{router as webhook_router, WebhookState};
 
 #[derive(Debug, Parser)]
 #[command(name = "caretakerd", about = "caretaker maintenance daemon", version)]
-struct Args {
+struct RootArgs {
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -46,25 +46,8 @@ enum Cmd {
         #[arg(long, env = "CARETAKER_RECONCILE_INTERVAL", default_value_t = 300)]
         reconcile_interval_seconds: u64,
 
-        /// Gitea / Forgejo webhook path. When set together with the
-        /// `--gitea-*` flags below, the daemon constructs a
-        /// `GiteaAdapter` and binds it to this path under
-        /// `POST /webhooks/{path}`.
-        #[arg(long, env = "CARETAKER_GITEA_PATH", default_value = "gitea-prod")]
-        gitea_path: String,
-        /// Tenant id that owns the Gitea adapter. ULID-formatted.
-        #[arg(long, env = "CARETAKER_GITEA_TENANT")]
-        gitea_tenant: Option<String>,
-        /// Gitea instance label (informational; appears in webhook
-        /// payload metadata).
-        #[arg(long, env = "CARETAKER_GITEA_INSTANCE", default_value = "gitea-prod")]
-        gitea_instance: String,
-        /// Gitea base URL, e.g. `https://gitea.example`.
-        #[arg(long, env = "CARETAKER_GITEA_BASE_URL")]
-        gitea_base_url: Option<String>,
-        /// Gitea bearer token. Read at startup; never logged.
-        #[arg(long, env = "CARETAKER_GITEA_TOKEN")]
-        gitea_token: Option<String>,
+        #[command(flatten)]
+        forge: Box<ForgeCliArgs>,
     },
     /// Validate the embedded policy bundle and print its digest, then exit.
     ValidatePolicy,
@@ -72,29 +55,89 @@ enum Cmd {
     Info,
 }
 
+/// CLI args for the three supported forges. Boxed-flattened onto
+/// `Cmd::Run` so the variant doesn't exceed clippy's variant-size
+/// threshold (about 200 bytes per arg × 19 args = ~3.8 KiB).
+#[derive(Debug, Clone, clap::Args)]
+struct ForgeCliArgs {
+    /// Gitea / Forgejo webhook path. When set together with the
+    /// `--gitea-*` flags below, the daemon constructs a
+    /// `GiteaAdapter` and binds it to this path under
+    /// `POST /webhooks/{path}`.
+    #[arg(long, env = "CARETAKER_GITEA_PATH", default_value = "gitea-prod")]
+    gitea_path: String,
+    /// Tenant id that owns the Gitea adapter. ULID-formatted.
+    #[arg(long, env = "CARETAKER_GITEA_TENANT")]
+    gitea_tenant: Option<String>,
+    /// Gitea instance label (informational; appears in webhook
+    /// payload metadata).
+    #[arg(long, env = "CARETAKER_GITEA_INSTANCE", default_value = "gitea-prod")]
+    gitea_instance: String,
+    /// Gitea base URL, e.g. `https://gitea.example`.
+    #[arg(long, env = "CARETAKER_GITEA_BASE_URL")]
+    gitea_base_url: Option<String>,
+    /// Gitea bearer token. Read at startup; never logged.
+    #[arg(long, env = "CARETAKER_GITEA_TOKEN")]
+    gitea_token: Option<String>,
+
+    /// GitLab webhook path (Phase 1 supports gitlab.tas.twn.network).
+    #[arg(long, env = "CARETAKER_GITLAB_PATH", default_value = "gitlab-prod")]
+    gitlab_path: String,
+    #[arg(long, env = "CARETAKER_GITLAB_TENANT")]
+    gitlab_tenant: Option<String>,
+    #[arg(long, env = "CARETAKER_GITLAB_BASE_URL")]
+    gitlab_base_url: Option<String>,
+    #[arg(long, env = "CARETAKER_GITLAB_TOKEN")]
+    gitlab_token: Option<String>,
+    #[arg(long, env = "CARETAKER_GITLAB_WEBHOOK_SECRET")]
+    gitlab_webhook_secret: Option<String>,
+
+    /// GitHub webhook path (Phase 1 supports github.com + GHE).
+    #[arg(long, env = "CARETAKER_GITHUB_PATH", default_value = "github-prod")]
+    github_path: String,
+    #[arg(long, env = "CARETAKER_GITHUB_TENANT")]
+    github_tenant: Option<String>,
+    #[arg(
+        long,
+        env = "CARETAKER_GITHUB_BASE_URL",
+        default_value = "https://api.github.com"
+    )]
+    github_base_url: String,
+    #[arg(long, env = "CARETAKER_GITHUB_TOKEN")]
+    github_token: Option<String>,
+    #[arg(long, env = "CARETAKER_GITHUB_WEBHOOK_SECRET")]
+    github_webhook_secret: Option<String>,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     init_tracing();
-    let args = Args::parse();
+    let args = RootArgs::parse();
     match args.cmd {
         Cmd::Run {
             bind,
             reconcile_interval_seconds,
-            gitea_path,
-            gitea_tenant,
-            gitea_instance,
-            gitea_base_url,
-            gitea_token,
+            forge,
         } => {
             run(
                 bind,
                 reconcile_interval_seconds,
                 RunForgeConfig {
-                    gitea_path,
-                    gitea_tenant,
-                    gitea_instance,
-                    gitea_base_url,
-                    gitea_token,
+                    gitea_path: forge.gitea_path.clone(),
+                    gitea_tenant: forge.gitea_tenant.clone(),
+                    gitea_instance: forge.gitea_instance.clone(),
+                    gitea_base_url: forge.gitea_base_url.clone(),
+                    gitea_token: forge.gitea_token.clone(),
+                    gitlab_path: forge.gitlab_path.clone(),
+                    gitlab_tenant: forge.gitlab_tenant.clone(),
+                    gitlab_base_url: forge.gitlab_base_url.clone(),
+                    gitlab_token: forge.gitlab_token.clone(),
+                    gitlab_webhook_secret: forge.gitlab_webhook_secret.clone(),
+                    github_path: forge.github_path.clone(),
+                    github_tenant: forge.github_tenant.clone(),
+                    github_base_url: forge.github_base_url.clone(),
+                    github_token: forge.github_token.clone(),
+                    github_webhook_secret: forge.github_webhook_secret.clone(),
                 },
             )
             .await
@@ -260,10 +303,13 @@ fn load_authorizer() -> CedarStubAuthorizer {
     CedarStubAuthorizer::new()
 }
 
-/// Configurable forge adapters wired in by `caretakerd run`. Phase 1: Gitea
-/// only. Phase 2 adds GitHub + GitLab the same way.
+/// Configurable forge adapters wired in by `caretakerd run`. Phase 1
+/// supports Gitea + GitLab + GitHub. The daemon registers each adapter
+/// at its own webhook path; one daemon can ingest from all three
+/// simultaneously.
 #[derive(Clone)]
 struct RunForgeConfig {
+    // Gitea / Forgejo.
     gitea_path: String,
     gitea_tenant: Option<String>,
     gitea_instance: String,
@@ -271,11 +317,25 @@ struct RunForgeConfig {
     /// Bearer token. Debug redaction below; never logged in any tracing
     /// formatter.
     gitea_token: Option<String>,
+
+    // GitLab (gitlab.tas.twn.network or self-hosted).
+    gitlab_path: String,
+    gitlab_tenant: Option<String>,
+    gitlab_base_url: Option<String>,
+    gitlab_token: Option<String>,
+    gitlab_webhook_secret: Option<String>,
+
+    // GitHub (github.com or self-hosted GitHub Enterprise).
+    github_path: String,
+    github_tenant: Option<String>,
+    github_base_url: String,
+    github_token: Option<String>,
+    github_webhook_secret: Option<String>,
 }
 
-// Custom Debug that redacts the Gitea bearer token. Without this,
-// `dbg!(&forge)` or `tracing::debug!(?forge)` would print the token in
-// cleartext. The redactor lives in `caretaker_domain::redact`.
+// Custom Debug that redacts every credential field. Without this,
+// `dbg!(&forge)` or `tracing::debug!(?forge)` would print every token
+// in cleartext. The redactor lives in `caretaker_domain::redact`.
 impl std::fmt::Debug for RunForgeConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunForgeConfig")
@@ -287,40 +347,54 @@ impl std::fmt::Debug for RunForgeConfig {
                 "gitea_token",
                 &caretaker_domain::redact::redact_optional_token(&self.gitea_token),
             )
+            .field("gitlab_path", &self.gitlab_path)
+            .field("gitlab_tenant", &self.gitlab_tenant)
+            .field("gitlab_base_url", &self.gitlab_base_url)
+            .field(
+                "gitlab_token",
+                &caretaker_domain::redact::redact_optional_token(&self.gitlab_token),
+            )
+            .field(
+                "gitlab_webhook_secret",
+                &caretaker_domain::redact::redact_optional_token(&self.gitlab_webhook_secret),
+            )
+            .field("github_path", &self.github_path)
+            .field("github_tenant", &self.github_tenant)
+            .field("github_base_url", &self.github_base_url)
+            .field(
+                "github_token",
+                &caretaker_domain::redact::redact_optional_token(&self.github_token),
+            )
+            .field(
+                "github_webhook_secret",
+                &caretaker_domain::redact::redact_optional_token(&self.github_webhook_secret),
+            )
             .finish()
     }
 }
 
 fn register_forge_adapter(webhook_state: &webhook::WebhookState, forge: &RunForgeConfig) -> Result<()> {
-    // A Gitea adapter only needs registration when a base URL is provided.
-    // The token / tenant are optional — when missing, the adapter is
-    // constructed anonymously and the daemon logs the partial config so the
-    // operator can fix it.
+    register_gitea_adapter(webhook_state, forge)?;
+    register_gitlab_adapter(webhook_state, forge)?;
+    register_github_adapter(webhook_state, forge)?;
+    Ok(())
+}
+
+/// Register a Gitea / Forgejo adapter at `gitea_path`. Skips when no
+/// `--gitea-base-url` is configured — the operator has chosen not to
+/// expose that route.
+fn register_gitea_adapter(webhook_state: &webhook::WebhookState, forge: &RunForgeConfig) -> Result<()> {
     let Some(base_url) = forge.gitea_base_url.clone() else {
         info!(
-            "no --gitea-base-url set; the Gitea webhook route is unbound (POST /webhooks/{path} will 404)",
-            path = forge.gitea_path
+            path = %forge.gitea_path,
+            "no --gitea-base-url set; the Gitea webhook route is unbound (POST /webhooks will 404)"
         );
         return Ok(());
     };
-
-    let tenant_id = match forge.gitea_tenant.as_deref() {
-        Some(s) => s
-            .parse::<TenantId>()
-            .with_context(|| format!("parsing --gitea-tenant {s:?} as TenantId"))?,
-        None => {
-            // No tenant specified — generate one and surface it in the
-            // log so the operator can pin it via env var.
-            let t = TenantId::generate();
-            info!(generated_tenant = %t, "no --gitea-tenant set; generated a fresh one");
-            t
-        }
-    };
-
+    let tenant_id = parse_or_generate_tenant("gitea", forge.gitea_tenant.as_deref())?;
     let bearer = forge.gitea_token.clone().unwrap_or_default();
     let base_url =
         url::Url::parse(&base_url).with_context(|| format!("parsing --gitea-base-url {base_url:?}"))?;
-
     let adapter: std::sync::Arc<dyn caretaker_forge::ForgeAdapter> =
         std::sync::Arc::new(caretaker_forge_gitea::GiteaAdapter::new(
             tenant_id.clone(),
@@ -337,6 +411,86 @@ fn register_forge_adapter(webhook_state: &webhook::WebhookState, forge: &RunForg
     Ok(())
 }
 
+/// Register a GitLab adapter at `gitlab_path`. Both base URL and
+/// webhook secret are required — without them we can't validate the
+/// X-Gitlab-Token signature.
+fn register_gitlab_adapter(webhook_state: &webhook::WebhookState, forge: &RunForgeConfig) -> Result<()> {
+    let Some(base_url) = forge.gitlab_base_url.clone() else {
+        info!(
+            path = %forge.gitlab_path,
+            "no --gitlab-base-url set; the GitLab webhook route is unbound"
+        );
+        return Ok(());
+    };
+    let Some(secret) = forge.gitlab_webhook_secret.clone() else {
+        info!(
+            path = %forge.gitlab_path,
+            "no --gitlab-webhook-secret set; the GitLab webhook route is unbound (refuses to verify signatures with empty secret)"
+        );
+        return Ok(());
+    };
+    let tenant_id = parse_or_generate_tenant("gitlab", forge.gitlab_tenant.as_deref())?;
+    let token = forge.gitlab_token.clone().unwrap_or_default();
+    let base_url =
+        url::Url::parse(&base_url).with_context(|| format!("parsing --gitlab-base-url {base_url:?}"))?;
+    let adapter: std::sync::Arc<dyn caretaker_forge::ForgeAdapter> = std::sync::Arc::new(
+        caretaker_forge_gitlab::GitLabAdapter::new(tenant_id.clone(), "gitlab", base_url, token, secret),
+    );
+    webhook_state.register(&forge.gitlab_path, tenant_id.clone(), adapter);
+    info!(
+        path = %forge.gitlab_path,
+        tenant = %tenant_id,
+        "registered GitLab webhook adapter"
+    );
+    Ok(())
+}
+
+/// Register a GitHub adapter at `github_path`. Both base URL (default
+/// `https://api.github.com`) and webhook secret are required for the
+/// same reason as the GitLab adapter.
+fn register_github_adapter(webhook_state: &webhook::WebhookState, forge: &RunForgeConfig) -> Result<()> {
+    let Some(secret) = forge.github_webhook_secret.clone() else {
+        info!(
+            path = %forge.github_path,
+            "no --github-webhook-secret set; the GitHub webhook route is unbound (refuses to verify signatures with empty secret)"
+        );
+        return Ok(());
+    };
+    let tenant_id = parse_or_generate_tenant("github", forge.github_tenant.as_deref())?;
+    let token = forge.github_token.clone().unwrap_or_default();
+    let adapter: std::sync::Arc<dyn caretaker_forge::ForgeAdapter> =
+        std::sync::Arc::new(caretaker_forge_github::GitHubAdapter::new(
+            tenant_id.clone(),
+            forge.github_base_url.clone(),
+            token,
+            secret,
+        ));
+    webhook_state.register(&forge.github_path, tenant_id.clone(), adapter);
+    info!(
+        path = %forge.github_path,
+        tenant = %tenant_id,
+        "registered GitHub webhook adapter"
+    );
+    Ok(())
+}
+
+fn parse_or_generate_tenant(forge: &str, raw: Option<&str>) -> Result<TenantId> {
+    match raw {
+        Some(s) => s
+            .parse::<TenantId>()
+            .with_context(|| format!("parsing --{forge}-tenant {s:?} as TenantId")),
+        None => {
+            let t = TenantId::generate();
+            info!(
+                forge = %forge,
+                generated_tenant = %t,
+                "no --{forge}-tenant set; generated a fresh one"
+            );
+            Ok(t)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +504,16 @@ mod tests {
             gitea_instance: "gitea-prod".to_owned(),
             gitea_base_url: None,
             gitea_token: None,
+            gitlab_path: "gitlab-prod".to_owned(),
+            gitlab_tenant: None,
+            gitlab_base_url: None,
+            gitlab_token: None,
+            gitlab_webhook_secret: None,
+            github_path: "github-prod".to_owned(),
+            github_tenant: None,
+            github_base_url: "https://api.github.com".to_owned(),
+            github_token: None,
+            github_webhook_secret: None,
         };
         // No base URL means the route is unbound; verify no panic, no
         // registration happens, and the counter stays at 0.
@@ -367,6 +531,16 @@ mod tests {
             gitea_instance: "gitea-prod".to_owned(),
             gitea_base_url: Some("https://gitea.example".to_owned()),
             gitea_token: Some("test-token".to_owned()),
+            gitlab_path: "gitlab-prod".to_owned(),
+            gitlab_tenant: None,
+            gitlab_base_url: None,
+            gitlab_token: None,
+            gitlab_webhook_secret: None,
+            github_path: "github-prod".to_owned(),
+            github_tenant: None,
+            github_base_url: "https://api.github.com".to_owned(),
+            github_token: None,
+            github_webhook_secret: None,
         };
         register_forge_adapter(&state, &forge).expect("register");
         assert!(state.adapters_by_path.read().get("gitea-prod").is_some());
@@ -384,6 +558,16 @@ mod tests {
             gitea_instance: "gitea-prod".to_owned(),
             gitea_base_url: Some("https://gitea.example".to_owned()),
             gitea_token: None,
+            gitlab_path: "gitlab-prod".to_owned(),
+            gitlab_tenant: None,
+            gitlab_base_url: None,
+            gitlab_token: None,
+            gitlab_webhook_secret: None,
+            github_path: "github-prod".to_owned(),
+            github_tenant: None,
+            github_base_url: "https://api.github.com".to_owned(),
+            github_token: None,
+            github_webhook_secret: None,
         };
         register_forge_adapter(&state, &forge).expect("register");
         let map = state.tenant_by_path.read();
@@ -400,6 +584,16 @@ mod tests {
             gitea_instance: "gitea-prod".to_owned(),
             gitea_base_url: Some("https://gitea.example".to_owned()),
             gitea_token: None,
+            gitlab_path: "gitlab-prod".to_owned(),
+            gitlab_tenant: None,
+            gitlab_base_url: None,
+            gitlab_token: None,
+            gitlab_webhook_secret: None,
+            github_path: "github-prod".to_owned(),
+            github_tenant: None,
+            github_base_url: "https://api.github.com".to_owned(),
+            github_token: None,
+            github_webhook_secret: None,
         };
         let result = register_forge_adapter(&state, &forge);
         assert!(result.is_err(), "invalid tenant id must surface as an error");
@@ -414,6 +608,16 @@ mod tests {
             gitea_instance: "gitea-prod".to_owned(),
             gitea_base_url: Some("not-a-url".to_owned()),
             gitea_token: None,
+            gitlab_path: "gitlab-prod".to_owned(),
+            gitlab_tenant: None,
+            gitlab_base_url: None,
+            gitlab_token: None,
+            gitlab_webhook_secret: None,
+            github_path: "github-prod".to_owned(),
+            github_tenant: None,
+            github_base_url: "https://api.github.com".to_owned(),
+            github_token: None,
+            github_webhook_secret: None,
         };
         let result = register_forge_adapter(&state, &forge);
         assert!(result.is_err(), "invalid base url must surface as an error");
