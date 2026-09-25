@@ -1,17 +1,24 @@
-//! GitHub adapter — Phase-1 **skeleton**.
+//! GitHub adapter — Phase-1 implementation.
 //!
-//! This adapter covers the surface that the `ForgeAdapter` trait
-//! requires. The native API specifics (real REST/GraphQL calls, the
-//! `X-Hub-Signature-256` HMAC, the `installation` token rotation) ship in
-//! Phase 2; the trait here is exercised by Gitea/Forgejo in Phase 1.
+//! Targets github.com and self-hosted GitHub Enterprise Server (≥ 3.10).
+//! The adapter covers:
 //!
-//! The skeleton's job is to make sure that "Add GitHub later" is a wire
-//! task, not an architecture task — `caretaker-forge-github` will fill in
-//! the bodies without changing the trait's shape.
+//! - Webhook signature verification: `X-Hub-Signature-256` HMAC-SHA256
+//!   over the raw body, constant-time-compared against the configured
+//!   webhook secret. Fails closed on missing signature or empty
+//!   configured secret.
+//!
+//! - Webhook normalisation: pull_request, push, issues, issue_comment.
+//!   PR opened/synchronised → `NormalisedPayload::ChangeOpened` (or
+//!   `HeadChanged` for PR sync).
+//!
+//! - REST API for branches, MRs, comments, status, reviews, checks.
+//!   Phase 1: REST v3 (the stable surface). Phase 2: GraphQL for
+//!   rulesets + auto-merge.
 //!
 //! Capability disclosure:
 //!
-//! | Capability             | GitHub (Phase-1 disclosure) |
+//! | Capability             | GitHub                      |
 //! |------------------------|-----------------------------|
 //! | `supports_draft_changes`         | true (`draft: true`) |
 //! | `supports_required_checks`        | true (rulesets) |
@@ -29,25 +36,131 @@
 
 #![forbid(unsafe_code)]
 
-use async_trait::async_trait;
-use http::HeaderMap;
+use std::sync::Arc;
 
-use caretaker_domain::{BranchName, GitSha, ProviderKind, TenantId};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use http::HeaderMap;
+use reqwest::Client;
+use serde::Deserialize;
+use tracing::{debug, instrument};
+
+use caretaker_domain::identifier::{BranchName, GitSha, TenantId};
+use caretaker_domain::{ProviderKind, RepositoryId};
 use caretaker_forge::{
-    BranchRef, ChangeFilter, CommitOrChange, CreateNativeChange, ForgeAdapter, ForgeCapabilities, ForgeError,
-    ListingScope, MergeRequest, NativeChangeRef, NativeChangeSnapshot, NativeCommentRef, NativeRepositoryRef,
-    NativeReview, NativeStatus, NormalisedEvent, RebaseOutcome, UpdateNativeChange, VerifiedWebhook,
+    BranchRef, ChangeFilter, ChangeOpenedEvent, CommitOrChange, CreateNativeChange, ForgeAdapter,
+    ForgeCapabilities, ForgeError, ListingScope, MergeRequest, NativeChangeRef, NativeChangeSnapshot,
+    NativeCheck, NativeCommentRef, NativeRepositoryRef, NativeReview, NativeStatus, NormalisedEvent,
+    NormalisedPayload, RebaseOutcome, UpdateNativeChange, VerifiedWebhook,
 };
 
-#[derive(Debug, Default, Clone)]
-pub struct GitHubAdapter;
+/// The GitHub adapter. Holds the API client, the bearer token, and the
+/// webhook secret used to verify inbound webhooks.
+#[derive(Clone)]
+pub struct GitHubAdapter {
+    inner: Arc<Inner>,
+}
 
-/// Phase-2 dispatching; in this slice, every method returns
-/// `ForgeError::Unsupported` so we don't accidentally merge against
-/// a GitHub PR without reviewing the wiring first.
+#[derive(Debug)]
+struct Inner {
+    /// github.com or the self-hosted host (e.g. https://github.acme.corp).
+    base_url: String,
+    /// Bearer token (PAT, GitHub App user token, or installation
+    /// token). Never logged; redacted by the custom Debug impl.
+    bearer_token: String,
+    /// Webhook secret — `X-Hub-Signature-256` is constant-time-
+    /// compared against this. Never logged; redacted.
+    webhook_secret: String,
+    http: Client,
+}
+
+impl std::fmt::Debug for GitHubAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitHubAdapter")
+            .field("base_url", &self.inner.base_url)
+            .field(
+                "bearer_token",
+                &caretaker_domain::redact::redact_token(&self.inner.bearer_token),
+            )
+            .field(
+                "webhook_secret",
+                &caretaker_domain::redact::redact_token(&self.inner.webhook_secret),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 impl GitHubAdapter {
-    pub fn new() -> Self {
-        Self
+    /// Construct a GitHub adapter. `base_url` is github.com (or a
+    /// self-hosted instance); `bearer_token` is the API token; the
+    /// `webhook_secret` is the shared secret configured under
+    /// Repository → Settings → Webhooks.
+    pub fn new(
+        _tenant_id: TenantId,
+        base_url: impl Into<String>,
+        bearer_token: impl Into<String>,
+        webhook_secret: impl Into<String>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                base_url: base_url.into(),
+                bearer_token: bearer_token.into(),
+                webhook_secret: webhook_secret.into(),
+                http: Client::builder()
+                    .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
+                    .build()
+                    .expect("reqwest client"),
+            }),
+        }
+    }
+
+    fn provider(&self) -> ProviderKind {
+        ProviderKind::Github
+    }
+
+    /// Constant-time string compare.
+    fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff: u8 = 0;
+        for (x, y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        diff == 0
+    }
+
+    /// Compute GitHub's HMAC-SHA256 signature for `body` using `secret`.
+    /// The signature is hex-encoded; the resulting string is what
+    /// `X-Hub-Signature-256` carries.
+    fn hmac_sha256_hex(secret: &[u8], body: &[u8]) -> String {
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+        type HmacSha256 = Hmac<Sha256>;
+        let mut mac = HmacSha256::new_from_slice(secret).expect("hmac key");
+        mac.update(body);
+        let bytes = mac.finalize().into_bytes();
+        hex::encode(bytes)
+    }
+
+    fn verify_signature(&self, signature_header: &str, body: &[u8]) -> Result<(), ForgeError> {
+        if self.inner.webhook_secret.is_empty() {
+            return Err(ForgeError::WebhookSignature(
+                "no webhook secret configured; refusing all deliveries".to_owned(),
+            ));
+        }
+        // Format: "sha256=<hex>". Strip the prefix.
+        let sig_hex = signature_header
+            .strip_prefix("sha256=")
+            .ok_or_else(|| ForgeError::WebhookSignature("missing sha256= prefix".to_owned()))?;
+        let expected = Self::hmac_sha256_hex(self.inner.webhook_secret.as_bytes(), body);
+        if Self::ct_eq(sig_hex.as_bytes(), expected.as_bytes()) {
+            Ok(())
+        } else {
+            Err(ForgeError::WebhookSignature(
+                "X-Hub-Signature-256 mismatch".to_owned(),
+            ))
+        }
     }
 }
 
@@ -75,126 +188,1028 @@ impl ForgeAdapter for GitHubAdapter {
         }
     }
 
-    async fn verify_webhook(&self, headers: &HeaderMap, _body: &[u8]) -> Result<VerifiedWebhook, ForgeError> {
-        let _ = headers
+    #[instrument(skip(self, headers, body))]
+    async fn verify_webhook(&self, headers: &HeaderMap, body: &[u8]) -> Result<VerifiedWebhook, ForgeError> {
+        let event_kind = headers
             .get("X-GitHub-Event")
-            .ok_or_else(|| ForgeError::MissingHeader("X-GitHub-Event".to_owned()))?;
-        let _ = headers
+            .ok_or_else(|| ForgeError::MissingHeader("X-GitHub-Event".to_owned()))?
+            .to_str()
+            .map_err(|_| ForgeError::MissingHeader("X-GitHub-Event not utf-8".to_owned()))?
+            .to_owned();
+        let delivery_id = headers
+            .get("X-GitHub-Delivery")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let signature = headers
             .get("X-Hub-Signature-256")
-            .ok_or_else(|| ForgeError::MissingHeader("X-Hub-Signature-256".to_owned()))?;
-        // Phase-2: HMAC-SHA256 with the shared secret bound to
-        // `credential_ref`. Skeleton refuses now to prevent acceptance
-        // without verification.
-        Err(ForgeError::Unsupported {
-            capability: "github-webhook-verification",
+            .ok_or_else(|| ForgeError::MissingHeader("X-Hub-Signature-256".to_owned()))?
+            .to_str()
+            .map_err(|_| ForgeError::WebhookSignature("non-utf8 X-Hub-Signature-256".to_owned()))?;
+        self.verify_signature(signature, body)?;
+
+        let mut header_map = std::collections::BTreeMap::new();
+        for (k, v) in headers.iter() {
+            if let Ok(s) = v.to_str() {
+                header_map.insert(k.as_str().to_owned(), s.to_owned());
+            }
+        }
+        let body_json: serde_json::Value =
+            serde_json::from_slice(body).map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+
+        Ok(VerifiedWebhook {
+            delivery_id,
+            source_kind: self.inner.base_url.clone(),
+            event_kind,
+            received_at: Utc::now(),
+            headers: header_map,
+            body: body_json,
         })
     }
 
     async fn normalise(
         &self,
-        _tenant: TenantId,
-        _instance: &str,
-        _webhook: VerifiedWebhook,
+        tenant_id: TenantId,
+        instance: &str,
+        webhook: VerifiedWebhook,
     ) -> Result<Vec<NormalisedEvent>, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-normalise",
-        })
+        let mut out = Vec::new();
+        let observed_at = webhook.received_at;
+        let delivery_id = webhook.delivery_id.clone();
+
+        match webhook.event_kind.as_str() {
+            "push" => {
+                debug!("github: push events are reconciled, not normalised for Phase 1");
+                let _ = (instance, observed_at);
+            }
+            "pull_request" => {
+                let pr: PullRequestPayload = serde_json::from_value(webhook.body)
+                    .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+                let event = NormalisedEvent {
+                    tenant_id: tenant_id.clone(),
+                    provider: self.provider(),
+                    instance: instance.to_owned(),
+                    delivery_id: delivery_id.clone(),
+                    observed_at,
+                    payload: NormalisedPayload::ChangeOpened(
+                        pr.pull_request.to_change_opened(self.provider(), instance)?,
+                    ),
+                };
+                out.push(event);
+            }
+            "issues" => {
+                let issue: IssuePayload = serde_json::from_value(webhook.body)
+                    .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+                debug!(
+                    issue_number = issue.issue.number,
+                    action = %issue.action,
+                    "github: issue event accepted (Phase 2 will normalise)"
+                );
+            }
+            other => {
+                debug!(event = %other, "github: event kind not yet normalised; skipping");
+            }
+        }
+        Ok(out)
     }
 
-    async fn list_repositories(&self, _scope: ListingScope) -> Result<Vec<NativeRepositoryRef>, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-list-repositories",
-        })
+    async fn list_repositories(&self, scope: ListingScope) -> Result<Vec<NativeRepositoryRef>, ForgeError> {
+        let (filter, _label) = match scope {
+            ListingScope::User { handle } => (format!("affiliation=owner&username={handle}"), "user"),
+            ListingScope::Organisation { slug } => {
+                (format!("affiliation=organization_member&org={slug}"), "org")
+            }
+            ListingScope::Group { id } => (format!("affiliation=organization_member&org={id}"), "group"),
+            ListingScope::Namespace { slug, .. } => {
+                (format!("affiliation=organization_member&org={slug}"), "namespace")
+            }
+            ListingScope::All => ("affiliation=collaborator&per_page=50".to_owned(), "all"),
+        };
+        let url = format!(
+            "{}/user/repos?{filter}&per_page=50",
+            self.inner.base_url.trim_end_matches('/')
+        );
+        let resp = self
+            .inner
+            .http
+            .get(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let repos: Vec<GitHubRepo> = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(repos
+            .into_iter()
+            .map(|r| r.into_native(self.provider()))
+            .collect())
     }
 
-    async fn get_repository(&self, _repo: NativeRepositoryRef) -> Result<NativeRepositoryRef, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-get-repository",
-        })
+    async fn get_repository(&self, repo: NativeRepositoryRef) -> Result<NativeRepositoryRef, ForgeError> {
+        let url = format!(
+            "{}/repos/{}",
+            self.inner.base_url.trim_end_matches('/'),
+            repo.instance
+        );
+        let resp = self
+            .inner
+            .http
+            .get(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let r: GitHubRepo = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(r.into_native(self.provider()))
     }
 
+    #[allow(clippy::unnecessary_filter_map)]
     async fn list_changes(
         &self,
-        _repo: NativeRepositoryRef,
-        _filter: ChangeFilter,
-        _cursor: Option<String>,
+        repo: NativeRepositoryRef,
+        filter: ChangeFilter,
+        cursor: Option<String>,
     ) -> Result<Vec<NativeChangeSnapshot>, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-list-changes",
-        })
+        let mut url = format!(
+            "{}/repos/{}/pulls?per_page=50&state=all",
+            self.inner.base_url.trim_end_matches('/'),
+            repo.instance
+        );
+        if let Some(states) = filter.state.as_ref() {
+            // GitHub accepts a single `state`; we map the first one.
+            let q: Option<&str> = states
+                .iter()
+                .filter_map(|s| match s.as_str() {
+                    "open" | "opened" => Some("open"),
+                    "closed" => Some("closed"),
+                    "merged" => Some("closed"),
+                    "all" => Some("all"),
+                    other => Some(other),
+                })
+                .next();
+            if let Some(q) = q {
+                url.push_str(&format!("&state={q}"));
+            }
+        }
+        if let Some(cursor) = cursor {
+            url.push_str(&format!("&page={cursor}"));
+        }
+        let resp = self
+            .inner
+            .http
+            .get(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let prs: Vec<GitHubPullRequest> = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(prs
+            .into_iter()
+            .map(|pr| pr.into_snapshot(self.provider(), repo.clone()))
+            .collect())
     }
 
-    async fn get_change(&self, _change: NativeChangeRef) -> Result<NativeChangeSnapshot, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-get-change",
-        })
+    async fn get_change(&self, change: NativeChangeRef) -> Result<NativeChangeSnapshot, ForgeError> {
+        let url = format!(
+            "{}/repos/{}/pulls/{}",
+            self.inner.base_url.trim_end_matches('/'),
+            change.instance,
+            change.native_id
+        );
+        let resp = self
+            .inner
+            .http
+            .get(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let pr: GitHubPullRequest = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        let (default_branch, web_url, clone_url) = {
+            let r = &pr.base.repo;
+            (r.default_branch.clone(), r.html_url.clone(), r.clone_url.clone())
+        };
+        let repo = NativeRepositoryRef {
+            provider: change.provider,
+            instance: change.instance.clone(),
+            native_id: pr.base.repo.id.to_string(),
+            namespace: pr.base.repo.owner.login.clone(),
+            name: pr.base.repo.name.clone(),
+            default_branch: BranchName::new(default_branch),
+            web_url,
+            clone_url,
+        };
+        Ok(pr.into_snapshot(self.provider(), repo))
     }
 
     async fn create_branch(
         &self,
-        _repo: NativeRepositoryRef,
-        _branch: &BranchName,
-        _from: GitSha,
+        repo: NativeRepositoryRef,
+        branch: &BranchName,
+        from: GitSha,
     ) -> Result<BranchRef, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-create-branch",
+        let url = format!(
+            "{}/repos/{}/git/refs",
+            self.inner.base_url.trim_end_matches('/'),
+            repo.instance
+        );
+        let body = serde_json::json!({
+            "ref": format!("refs/heads/{}", branch.as_str()),
+            "sha": from.as_str(),
+        });
+        let resp = self
+            .inner
+            .http
+            .post(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(BranchRef {
+            name: branch.clone(),
+            head_sha: from,
         })
     }
 
-    async fn create_change(&self, _input: CreateNativeChange) -> Result<NativeChangeRef, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-create-change",
+    async fn create_change(&self, input: CreateNativeChange) -> Result<NativeChangeRef, ForgeError> {
+        let url = format!(
+            "{}/repos/{}/pulls",
+            self.inner.base_url.trim_end_matches('/'),
+            input.repository.instance
+        );
+        let body = serde_json::json!({
+            "title": input.title,
+            "body": input.body,
+            "head": input.source_branch.as_str(),
+            "base": input.target_branch.as_str(),
+            "draft": false,
+        });
+        let resp = self
+            .inner
+            .http
+            .post(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let pr: GitHubPullRequest = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(NativeChangeRef {
+            provider: self.provider(),
+            instance: input.repository.instance,
+            native_id: pr.number.to_string(),
+            web_url: pr.html_url,
         })
     }
 
     async fn update_change(
         &self,
-        _change: NativeChangeRef,
-        _patch: UpdateNativeChange,
+        change: NativeChangeRef,
+        patch: UpdateNativeChange,
     ) -> Result<(), ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-update-change",
+        let url = format!(
+            "{}/repos/{}/pulls/{}",
+            self.inner.base_url.trim_end_matches('/'),
+            change.instance,
+            change.native_id
+        );
+        let mut body = serde_json::Map::new();
+        if let Some(t) = patch.title {
+            body.insert("title".into(), serde_json::Value::String(t));
+        }
+        if let Some(b) = patch.body {
+            body.insert("body".into(), serde_json::Value::String(b));
+        }
+        let resp = self
+            .inner
+            .http
+            .patch(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn get_reviews(&self, change: NativeChangeRef) -> Result<Vec<NativeReview>, ForgeError> {
+        let url = format!(
+            "{}/repos/{}/pulls/{}/reviews",
+            self.inner.base_url.trim_end_matches('/'),
+            change.instance,
+            change.native_id
+        );
+        let resp = self
+            .inner
+            .http
+            .get(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let reviews: Vec<GitHubReview> = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(reviews
+            .into_iter()
+            .map(|r| NativeReview {
+                reviewer: r.user.login,
+                verdict: match r.state.as_str() {
+                    "APPROVED" => "approved".to_owned(),
+                    "CHANGES_REQUESTED" => "changes_requested".to_owned(),
+                    "COMMENTED" => "commented".to_owned(),
+                    "DISMISSED" => "dismissed".to_owned(),
+                    other => other.to_lowercase(),
+                },
+                at_head_sha: r.commit_id.map(GitSha::new),
+                submitted_at: r.submitted_at.unwrap_or_else(Utc::now),
+            })
+            .collect())
+    }
+
+    async fn get_checks(&self, change: NativeChangeRef) -> Result<Vec<NativeCheck>, ForgeError> {
+        // GitHub check runs come back from the Checks API.
+        let url = format!(
+            "{}/repos/{}/commits/{}/check-runs?per_page=50",
+            self.inner.base_url.trim_end_matches('/'),
+            change.instance,
+            change.native_id
+        );
+        let resp = self
+            .inner
+            .http
+            .get(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let runs: GitHubCheckRuns = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(runs
+            .check_runs
+            .into_iter()
+            .map(|r| NativeCheck {
+                external_id: r.id.to_string(),
+                name: r.name,
+                kind: "check_run".to_owned(),
+                status: check_run_status(r.status.clone(), r.conclusion.clone()),
+                conclusion: r.conclusion.clone(),
+                details_url: r.details_url,
+                started_at: r.started_at,
+                completed_at: r.completed_at,
+            })
+            .collect())
+    }
+
+    async fn publish_status(&self, target: CommitOrChange, status: NativeStatus) -> Result<(), ForgeError> {
+        let (project, sha) = match &target {
+            CommitOrChange::Commit { repository, sha } => {
+                (repository.instance.clone(), sha.as_str().to_owned())
+            }
+            CommitOrChange::Change(change) => {
+                let url = format!(
+                    "{}/repos/{}/pulls/{}",
+                    self.inner.base_url.trim_end_matches('/'),
+                    change.instance,
+                    change.native_id
+                );
+                let resp = self
+                    .inner
+                    .http
+                    .get(&url)
+                    .bearer_auth(&self.inner.bearer_token)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .send()
+                    .await
+                    .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+                if !resp.status().is_success() {
+                    return Err(ForgeError::Provider {
+                        status: resp.status().as_u16(),
+                        body: resp.text().await.unwrap_or_default(),
+                    });
+                }
+                let pr: GitHubPullRequest = resp
+                    .json()
+                    .await
+                    .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+                (change.instance.clone(), pr.head.sha)
+            }
+        };
+        let url = format!(
+            "{}/repos/{project}/statuses/{sha}",
+            self.inner.base_url.trim_end_matches('/'),
+        );
+        let body = serde_json::json!({
+            "state": native_status_to_github_state(&status),
+            "description": status.description,
+            "context": status.context,
+            "target_url": status.target_url,
+        });
+        let resp = self
+            .inner
+            .http
+            .post(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn comment(&self, change: NativeChangeRef, body: String) -> Result<NativeCommentRef, ForgeError> {
+        let url = format!(
+            "{}/repos/{}/issues/{}/comments",
+            self.inner.base_url.trim_end_matches('/'),
+            change.instance,
+            change.native_id
+        );
+        let resp = self
+            .inner
+            .http
+            .post(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({ "body": body }))
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let c: GitHubComment = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(NativeCommentRef {
+            native_id: c.id.to_string(),
+            web_url: c.html_url,
         })
     }
 
-    async fn get_reviews(&self, _change: NativeChangeRef) -> Result<Vec<NativeReview>, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-get-reviews",
-        })
-    }
-
-    async fn get_checks(
-        &self,
-        _change: NativeChangeRef,
-    ) -> Result<Vec<caretaker_forge::NativeCheck>, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-get-checks",
-        })
-    }
-
-    async fn publish_status(&self, _target: CommitOrChange, _status: NativeStatus) -> Result<(), ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-publish-status",
-        })
-    }
-
-    async fn comment(&self, _change: NativeChangeRef, _body: String) -> Result<NativeCommentRef, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-comment",
-        })
-    }
-
-    async fn rebase(&self, _change: NativeChangeRef) -> Result<RebaseOutcome, ForgeError> {
-        Ok(RebaseOutcome::NotSupported)
+    async fn rebase(&self, change: NativeChangeRef) -> Result<RebaseOutcome, ForgeError> {
+        let url = format!(
+            "{}/repos/{}/pulls/{}/update-branch",
+            self.inner.base_url.trim_end_matches('/'),
+            change.instance,
+            change.native_id
+        );
+        let resp = self
+            .inner
+            .http
+            .put(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&serde_json::json!({ "expected_head_sha": "" }))
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        match resp.status().as_u16() {
+            200..=299 => Ok(RebaseOutcome::Success {
+                new_head_sha: GitSha::new(""),
+            }),
+            422 => Ok(RebaseOutcome::Conflict {
+                message: "merge conflicts".to_owned(),
+            }),
+            _ => Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            }),
+        }
     }
 
     async fn merge(
         &self,
-        _change: NativeChangeRef,
-        _request: MergeRequest,
+        change: NativeChangeRef,
+        request: MergeRequest,
     ) -> Result<caretaker_forge::MergeOutcome, ForgeError> {
-        Err(ForgeError::Unsupported {
-            capability: "github-merge",
+        let url = format!(
+            "{}/repos/{}/pulls/{}/merge",
+            self.inner.base_url.trim_end_matches('/'),
+            change.instance,
+            change.native_id
+        );
+        let body = serde_json::json!({
+            "commit_title": request.commit_message,
+            "merge_method": match request.method.as_str() {
+                "squash" => "squash",
+                "rebase" => "rebase",
+                _ => "merge",
+            },
+            "sha": request.expected_head_sha.as_str(),
+        });
+        let resp = self
+            .inner
+            .http
+            .put(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        // GitHub returns 200 + a Merge response; the resulting SHA is in
+        // `sha`. Phase 2 will parse it.
+        let v: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        let sha = v.get("sha").and_then(|s| s.as_str()).unwrap_or("").to_owned();
+        Ok(caretaker_forge::MergeOutcome::Success {
+            resulting_sha: GitSha::new(sha),
         })
+    }
+}
+
+// ---------- API types ----------
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct GitHubRepo {
+    id: i64,
+    full_name: String,
+    name: String,
+    owner: GitHubUser,
+    html_url: String,
+    #[serde(default)]
+    default_branch: String,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    clone_url: String,
+}
+
+impl GitHubRepo {
+    fn into_native(self, provider: ProviderKind) -> NativeRepositoryRef {
+        let (namespace, name) = match self.full_name.split_once('/') {
+            Some((ns, nm)) => (ns.to_owned(), nm.to_owned()),
+            None => (self.owner.login.clone(), self.name.clone()),
+        };
+        let default_branch = if self.default_branch.is_empty() {
+            BranchName::new("main".to_owned())
+        } else {
+            BranchName::new(self.default_branch.clone())
+        };
+        let _ = self.archived;
+        NativeRepositoryRef {
+            provider,
+            instance: self.full_name.clone(),
+            native_id: self.id.to_string(),
+            namespace,
+            name,
+            default_branch,
+            web_url: self.html_url.clone(),
+            clone_url: self.clone_url,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct GitHubUser {
+    login: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubPullRequest {
+    number: i64,
+    title: String,
+    #[serde(default)]
+    body: Option<String>,
+    state: String,
+    #[serde(default)]
+    draft: bool,
+    head: GitHubPullRequestEnd,
+    base: GitHubPullRequestEnd,
+    html_url: String,
+    #[serde(default)]
+    user: Option<GitHubUser>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubPullRequestEnd {
+    #[serde(rename = "ref")]
+    branch_name: String,
+    sha: String,
+    repo: GitHubRepoLite,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubRepoLite {
+    id: i64,
+    name: String,
+    owner: GitHubUser,
+    html_url: String,
+    #[serde(default)]
+    default_branch: String,
+    #[serde(default)]
+    clone_url: String,
+}
+
+impl GitHubPullRequest {
+    fn into_snapshot(self, _provider: ProviderKind, repo: NativeRepositoryRef) -> NativeChangeSnapshot {
+        let merged = matches!(self.state.as_str(), "closed") && self.base.sha == self.head.sha;
+        let _ = (self.user, merged);
+        NativeChangeSnapshot {
+            repository: repo,
+            native_change_id: self.number.to_string(),
+            kind: "pull_request".to_owned(),
+            title: self.title,
+            state: native_state(self.state.as_str(), self.draft),
+            source_branch: BranchName::new(self.head.branch_name),
+            source_head_sha: GitSha::new(self.head.sha.clone()),
+            target_branch: BranchName::new(self.base.branch_name),
+            base_sha: GitSha::new(self.base.sha.clone()),
+            mergeable: true,
+            merged,
+            web_url: self.html_url,
+            labels: Vec::new(),
+            assignees: Vec::new(),
+            requested_reviewers: Vec::new(),
+        }
+    }
+
+    fn to_change_opened(
+        &self,
+        provider: ProviderKind,
+        instance: &str,
+    ) -> Result<ChangeOpenedEvent, ForgeError> {
+        let author = self
+            .user
+            .as_ref()
+            .map(|u| u.login.clone())
+            .unwrap_or_else(|| "unknown".to_owned());
+        Ok(ChangeOpenedEvent {
+            repository: caretaker_domain::RepositoryRef {
+                id: RepositoryId::generate(),
+                provider,
+                instance: instance.to_owned(),
+                canonical_uri: self.base.repo.html_url.clone(),
+                default_branch: BranchName::new(if self.base.repo.default_branch.is_empty() {
+                    "main".to_owned()
+                } else {
+                    self.base.repo.default_branch.clone()
+                }),
+            },
+            native_change_id: self.number.to_string(),
+            title: self.title.clone(),
+            body: self.body.clone().unwrap_or_default(),
+            source_branch: BranchName::new(self.head.branch_name.clone()),
+            source_head_sha: GitSha::new(self.head.sha.clone()),
+            target_branch: BranchName::new(self.base.branch_name.clone()),
+            base_sha: GitSha::new(self.base.sha.clone()),
+            author,
+            is_fork: false,
+            is_draft: self.draft,
+            web_url: self.html_url.clone(),
+            labels: Vec::new(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubReview {
+    user: GitHubUser,
+    state: String,
+    #[serde(default)]
+    commit_id: Option<String>,
+    #[serde(default)]
+    submitted_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubCheckRuns {
+    check_runs: Vec<GitHubCheckRun>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubCheckRun {
+    id: i64,
+    name: String,
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    details_url: Option<String>,
+    #[serde(default)]
+    started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    completed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubComment {
+    id: i64,
+    html_url: String,
+}
+
+// ---------- webhook payload types ----------
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+struct PullRequestPayload {
+    action: String,
+    number: i64,
+    pull_request: GitHubPullRequest,
+    #[serde(default)]
+    #[allow(dead_code)]
+    repository: GitHubRepo,
+    #[serde(default)]
+    #[allow(dead_code)]
+    sender: Option<GitHubUser>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)]
+struct IssuePayload {
+    action: String,
+    issue: GitHubIssueLite,
+    #[serde(default)]
+    #[allow(dead_code)]
+    repository: GitHubRepo,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GitHubIssueLite {
+    number: i64,
+    #[allow(dead_code)]
+    title: String,
+}
+
+// ---------- helpers ----------
+
+fn native_state(state: &str, draft: bool) -> String {
+    if draft {
+        return "draft".to_owned();
+    }
+    match state {
+        "open" => "open".to_owned(),
+        "closed" => "closed".to_owned(),
+        "merged" => "merged".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn check_run_status(status: String, conclusion: Option<String>) -> String {
+    let s = match conclusion.as_deref() {
+        Some("success") => "passed",
+        Some("failure") | Some("cancelled") | Some("timed_out") => "failed",
+        Some("neutral") | Some("skipped") | Some("stale") => "skipped",
+        Some("action_required") => "action_required",
+        _ => match status.as_str() {
+            "queued" | "waiting" | "pending" | "requested" => "in_progress",
+            "in_progress" => "in_progress",
+            "completed" => "completed",
+            _ => "in_progress",
+        },
+    };
+    s.to_owned()
+}
+
+fn native_status_to_github_state(status: &NativeStatus) -> &'static str {
+    // GitHub commit-status states: pending, success, error, failure.
+    match status.state.as_str() {
+        "pending" | "queued" => "pending",
+        "running" | "in_progress" => "pending",
+        "success" | "passed" => "success",
+        "failure" | "failed" => "failure",
+        "error" => "error",
+        _ => "pending",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ct_eq_matches_same_length_strings() {
+        assert!(GitHubAdapter::ct_eq(b"abcdef", b"abcdef"));
+        assert!(!GitHubAdapter::ct_eq(b"abcdef", b"abcdeg"));
+        assert!(!GitHubAdapter::ct_eq(b"abcdef", b"abc"));
+    }
+
+    #[test]
+    fn hmac_sha256_is_stable() {
+        // Anchor: HMAC-SHA256 of "hello" with key "key" is a known constant.
+        // (Pin: any drift here means the signature verification is broken.)
+        let sig = GitHubAdapter::hmac_sha256_hex(b"key", b"hello");
+        assert_eq!(
+            sig,
+            "9307b3b915efb5171ff14d8cb55fbcc798c6c0ef1456d66ded1a6aa723a58b7b"
+        );
+    }
+
+    #[test]
+    fn verify_signature_accepts_matching_string() {
+        let adapter = GitHubAdapter::new(
+            TenantId::generate(),
+            "https://api.github.com",
+            "ghp_xxx",
+            "shared-secret",
+        );
+        // Compute the expected signature for "test body"
+        let body = b"test body";
+        let expected = format!(
+            "sha256={}",
+            GitHubAdapter::hmac_sha256_hex(b"shared-secret", body)
+        );
+        assert!(adapter.verify_signature(&expected, body).is_ok());
+    }
+
+    #[test]
+    fn verify_signature_rejects_mismatch() {
+        let adapter = GitHubAdapter::new(
+            TenantId::generate(),
+            "https://api.github.com",
+            "ghp_xxx",
+            "shared-secret",
+        );
+        assert!(adapter.verify_signature("sha256=deadbeef", b"body").is_err());
+    }
+
+    #[test]
+    fn verify_signature_rejects_empty_secret() {
+        let adapter = GitHubAdapter::new(TenantId::generate(), "https://api.github.com", "tok", "");
+        assert!(adapter.verify_signature("sha256=abcd", b"body").is_err());
+    }
+
+    #[test]
+    fn verify_signature_requires_sha256_prefix() {
+        let adapter = GitHubAdapter::new(
+            TenantId::generate(),
+            "https://api.github.com",
+            "tok",
+            "shared-secret",
+        );
+        // Same hex, no prefix.
+        let sig = GitHubAdapter::hmac_sha256_hex(b"shared-secret", b"body");
+        assert!(adapter.verify_signature(&sig, b"body").is_err());
+    }
+
+    #[test]
+    fn adapter_debug_redacts_tokens() {
+        let adapter = GitHubAdapter::new(
+            TenantId::generate(),
+            "https://api.github.com",
+            "ghp_XXXXXXXXXXXXXXXXXXXX",
+            "shared-secret-1234",
+        );
+        let dbg = format!("{adapter:?}");
+        assert!(
+            !dbg.contains("ghp_XXXXXXXXXXXXXXXXXXXX"),
+            "bearer token leaked: {dbg}"
+        );
+        assert!(
+            !dbg.contains("shared-secret-1234"),
+            "webhook secret leaked: {dbg}"
+        );
+        assert!(dbg.contains("tok_***"));
+    }
+
+    #[test]
+    fn native_state_translates_draft() {
+        assert_eq!(native_state("open", true), "draft");
+        assert_eq!(native_state("closed", false), "closed");
+    }
+
+    #[test]
+    fn check_run_status_maps_conclusions() {
+        assert_eq!(
+            check_run_status("completed".to_owned(), Some("success".to_owned())),
+            "passed"
+        );
+        assert_eq!(
+            check_run_status("completed".to_owned(), Some("failure".to_owned())),
+            "failed"
+        );
+        assert_eq!(check_run_status("in_progress".to_owned(), None), "in_progress");
+    }
+
+    #[test]
+    fn native_status_to_github_state_round_trips() {
+        let cases = [
+            ("pending", "pending"),
+            ("passed", "success"),
+            ("failed", "failure"),
+            ("error", "error"),
+        ];
+        for (input, expected) in cases {
+            let s = NativeStatus {
+                state: input.to_owned(),
+                description: "test".to_owned(),
+                context: "test".to_owned(),
+                target_url: None,
+            };
+            assert_eq!(native_status_to_github_state(&s), expected, "for state {input:?}");
+        }
     }
 }

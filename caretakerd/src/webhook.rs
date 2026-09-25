@@ -199,7 +199,12 @@ mod tests {
     fn register_then_lookup() {
         let s = WebhookState::new();
         let path = "github-prod".to_owned();
-        let adapter: Arc<dyn ForgeAdapter> = Arc::new(GitHubAdapter::new());
+        let adapter: Arc<dyn ForgeAdapter> = Arc::new(GitHubAdapter::new(
+            TenantId::generate(),
+            "https://api.github.com",
+            "test-bearer",
+            "test-webhook-secret",
+        ));
         s.register(&path, TenantId::generate(), adapter);
         assert_eq!(s.deliveries(), 0);
     }
