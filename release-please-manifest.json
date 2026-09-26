@@ -1,0 +1,14 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/.schemas/manifest.json",
+  "packages": {
+    "caretaker": "0.1.0",
+    "caretakerd": "0.1.0",
+    "caretakerctl": "0.1.0",
+    "caretaker-evidence": "0.1.0",
+    "caretaker-domain": "0.1.0",
+    "caretaker-inventory": "0.1.0",
+    "caretaker-policy": "0.1.0",
+    "caretaker-merge": "0.1.0"
+  },
+  ".": "0.1.0"
+}

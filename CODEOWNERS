@@ -1,0 +1,37 @@
+# CODEOWNERS — caretakers Tier-0 ownership
+# ==========================================
+#
+# Layered per docs/COMPLIANCE.md §18 (config-layer deny):
+#  - Tier-0 (production telemetry + secrets + authorizer) requires
+#    yokoszn and the QSA-named contact.
+#  - Tier-1 (repository inventory + evidence) requires yokoszn.
+#  - All other code defaults to the caretakers maintainers.
+#
+# The integration with the merge-bot authorizer is double-gated:
+#   1. caretakerd's authorizer refuses a merge from a bot whose
+#      principal is not in CODEOWNERS.
+#   2. The forge's own PR protection rule (configured separately on
+#      GitLab/GitHub) requires the same approvers.
+
+# Default: caretakers maintainers are reviewers for everything.
+/.*                                    @caretaker/maintainers
+
+# Tier-0 — production telemetry, secrets, signer, admission.
+/caretaker-evidence/src/lib.rs         @yokoszn @caretaker/maintainers
+/caretaker-evidence/src/verify.rs      @yokoszn @caretaker/maintainers
+/caretakerd/src/main.rs                @yokoszn @caretaker/maintainers
+/caretakerd/src/webhook.rs             @yokoszn @caretaker/maintainers
+
+# Tier-1 — inventory + authorizer.
+/caretaker-inventory/src/             @yokoszn @caretaker/maintainers
+/caretaker-policy/src/                 @yokoszn @caretaker/maintainers
+/infra/                                @yokoszn @caretaker/maintainers
+
+# Compliance documentation — always reviewable by yokoszn.
+/docs/COMPLIANCE.md                    @yokoszn @caretaker/maintainers
+/docs/SECURITY*.md                     @yokoszn @caretaker/maintainers
+
+# Releases — release-please's auto-generated PRs.
+/release-please-config.json            @caretaker/maintainers
+/release-please-manifest.json          @caretaker/maintainers
+/cliff.toml                            @caretaker/maintainers

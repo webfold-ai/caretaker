@@ -44,9 +44,7 @@ fn write_aws_shim(bin_dir: &Path, responses: &[(&str, &str)]) {
                 }
             })
             .collect();
-        body.push_str(&format!(
-            "'{k}')\n  printf '%s\\n' '{escaped_v}'\n  exit 0;;\n",
-        ));
+        body.push_str(&format!("'{k}')\n  printf '%s\\n' '{escaped_v}'\n  exit 0;;\n",));
     }
     body.push_str("*) echo \"shim: unrecognized KEY=$KEY $@\" >&2; exit 99 ;;\nesac\n");
     std::fs::write(&aws_shim, body).expect("write aws shim");
@@ -92,7 +90,10 @@ fn run(responses: &[(&str, &str)], extra_args: &[&str]) -> std::process::Output 
     // bash must itself be reachable; keep the existing PATH and
     // prepend our shim dir.
     let existing_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned());
-    cmd.env("PATH", format!("{shim}:{existing_path}", shim = shim_dir.path().display()));
+    cmd.env(
+        "PATH",
+        format!("{shim}:{existing_path}", shim = shim_dir.path().display()),
+    );
     cmd.output().expect("run script")
 }
 
@@ -120,7 +121,10 @@ fn exit_three_when_listing_fails() {
         .arg("primary-bucket")
         .arg("--secondary")
         .arg("secondary-bucket")
-        .env("PATH", format!("{shim}:{existing_path}", shim = shim_dir.path().display()))
+        .env(
+            "PATH",
+            format!("{shim}:{existing_path}", shim = shim_dir.path().display()),
+        )
         .output()
         .expect("run");
     assert_eq!(
