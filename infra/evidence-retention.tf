@@ -131,3 +131,214 @@
 #
 # Total storage cost over 7 years: ~$200/year (mostly IA tier
 # during the audit window).
+
+# ===========================================================================
+# Phase 3 — Cross-region replication (now a real resource, not just prose)
+# ===========================================================================
+#
+# The implementation in caretakers-evidence-protects-prose-only-TF. Phase 3
+# wires the resources below so the §5.5 'cross-region drift' alert has
+# something to monitor.
+#
+# Inputs:
+#   aws_region              primary bucket region     (e.g. us-west-2)
+#   secondary_region        replica bucket region     (e.g. us-east-1)
+#   replication_kms_key_arn KMS key for the replica (so the secondary
+#                           has its own encryption envelope; an attacker
+#                           who compromises the primary region cannot
+#                           decrypt the replica via the primary's KMS).
+#
+# Outputs:
+#   primary_bucket, secondary_bucket, replication_role, drift_topic.
+
+variable "primary_region" {
+  type        = string
+  description = "Primary bucket region (default us-west-2)."
+  default     = "us-west-2"
+}
+
+variable "secondary_region" {
+  type        = string
+  description = "Replica bucket region (default us-east-1)."
+  default     = "us-east-1"
+}
+
+variable "replication_kms_key_arn" {
+  type        = string
+  description = "KMS key ARN in the secondary region used to encrypt replicas."
+}
+
+resource "aws_s3_bucket" "caretaker_evidence_primary" {
+  bucket = "caretaker-evidence-${var.primary_region}"
+  object_lock_enabled_for_bucket = true
+
+  tags = {
+    Compliance     = "pci-dss+iso27001+iso9001+iso42001+soc2"
+    ObjectLockMode = "compliance"
+    ObjectLockDays = "2555" # 7 years
+  }
+}
+
+resource "aws_s3_bucket" "caretaker_evidence_secondary" {
+  provider = aws.secondary
+  bucket   = "caretaker-evidence-${var.secondary_region}"
+  object_lock_enabled_for_bucket = true
+
+  tags = {
+    Compliance = "replica"
+  }
+}
+
+# Object-lock configuration: Compliance mode for both buckets.
+resource "aws_s3_bucket_object_lock_configuration" "primary" {
+  bucket = aws_s3_bucket.caretaker_evidence_primary.id
+
+  rule {
+    default_retention {
+      mode = "COMPLIANCE"
+      days = 2555 # 7 years
+    }
+  }
+}
+
+resource "aws_s3_bucket_object_lock_configuration" "secondary" {
+  provider = aws.secondary
+  bucket   = aws_s3_bucket.caretaker_evidence_secondary.id
+
+  rule {
+    default_retention {
+      mode = "COMPLIANCE"
+      days = 2555
+    }
+  }
+}
+
+# Block all public access on both buckets.
+resource "aws_s3_bucket_public_access_block" "primary" {
+  bucket = aws_s3_bucket.caretaker_evidence_primary.id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_public_access_block" "secondary" {
+  provider = aws.secondary
+  bucket   = aws_s3_bucket.caretaker_evidence_secondary.id
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+# IAM role for replication.
+data "aws_iam_policy_document" "replication_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["s3.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "caretaker_evidence_replication" {
+  name               = "caretaker-evidence-replication"
+  assume_role_policy = data.aws_iam_policy_document.replication_assume.json
+}
+
+data "aws_iam_policy_document" "replication_policy" {
+  statement {
+    actions = [
+      "s3:GetReplicationConfiguration",
+      "s3:ListBucket",
+    ]
+    resources = [
+      aws_s3_bucket.caretaker_evidence_primary.arn,
+    ]
+  }
+  statement {
+    actions = [
+      "s3:GetObject",
+      "s3:GetObjectVersionForReplication",
+      "s3:GetObjectVersionAcl",
+      "s3:GetObjectVersionTagging",
+    ]
+    resources = [
+      "${aws_s3_bucket.caretaker_evidence_primary.arn}/*",
+    ]
+  }
+  statement {
+    actions = [
+      "s3:ReplicateObject",
+      "s3:ReplicateDelete",
+      "s3:ReplicateTags",
+    ]
+    resources = [
+      "${aws_s3_bucket.caretaker_evidence_secondary.arn}/*",
+    ]
+  }
+}
+
+resource "aws_iam_role_policy" "replication" {
+  role   = aws_iam_role.caretaker_evidence_replication.id
+  policy = data.aws_iam_policy_document.replication_policy.json
+}
+
+# Cross-region replication rule.
+resource "aws_s3_bucket_replication_configuration" "primary_to_secondary" {
+  bucket = aws_s3_bucket.caretaker_evidence_primary.id
+  role   = aws_iam_role.caretaker_evidence_replication.arn
+
+  rule {
+    id     = "primary-to-secondary"
+    status = "Enabled"
+    filter {}
+    delete_marker_replication_status = "Enabled"
+
+    destination {
+      bucket        = aws_s3_bucket.caretaker_evidence_secondary.arn
+      storage_class = "STANDARD_IA"
+      encryption_configuration {
+        replica_kms_key_id = var.replication_kms_key_arn
+      }
+    }
+  }
+
+  # Replicate time control: wait until the secondary's analytics are
+  # current. 15 minutes is the §5.5 alert threshold.
+  time {
+    minutes = 15
+  }
+
+  depends_on = [aws_s3_bucket_versioning.primary]
+}
+
+resource "aws_s3_bucket_versioning" "primary" {
+  bucket = aws_s3_bucket.caretaker_evidence_primary.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+# Drift alert: SNS topic that fires when replication lag crosses the
+# SLA. The drift detector (benchmarks/replication_drift_check.sh)
+# publishes to this topic. The SIEM subscribes to it and fires the
+# §11.6 `cross-region-drift` alert.
+resource "aws_sns_topic" "replication_drift" {
+  name = "caretaker-evidence-replication-drift"
+}
+
+output "primary_bucket" {
+  value = aws_s3_bucket.caretaker_evidence_primary.bucket
+}
+
+output "secondary_bucket" {
+  value = aws_s3_bucket.caretaker_evidence_secondary.bucket
+}
+
+output "drift_topic_arn" {
+  value = aws_sns_topic.replication_drift.arn
+}

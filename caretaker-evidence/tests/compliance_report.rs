@@ -123,4 +123,3 @@ fn report_jq_path_takes_priority_over_python() {
         "jq path must produce expected rank0 row: {md}"
     );
 }
-

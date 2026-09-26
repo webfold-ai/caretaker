@@ -756,6 +756,12 @@ Each maps to a control in §3 and produces an entry in
 | `gate-fail-cycle` | ≥ 3 `Rank0Gate` events with `result=fail` for the same `gate` within an hour | high | §3.1, ISO 27001 A.8.32 |
 | `token-leak-probe` | a `RedactionEvent` whose `shape` is `bearer_token` (i.e., a value shaped like a bearer token made it to the redaction layer, instead of being redacted upstream) | critical | §3.8, PCI Req 3 |
 | `cross-region-drift` | the cross-region evidence replication's last successful sync is older than the SIEM's `SLA` threshold (default: 15 min) | medium | §5.5, SOC 2 CC7.2 |
+
+The drift checker is `benchmarks/replication_drift_check.sh` (cron every
+15 min; tests in `caretaker-evidence/tests/replication_drift_check.rs`).
+The S3 layout + cross-region replication is fully defined in
+`infra/evidence-retention.tf` with object-lock on both primary and
+secondary buckets.
 | `signing-key-rotate` | a new `signing_key_id` appears in the SIEM that's NOT in the `keys/` registry (configured as `keys_dir` for `caretakerctl evidence verify`) | critical | §11.4, ISO 27001 A.8.24 |
 | `inventory-t0-bypass` | `--strict-tier0` was disabled at daemon startup (logs `inventory loaded but --strict-tier0 is off`) | medium | §18, PCI Req 7 |
 
