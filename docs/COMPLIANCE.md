@@ -684,6 +684,28 @@ each exit non-zero with a per-line diagnostic. The helper is
 transport-free (`BufRead`) and reusable for any JSONL stream that
 contains `SignedEvidence` records (file, network, in-memory).
 
+### 11.5 Compliance report generator
+
+`benchmarks/compliance_report.sh` reads the JSONL stream and emits a
+Markdown report that maps to §3 and to the controls in §6/§7/§8/§9:
+
+```bash
+$ benchmarks/compliance_report.sh \
+    --file /var/log/caretaker/evidence.jsonl \
+    --since 2025-01-01 \
+    --keys-dir /etc/caretaker/keys/ \
+    --out reports/2025-Q1.md
+```
+
+The report covers: §3.1 rank-0 gate pass rates, §3.2 authorizer deny
+counts per principal, §3.3 hot threat-intel rejection styles, §3.7
+merge attempts grouped by tier, §3.10 reconcile-tick count, and the
+set of observed signing-key ids (sanity check that no rogue key was
+used during the window). The `--keys-dir` flag invokes
+`caretakerctl evidence verify` first and refuses to emit the report
+if signatures don't verify. The script's jq/python fallback path is
+tested in `caretaker-evidence/tests/compliance_report.rs`.
+
 ### 11.5 Phase 3
 
 - Real-time alerting: a SIEM (Splunk/Datadog) consumer of the JSONL
