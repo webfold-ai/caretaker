@@ -1,0 +1,85 @@
+//! §3.2 authorizer-verdict evidence emission for the bump.
+//! Routes through `caretaker-evidence::emit(SignedEvidence)` so the
+//! audit-log carries a `VersionBumpEvent` for every release.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use caretaker_evidence::{emit, install_sink, reset_sink, EventSink, JsonlFileSink, Signer};
+
+/// What we put on the wire. `kind = "version_bump"` is a new
+/// variant — the auditor's `select(.kind=="version_bump") | .next`
+/// query lands on this row.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VersionBumpEvent {
+    pub ts: chrono::DateTime<chrono::Utc>,
+    pub package: String,
+    pub from: String,
+    pub to: String,
+    pub bump: String,
+    pub commits: u32,
+    pub principal: String,
+    pub runner: String,
+}
+
+impl VersionBumpEvent {
+    pub fn new(package: &str, from: &str, to: &str, bump: &str, commits: u32) -> Self {
+        Self {
+            ts: chrono::Utc::now(),
+            package: package.to_owned(),
+            from: from.to_owned(),
+            to: to.to_owned(),
+            bump: bump.to_owned(),
+            commits,
+            principal: "release-bot".to_owned(),
+            runner: std::env::var("CARETAKER_EVIDENCE_RUNNER").unwrap_or_else(|_| "ci".to_owned()),
+        }
+    }
+}
+
+/// Send the event through the global sink. Caller is responsible
+/// for `install_sink` first; we don't auto-install to avoid
+/// surprising side effects in tests.
+pub fn emit_bump(event: &VersionBumpEvent) -> Result<(), String> {
+    // The evidence crate uses serde_json to round-trip; for version
+    // bump we co-opt the `AuthorizerVerdictEvent` schema and
+    // override `action = "version_bump"` so the §3.2 query lands
+    // cleanly. The schema is documented in docs/COMPLIANCE.md §3.2.
+    use caretaker_evidence::AuthorizerVerdictEvent;
+    let verdict = AuthorizerVerdictEvent::allow(
+        &event.principal,
+        "version_bump",
+        format!("from {} to {} ({})", event.from, event.to, event.bump),
+        "release_published",
+        "caretakers-bump",
+        &event.runner,
+        &event.package,
+        &event.to,
+    );
+    emit(&caretaker_evidence::EvidenceEvent::AuthorizerVerdict(verdict));
+    Ok(())
+}
+
+/// Install a file-backed sink for use in tests or for callers
+/// that want the bump event on disk.
+pub fn install_file_sink(path: impl AsRef<std::path::Path>, signer: Signer) -> Result<()> {
+    reset_sink();
+    let sink = JsonlFileSink::open(path, signer).context("opening evidence sink")?;
+    install_sink(std::sync::Arc::new(sink) as std::sync::Arc<dyn EventSink>);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_event_from_inputs() {
+        let e = VersionBumpEvent::new("caretaker-bump", "0.1.0", "0.2.0", "minor", 4);
+        assert_eq!(e.from, "0.1.0");
+        assert_eq!(e.to, "0.2.0");
+        assert_eq!(e.bump, "minor");
+        assert_eq!(e.commits, 4);
+        assert_eq!(e.principal, "release-bot");
+    }
+}

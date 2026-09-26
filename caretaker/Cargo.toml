@@ -22,4 +22,5 @@ caretaker-verification = { path = "../caretaker-verification" }
 caretaker-policy = { path = "../caretaker-policy" }
 caretaker-merge = { path = "../caretaker-merge" }
 caretaker-evidence = { path = "../caretaker-evidence" }
+caretaker-bump = { path = "../caretaker-bump" }
 caretaker-dashboard = { path = "../caretaker-dashboard" }

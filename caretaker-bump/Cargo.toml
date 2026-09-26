@@ -1,0 +1,36 @@
+[package]
+name = "caretaker-bump"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "caretakers' internal replacement for release-plz: conventional-commit → semver bump + Cargo.toml/lockfile/CHANGELOG.md rewriting + git tag."
+keywords = ["semver", "release", "conventional-commits", "git-cliff"]
+categories = ["development-tools"]
+publish = false
+
+[lib]
+name = "caretaker_bump"
+path = "src/lib.rs"
+
+[[bin]]
+name = "caretakers-bump"
+path = "src/main.rs"
+
+[dependencies]
+caretaker-evidence = { path = "../caretaker-evidence" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+git2 = { version = "0.18", default-features = false, features = ["vendored-libgit2"] }
+blake3 = "1.5"
+hex = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

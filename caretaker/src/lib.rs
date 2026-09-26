@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub use caretaker_bump as bump;
 pub use caretaker_cargo as cargo;
 pub use caretaker_dashboard as dashboard;
 pub use caretaker_datasource as datasource;
