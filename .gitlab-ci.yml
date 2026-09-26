@@ -30,6 +30,19 @@ stages:
 default:
   image: rust:1.88
   tags: [caretaker-runner]   # GitLab runner-tag pinned at our hosts
+  # Cache the cargo target dir between jobs. Cache key is the
+  # Cargo.lock checksum, so a dep update invalidates caches safely.
+  # Without this cache, clippy rank-0 cold-runs ~50s per crate;
+  # with it, ~5-8s per crate, fitting the 45s rank-0 budget.
+  cache:
+    key:
+      files:
+        - Cargo.lock
+    paths:
+      - .cargo/registry/index/
+      - .cargo/registry/cache/
+      - .cargo/git/db/
+      - target/
 
 variables:
   CARGO_TERM_COLOR: "always"
@@ -75,6 +88,8 @@ evidence:collector:rank0:
   stage: rank0
   interruptible: true
   timeout: 20s
+  variables:
+    CARETAKER_RANK0: "1"
   script:
     - apt-get update -qq && apt-get install -y -qq jq
     - ./benchmarks/collect_evidence.sh
