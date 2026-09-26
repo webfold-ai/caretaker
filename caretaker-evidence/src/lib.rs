@@ -54,6 +54,8 @@ use thiserror::Error;
 use tracing::{error, instrument};
 
 /// Where evidence events land.
+pub mod verify;
+
 pub trait EventSink: Send + Sync {
     /// Called once per event. Sinks that fail internally log via
     /// `tracing::error!`; the daemon never blocks on sink failures.

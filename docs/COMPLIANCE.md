@@ -660,6 +660,29 @@ Plus two implementations:
   to S3, then delete the local file
 - `benchmarks/retention_apply.sh` — S3 lifecycle policy with 7-year
   object lock
+- `caretaker-evidence/src/verify.rs` — offline signature verification
+  helper (`Verifier`) for operators and auditors
+- `caretakerctl evidence verify <log> --keys-dir <pem-dir>` — exit-2 on
+  any defect; trusted public keys live as `keys/<signing_key_id>.pem`
+
+### 11.4 Audit-log signature verification
+
+Every event is signed at emit time with an ED25519 key whose id
+(`ed25519:<blake3-prefix>`) is recorded on each line. Operators
+publish the trusted public keys as `keys/<id>.pem` in the same
+directory an auditor pulls; verification is then:
+
+```bash
+$ caretakerctl evidence verify audit-2026-01.jsonl --keys-dir ./keys
+audit log verification: 12453 inspected, 12453 verified, 0 errors
+observed key ids:
+  - ed25519:5b1e2c4f9d7a
+```
+
+Defects (parse errors, unknown `signing_key_id`, signature mismatch)
+each exit non-zero with a per-line diagnostic. The helper is
+transport-free (`BufRead`) and reusable for any JSONL stream that
+contains `SignedEvidence` records (file, network, in-memory).
 
 ### 11.4 Phase 3
 

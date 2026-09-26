@@ -38,6 +38,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PolicyCmd,
     },
+    /// Audit-log evidence commands (offline; no daemon needed).
+    Evidence {
+        #[command(subcommand)]
+        cmd: EvidenceCmd,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -58,6 +63,20 @@ enum PolicyCmd {
     Digest,
 }
 
+#[derive(Debug, Subcommand)]
+enum EvidenceCmd {
+    /// Verify a JSONL audit log against a directory of PEM-encoded
+    /// ED25519 public keys. Each PEM file's stem is the expected
+    /// `signing_key_id`. Exits non-zero on any defect.
+    Verify {
+        /// Path to a JSONL audit log.
+        log: std::path::PathBuf,
+        /// Directory of PEM-encoded public keys.
+        #[arg(long, env = "CARETAKERCTL_KEYS_DIR")]
+        keys_dir: std::path::PathBuf,
+    },
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     init_tracing();
@@ -67,6 +86,7 @@ async fn main() -> Result<()> {
         Cmd::Info => print_info(),
         Cmd::Inventory { cmd } => inventory(&client, &args.url, cmd).await,
         Cmd::Policy { cmd } => policy(cmd).await,
+        Cmd::Evidence { cmd } => evidence(cmd),
     }
 }
 
@@ -123,6 +143,31 @@ async fn policy(cmd: PolicyCmd) -> Result<()> {
         }
         PolicyCmd::Digest => {
             println!("{}", bundle.digest);
+        }
+    }
+    Ok(())
+}
+
+fn evidence(cmd: EvidenceCmd) -> Result<()> {
+    use caretaker_evidence::verify::Verifier;
+    match cmd {
+        EvidenceCmd::Verify { log, keys_dir } => {
+            let pubkeys = Verifier::load_pubkeys_from_dir(&keys_dir)
+                .with_context(|| format!("loading pubkeys from {}", keys_dir.display()))?;
+            if pubkeys.is_empty() {
+                anyhow::bail!(
+                    "no PEM files found in {} (expected *.pem whose stem matches a signing_key_id)",
+                    keys_dir.display()
+                );
+            }
+            let verifier = Verifier::new(pubkeys);
+            let report = verifier
+                .verify_file(&log)
+                .with_context(|| format!("verifying audit log {}", log.display()))?;
+            print!("{report}");
+            if !report.is_clean() {
+                std::process::exit(2);
+            }
         }
     }
     Ok(())
