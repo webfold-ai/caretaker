@@ -684,12 +684,87 @@ each exit non-zero with a per-line diagnostic. The helper is
 transport-free (`BufRead`) and reusable for any JSONL stream that
 contains `SignedEvidence` records (file, network, in-memory).
 
-### 11.4 Phase 3
+### 11.5 Phase 3
 
 - Real-time alerting: a SIEM (Splunk/Datadog) consumer of the JSONL
-  stream
+  stream (see §11.6 for the integration contract)
 - Quarterly external audit: walk the evidence store, produce the
   report per §10
+
+### 11.6 SIEM integration contract
+
+Caretaker's evidence stream is the canonical event ledger for every
+PCI-DSS, ISO 27001/9001/42001, and SOC 2 control in §3. Phase-3 audit
+practice is to subscribe a SIEM (Splunk, Datadog, Elastic, Sumo
+Logic) to the stream in real time and to correlate it with
+infrastructure telemetry. The integration is intentionally minimal
+so any of the four SIEMs above can plug in without code changes.
+
+**Transport.** The recommended transport is **AWS S3 + SNS/SQS**.
+The evidence pipeline emits `s3:GetObject` notifications when new
+JSONL files land; the SIEM consumes the file + the SNS pointer and
+parses each line as a `SignedEvidence` record. This avoids locking
+caretaker's hot path to a single SIEM vendor and gives the auditor
+the same raw files the SIEM ingested (so the two cannot drift).
+
+**Allowed queryable fields** (the SIEM MUST index every one of them):
+
+| SIEM field | Source | Notes |
+|---|---|---|
+| `timestamp` | `ts` field of each event | UTC, ISO 8601 |
+| `event_kind` | `kind` enum tag | One of the ten documented kinds |
+| `principal` | where present (AuthorizerVerdict, MergeAttempt, Redaction) | always pre-redacted |
+| `tenant_id` | where present | UUIDv7-style |
+| `repository_id` | where present | `forge/namespace/name` |
+| `decision` | where present (`allow`/`deny`) | `AuthorizerVerdict`, `MergeAttempt`, `ThreatIntelRejection` |
+| `tier` | where present | `tier-0` / `tier-1` / `tier-2` / `tier-3` |
+| `signing_key_id` | top-level on each line | the ED25519 id that signed this event |
+| `signature` | top-level on each line | hex-encoded ED25519 signature |
+| `merkle_root` | top-level on each line | blake3 chain hash (Phase 2) |
+
+**Mandatory alerts.** The SIEM MUST fire on each of these conditions.
+Each maps to a control in §3 and produces an entry in
+`docs/alerts/`:
+
+| Alert | Trigger | Sev | Compliance control |
+|---|---|---|---|
+| `ti-permit-t0` | an `Action::Merge` is `allow`-ed on a Tier-0 repository without `human_review_required: true` in `principal` | critical | §3.7, PCI Req 7 |
+| `authz-burst` | ≥ 5 `AuthorizerVerdict` `deny` events in 60s for the same `principal` | high | §3.2, SOC 2 CC7.3 |
+| `path-guard-storm` | ≥ 10 `ThreatIntelRejection::InvalidPath` in 5 min from any source IP | high | §3.3, PCI Req 11 |
+| `gate-fail-cycle` | ≥ 3 `Rank0Gate` events with `result=fail` for the same `gate` within an hour | high | §3.1, ISO 27001 A.8.32 |
+| `token-leak-probe` | a `RedactionEvent` whose `shape` is `bearer_token` (i.e., a value shaped like a bearer token made it to the redaction layer, instead of being redacted upstream) | critical | §3.8, PCI Req 3 |
+| `cross-region-drift` | the cross-region evidence replication's last successful sync is older than the SIEM's `SLA` threshold (default: 15 min) | medium | §5.5, SOC 2 CC7.2 |
+| `signing-key-rotate` | a new `signing_key_id` appears in the SIEM that's NOT in the `keys/` registry (configured as `keys_dir` for `caretakerctl evidence verify`) | critical | §11.4, ISO 27001 A.8.24 |
+| `inventory-t0-bypass` | `--strict-tier0` was disabled at daemon startup (logs `inventory loaded but --strict-tier0 is off`) | medium | §18, PCI Req 7 |
+
+**Retention.** The SIEM MUST retain events for at least 13 months
+(tier-aware overrides in §3 allow 7 years for Tier-0). Cold storage
+of the raw JSONL in S3 is authoritative; the SIEM's index is a
+derived view and is permitted to drop granularity below 1 second.
+
+**Verifying the SIEM.** Each quarter, run
+`caretakerctl evidence verify <siem-export.jsonl> --keys-dir keys/`
+against a SIEM-exported JSONL to confirm the SIEM is reading the
+audit log byte-for-byte. Any deviation between SIEM events and the
+raw JSONL triggers a `siem-drift` ticket for the operator.
+
+**Reference deployment (Datadog + S3).** A working minimum:
+
+```hcl
+# infra/siem-datadog.tf — the file uploaded to platform-iac as part
+# of the SIEM rollout.
+module "siem_datadog" {
+  source  = "twn-modules/siem/datadog"
+  version = "0.1.0"
+  ingest_bucket = module.evidence_s3.bucket
+  sns_topic_arn = aws_sns_topic.evidence.id
+  alert_pager   = var.pagerduty_critical
+}
+```
+
+The integration MUST be tested end-to-end in the same way as the rest
+of the rank-0 gates: `make siem-test` cuts a fake event, ingests it
+via the SIEM, queries back, and asserts the round-trip.
 
 ## 12. Sprint cadence (per the QMS)
 
