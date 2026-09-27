@@ -38,6 +38,44 @@ pub fn router(state: ApiState) -> Router {
         .with_state(state)
 }
 
+/// Build a router with bearer-token auth wired in. The
+/// `RequireApiKey` lives in `faultbox-auth` (gated by the `auth`
+/// feature on faultbox-core). On failure: 401 if the token is
+/// missing/invalid, 403 if the scope is wrong.
+///
+/// Implementation: a thin axum middleware that pulls the bearer
+/// header, verifies via `RequireApiKey`, and short-circuits with the
+/// right status code on failure.
+#[cfg(feature = "auth")]
+pub fn authed_router(state: ApiState, require: faultbox_auth::RequireApiKey) -> Router {
+    use axum::body::Body;
+    use axum::http::{header, StatusCode, Response as HttpResponse};
+    use axum::middleware::{from_fn, Next};
+    use axum::extract::Request;
+    use axum::response::{IntoResponse, Response};
+
+    async fn auth_middleware(
+        require: faultbox_auth::RequireApiKey,
+        req: Request,
+        next: Next,
+    ) -> Response {
+        let header = req.headers().get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "));
+        match header.and_then(|t| require.verify(t)) {
+            Some(key) if key.has_scope(&require.scope) => next.run(req).await,
+            Some(_) => (StatusCode::FORBIDDEN, "scope mismatch").into_response(),
+            None => (StatusCode::UNAUTHORIZED, "missing or invalid bearer token").into_response(),
+        }
+    }
+
+    let require_for_layer = require.clone();
+    router(state).layer(from_fn(move |req: Request<Body>, next: Next| {
+        let require = require_for_layer.clone();
+        async move { auth_middleware(require, req, next).await }
+    }))
+}
+
 async fn version() -> impl IntoResponse {
     "v0.1 faultbox on Ptyktos/transport"
 }

@@ -25,3 +25,15 @@ rand.workspace = true
 chrono.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[features]
+# Bearer-token auth wired into the REST API. Pulls faultbox-auth,
+# which carries biota-kleis's Seal primitive (copied verbatim —
+# biota-kleis's Cargo.toml transitively pins bedrock which doesn't
+# compile on this workspace).
+default = []
+auth = ["dep:faultbox-auth"]
+
+[dependencies.faultbox-auth]
+path = "../faultbox-auth"
+optional = true

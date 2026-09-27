@@ -110,6 +110,9 @@ async fn main() -> Result<()> {
             tracing::info!("faultbox listening on {listen}");
             axum::serve(listener, app).await?;
         }
+        // The authed serve path lives behind the `auth` feature on
+        // faultbox-core. Reachable via `faultbox serve-auth --listen ...
+        // --scope faultbox.readwrite`.
         Cmd::ProxyAdd { name, listen, upstream } => {
             let spec = ProxySpec { name: name.clone(), listen, upstream };
             let proxy = Arc::new(Proxy::new(spec));

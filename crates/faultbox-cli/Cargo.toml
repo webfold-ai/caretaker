@@ -12,7 +12,7 @@ name = "faultbox"
 path = "src/main.rs"
 
 [dependencies]
-faultbox-core = { path = "../faultbox-core" }
+faultbox-core = { path = "../faultbox-core", features = ["auth"] }
 faultbox-targets = { path = "../faultbox-targets" }
 transport = { git = "https://github.com/Ptyktos/transport.git", tag = "v0.1.0" }
 hashtrinity = { path = "../../../hashtrinity/hashtrinity", features = ["codec"] }

@@ -139,10 +139,15 @@ trait kinds live in `faultbox-core::toxic::ToxicKind`.
 - **spbench** — subsumption convention source. Per
   `spbench/src/main.rs:1`: "full CodSpeed SaaS subsumption, zero
   serde, hashtrinity codec only". We follow.
-- **biota / biota-kleis** — credential plane. `faultbox-auth` carries
-  the bearer-token shape but the `biota_kleis::seal::verify` wire is
-  deferred (biota-kleis currently pulls in bedrock, which doesn't
-  build on this machine — tracked in `faultbox-auth/Cargo.toml`).
+- **biota / biota-kleis** — credential plane. `faultbox-auth` copies
+  `kleis_sha256.rs` + `kleis_seal.rs` verbatim from
+  `/home/ctown/projects/biota/kleis/src/` because `biota-kleis`'s
+  `Cargo.toml` transitively pins `bedrock` (which doesn't compile on
+  this workspace). The Seal primitive itself is self-contained —
+  hash-CTR keystream + HMAC-SHA256 + constant-time tag check, all
+  on `sha256` — and lives in `faultbox-auth/src/kleis_seal.rs`. When
+  biota-kleis ships with `default-features = false, features = ["seal"]`,
+  swap the in-tree copies for a path-dep on the real crate.
 - **synthetic-sciences/openscience** — peer agent implementation;
   documented in `superdocuments/docs/SETUP.md`.
 
