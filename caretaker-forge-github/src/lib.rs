@@ -1054,6 +1054,65 @@ impl ForgeAdapter for GitHubAdapter {
             created: found.is_none(),
         })
     }
+
+    async fn get_branch_ruleset(
+        &self,
+        repo: &NativeRepositoryRef,
+        name: &str,
+    ) -> ForgeResult<Option<serde_json::Value>> {
+        let base = format!(
+            "{}/repos/{}/rulesets",
+            self.inner.base_url.trim_end_matches('/'),
+            repo.instance
+        );
+        let list = self
+            .inner
+            .http
+            .get(&base)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await?;
+        if !list.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: list.status().as_u16(),
+                body: list.text().await.unwrap_or_default(),
+            });
+        }
+        let existing: Vec<serde_json::Value> = list
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        let id = existing
+            .iter()
+            .find(|r| r.get("name").and_then(|n| n.as_str()) == Some(name))
+            .and_then(|r| r.get("id").and_then(|i| i.as_i64()));
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let url = format!("{base}/{id}");
+        let resp = self
+            .inner
+            .http
+            .get(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let v: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(Some(v))
+    }
 }
 
 // ---------- API types ----------

@@ -27,7 +27,10 @@
 pub mod apply;
 pub mod assets;
 pub mod error;
+pub mod evidence;
 pub mod plan;
+pub mod policy;
+pub mod report;
 mod template_table;
 
 pub use apply::{apply, compliance_branch_name, AppliedSummary};
@@ -36,3 +39,7 @@ pub use assets::{
 };
 pub use error::OssfError;
 pub use plan::CompliancePlan;
+pub use policy::SsdlcTier;
+pub use report::{
+    fetch_scorecard, measure, FileState, FleetReport, RepoCompliance, RulesetState, ScorecardSnapshot,
+};

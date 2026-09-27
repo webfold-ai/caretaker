@@ -453,6 +453,20 @@ pub trait ForgeAdapter: Send + Sync {
             capability: "branch_ruleset",
         })
     }
+
+    /// Fetch a branch protection ruleset by name; `Ok(None)` when absent.
+    ///
+    /// Default: not implemented by this adapter.
+    async fn get_branch_ruleset(
+        &self,
+        repo: &NativeRepositoryRef,
+        name: &str,
+    ) -> ForgeResult<Option<serde_json::Value>> {
+        let _ = (repo, name);
+        Err(ForgeError::Unsupported {
+            capability: "branch_ruleset",
+        })
+    }
 }
 
 /// A provider-shaped branch ruleset to upsert by name.

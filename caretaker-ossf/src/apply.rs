@@ -50,6 +50,7 @@ pub async fn apply(
     repo: &NativeRepositoryRef,
     identity: &RepoIdentity,
     plan: &CompliancePlan,
+    profile: &str,
     skip_ruleset: bool,
 ) -> Result<AppliedSummary, OssfError> {
     let mut summary = AppliedSummary::default();
@@ -101,6 +102,18 @@ pub async fn apply(
     let created = adapter.create_change(change).await?;
     summary.branch = Some(branch_name.as_str().to_owned());
     summary.change_url = Some(created.web_url);
+
+    // Fire-and-forget evidence event (§3.12). No sink installed (CLI
+    // runs, tests) → the event is dropped by design.
+    let event = caretaker_evidence::EvidenceEvent::OssfCompliance(crate::evidence::from_apply(
+        repo.provider.as_str(),
+        &repo.instance,
+        profile,
+        &summary,
+        plan,
+    ));
+    caretaker_evidence::emit(&event);
+
     Ok(summary)
 }
 

@@ -148,19 +148,56 @@ enum OssfCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Measure compliance posture for a list of repositories (no forge
+    /// writes). Optionally enrich with the published OpenSSF Scorecard
+    /// score. Output: JSON (default) or markdown.
+    Report {
+        /// GitHub repositories as `owner/name`, comma-separated.
+        #[arg(long, value_delimiter = ',')]
+        repos: Vec<String>,
+        /// Crate/binary name — defaults to the repo name.
+        #[arg(long)]
+        crate_name: Option<String>,
+        /// Lib entry point the parser fuzzer drives. Only needed for
+        /// repos whose fuzz targets are absent (drift check).
+        #[arg(long, default_value = "crate::unknown::entry")]
+        import_entry: String,
+        /// CODEOWNERS owners line used to render the desired state.
+        #[arg(long, default_value = "@unassigned")]
+        code_owners: String,
+        /// GitHub API base (override for GHES).
+        #[arg(long, default_value = "https://api.github.com")]
+        base_url: String,
+        /// Environment variable holding the GitHub bearer token.
+        #[arg(
+            long,
+            env = "CARETAKERCTL_TOKEN_VAR",
+            default_value = "CARETAKER_GITHUB_TOKEN"
+        )]
+        token_env: String,
+        /// Enrich with published scorecard scores (public repos only).
+        #[arg(long)]
+        scorecard: bool,
+        /// Render markdown instead of JSON.
+        #[arg(long)]
+        markdown: bool,
+    },
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     init_tracing();
     let args = Args::parse();
+    // No global #[tokio::main]: the OSSF commands need their own runtime
+    // (live forge calls) and a nested runtime panics. Everything async
+    // gets a fresh runtime in its own handler.
+    let rt = tokio::runtime::Runtime::new()?;
     let client = reqwest::Client::new();
     match args.cmd {
         Cmd::Info => print_info(),
-        Cmd::Inventory { cmd } => inventory(&client, &args.url, cmd).await,
-        Cmd::Policy { cmd } => policy(cmd).await,
+        Cmd::Inventory { cmd } => rt.block_on(inventory(&client, &args.url, cmd)),
+        Cmd::Policy { cmd } => rt.block_on(policy(cmd)),
         Cmd::Evidence { cmd } => evidence(cmd),
-        Cmd::Ossf { cmd } => ossf(cmd),
+        Cmd::Ossf { cmd } => ossf(rt, cmd),
     }
 }
 
@@ -261,7 +298,64 @@ fn identity_from_args(
     ))
 }
 
-fn ossf(cmd: OssfCmd) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+async fn ossf_report(
+    repos: Vec<String>,
+    crate_name: Option<String>,
+    import_entry: &str,
+    code_owners: &str,
+    base_url: String,
+    token_env: String,
+    with_scorecard: bool,
+    markdown: bool,
+) -> Result<()> {
+    let token = std::env::var(&token_env).unwrap_or_default();
+    if token.is_empty() {
+        anyhow::bail!("token env var {token_env} is empty or unset — refusing to query");
+    }
+    let adapter = caretaker_forge_github::GitHubAdapter::new(
+        caretaker_domain::identifier::TenantId::generate(),
+        base_url.clone(),
+        token,
+        String::new(),
+    );
+    let mut measured = Vec::new();
+    for r in &repos {
+        let (owner, name) = r
+            .split_once('/')
+            .ok_or_else(|| anyhow::anyhow!("--repos entries must be owner/name, got {r:?}"))?;
+        let crate_name = crate_name.clone().unwrap_or_else(|| name.to_owned());
+        let identity = caretaker_ossf::RepoIdentity::new(r.clone(), crate_name, import_entry, code_owners);
+        let plan = caretaker_ossf::CompliancePlan::rust_service(&identity)?;
+        let native = caretaker::forge::NativeRepositoryRef {
+            provider: caretaker_domain::ProviderKind::Github,
+            instance: r.clone(),
+            native_id: String::new(),
+            namespace: owner.to_owned(),
+            name: name.to_owned(),
+            default_branch: caretaker_domain::identifier::BranchName::new("main"),
+            web_url: format!("https://github.com/{r}"),
+            clone_url: format!("https://github.com/{r}.git"),
+        };
+        let mut compliance = caretaker_ossf::measure(&adapter, &native, &identity, &plan).await?;
+        if with_scorecard {
+            compliance.scorecard = caretaker_ossf::fetch_scorecard(&format!("github.com/{r}")).await?;
+        }
+        measured.push(compliance);
+    }
+    let report = caretaker_ossf::FleetReport {
+        measured_at: chrono::Utc::now().to_rfc3339(),
+        repos: measured,
+    };
+    if markdown {
+        println!("{}", report.to_markdown());
+    } else {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    }
+    Ok(())
+}
+
+fn ossf(rt: tokio::runtime::Runtime, cmd: OssfCmd) -> Result<()> {
     use caretaker_ossf::CompliancePlan;
     match cmd {
         OssfCmd::Render {
@@ -294,6 +388,27 @@ fn ossf(cmd: OssfCmd) -> Result<()> {
             let identity = identity_from_args(&repo_path, &crate_name, &import_entry, &code_owners)?;
             let plan = CompliancePlan::rust_service(&identity)?;
             println!("{}", plan.to_json()?);
+        }
+        OssfCmd::Report {
+            repos,
+            crate_name,
+            import_entry,
+            code_owners,
+            base_url,
+            token_env,
+            scorecard,
+            markdown,
+        } => {
+            rt.block_on(ossf_report(
+                repos,
+                crate_name,
+                &import_entry,
+                &code_owners,
+                base_url,
+                token_env,
+                scorecard,
+                markdown,
+            ))?;
         }
         OssfCmd::Apply {
             repo,
@@ -337,7 +452,8 @@ fn ossf(cmd: OssfCmd) -> Result<()> {
                     clone_url: format!("https://github.com/{owner}/{name}.git"),
                 };
                 let summary =
-                    caretaker_ossf::apply(&rt_adapter, &native, &identity, &plan, skip_ruleset).await?;
+                    caretaker_ossf::apply(&rt_adapter, &native, &identity, &plan, "ossf-full", skip_ruleset)
+                        .await?;
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&summary).context("serialising applied summary")?

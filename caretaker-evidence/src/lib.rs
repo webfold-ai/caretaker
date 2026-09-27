@@ -415,6 +415,11 @@ pub enum EvidenceEvent {
     /// artifact body (that's already content-addressed by sha256 in
     /// the kvlog blob store; the audit only needs the pointer + intent).
     ArtifactPublished(ArtifactPublishedEvent),
+
+    /// §3.12: OpenSSF Scorecard compliance action. Records what the
+    /// profile ensured on which repo (file writes + ruleset upsert +
+    /// measured score) — asset digests only, never file contents.
+    OssfCompliance(OssfComplianceEvent),
 }
 
 // ---------- event payload schemas ----------
@@ -562,6 +567,30 @@ pub struct ReconcileTickResult {
     pub duration_ms: u64,
 }
 
+/// §3.12: OpenSSF Scorecard compliance action. Carries **paths and
+/// digests only** — never workflow contents, never tokens.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OssfComplianceEvent {
+    pub ts: DateTime<Utc>,
+    /// Forge provider kind (`github` / `gitlab` / `gitea`).
+    pub provider: String,
+    /// `owner/repo` on the provider.
+    pub repository: String,
+    /// Profile name applied (`ossf-full` / `ossf-core`).
+    pub profile: String,
+    /// Paths the profile ensured (written or already identical).
+    pub files: Vec<String>,
+    /// Whether the default-branch ruleset was upserted.
+    pub ruleset_upserted: bool,
+    /// Ruleset name as upserted, when applicable.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ruleset_name: Option<String>,
+    /// Scorecard score measured at apply/report time, when the repo is
+    /// public and the scorecard API answered (0-100 scale / 10).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub scorecard_score: Option<f64>,
+}
+
 // ---------- the global sink + helper API ----------
 
 static GLOBAL_SINK: Mutex<Option<Arc<dyn EventSink>>> = Mutex::new(None);
@@ -614,6 +643,7 @@ impl EvidenceEvent {
             EvidenceEvent::BenchResult(_) => "bench",
             EvidenceEvent::ReconcileTick(_) => "reconcile_tick",
             EvidenceEvent::ArtifactPublished(_) => "artifact_published",
+            EvidenceEvent::OssfCompliance(_) => "ossf_compliance",
         }
     }
 }
