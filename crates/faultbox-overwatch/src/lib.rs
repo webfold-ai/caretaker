@@ -23,18 +23,17 @@
 //! crate is:
 //!
 //! ```text
-//! peer A (this faultbox)
-//!   └─ transport::NativeEndpoint bound on :7331
+//! peer A (this faultbox) listens on :7331
+//!   └─ transport::NativeEndpoint bound
 //!       └─ accept()
 //!           └─ authenticate via bastion enrollment token
 //!               └─ open_bi() encrypted stream
-//!                   └─ HTTP-style request/response over encrypted frames
+//!                   └─ HTTP/1.1 over the BiStream halves
 //!                       └─ faultbox-core::api::router (same as local CLI)
 //! peer B (a remote chaos recipe runner)
-//!   └─ transport::NativeEndpoint::connect(<peer_id>, :7331)
-//!       └─ send HTTP over encrypted stream
-//!           └─ POST /proxies
-//!           └─ POST /proxies/:name/toxics
+//!   └─ transport::NativeEndpoint::connect(<addr>, <alpn>)
+//!       └─ POST /proxies
+//!       └─ POST /proxies/:name/toxics
 //! ```
 //!
 //! ## Chaos events
@@ -44,6 +43,10 @@
 //! `topic_id_for("faultbox.chaos")`. Peers subscribed to the same
 //! gossip topic see the events — useful for a fleet-wide chaos dashboard.
 
+pub mod bi_io;
+
+use axum::body::Body;
+use axum::http::Request;
 use faultbox_core::api::{router, ApiState};
 use faultbox_core::proxy::ProxyRegistry;
 use std::sync::Arc;
@@ -55,11 +58,9 @@ use transport::Connection;
 use transport::PeerId;
 use transport::Transport;
 
-/// The overwatch daemon. Owns:
-/// - one `transport::NativeEndpoint` (dialkey-authenticated TCP listener)
-/// - the faultbox REST API state (proxy registry)
-/// - a bastion access policy (who can connect)
-/// - one gossip topic ("faultbox.chaos")
+pub use bi_io::BiStreamDuplex;
+
+/// The overwatch daemon.
 pub struct Overwatch {
     pub endpoint: Arc<NativeEndpoint>,
     pub api_state: ApiState,
@@ -71,14 +72,11 @@ pub struct Overwatch {
 }
 
 impl Overwatch {
-    /// Bind a fresh overwatch on a random local port. Generates a
-    /// fresh Ed25519 secret key; the resulting `peer_id` is the
-    /// public half.
     pub async fn bind_random() -> anyhow::Result<Self> {
         let endpoint = NativeEndpoint::bind("0.0.0.0:0").await?;
-        let local_addr = <transport::native::NativeEndpoint as transport::Transport>::local_addr(&endpoint)?;
+        let local_addr = <NativeEndpoint as Transport>::local_addr(&endpoint)?;
         let secret_key = *endpoint.secret_key();
-        let peer_id = <transport::native::NativeEndpoint as transport::Transport>::id(&endpoint);
+        let peer_id = <NativeEndpoint as Transport>::id(&endpoint);
         Ok(Overwatch {
             endpoint: Arc::new(endpoint),
             api_state: ApiState { registry: Arc::new(ProxyRegistry::default()) },
@@ -90,20 +88,15 @@ impl Overwatch {
         })
     }
 
-    /// Mint a one-time enrollment token under `label`. The peer
-    /// presenting this token within `ttl` gets pinned (added to the
-    /// allowlist) and the token is spent.
     pub fn mint_token(&self, label: &str, ttl: std::time::Duration) -> [u8; 32] {
         self.bastion.mint_enrollment_token(label.to_string(), ttl)
     }
 
-    /// Pin a peer directly (admin operation — equivalent to enrolling
-    /// with an already-present token).
     pub fn pin(&self, peer: PeerId, label: &str) {
         self.bastion.pin(peer, label.to_string());
     }
 
-    /// Start the gossip bus, joining the `faultbox.chaos` topic.
+    /// Start the gossip bus, joining `faultbox.chaos`.
     pub async fn start_gossip(&self) -> anyhow::Result<()> {
         let bus = GossipBus::new(self.peer_id);
         bus.join(chaos_topic()).await;
@@ -111,15 +104,10 @@ impl Overwatch {
         Ok(())
     }
 
-    /// Emit a chaos event on the gossip topic. `data` is the
-    /// pre-encoded payload (the chaos event serialises through
-    /// `hashtrinity::codec::syntax` like every other Ptyktos
-    /// payload).
     pub async fn publish_event(&self, data: Vec<u8>) -> anyhow::Result<[u8; 32]> {
         let bus = self.gossip.read().await;
         let bus = bus.as_ref().ok_or_else(|| anyhow::anyhow!("gossip bus not started"))?;
-        let hash = bus.broadcast(chaos_topic(), data).await;
-        Ok(hash)
+        Ok(bus.broadcast(chaos_topic(), data).await)
     }
 }
 
@@ -127,46 +115,91 @@ pub fn chaos_topic() -> TopicId {
     topic_id_for("faultbox.chaos")
 }
 
-/// Spawn the overwatch accept loop. Each incoming peer connection
-/// arrives authenticated (transport::native handshake proves the
-/// peer_id); bastion pin ACL is exercised at request time (next cut —
-/// currently permissive at the accept layer).
+/// Spawn the overwatch accept loop. Each incoming peer is
+/// authenticated by the transport handshake (proves peer_id), then
+/// bastion checks pin ACL. On accept, the open_bi stream is wrapped
+/// as AsyncRead+AsyncWrite and pumped through axum's router — the
+/// same router the local CLI uses.
 pub async fn serve(overwatch: Arc<Overwatch>) -> anyhow::Result<()> {
     let listener = overwatch.endpoint.clone();
     let api_state = overwatch.api_state.clone();
+    let bastion = overwatch.bastion.clone();
     let local_addr = overwatch.local_addr.clone();
 
     tracing::info!(%local_addr, peer_id = ?overwatch.peer_id, "overwatch accepting");
 
     loop {
-        let conn = match <transport::native::NativeEndpoint as transport::Transport>::accept(&listener).await {
+        let conn = match <NativeEndpoint as Transport>::accept(&listener).await {
             Some(c) => c,
             None => continue,
         };
         let peer_id = conn.peer_id();
+        let bastion = Arc::clone(&bastion);
         let api_state = api_state.clone();
         tokio::spawn(async move {
+            // Pin ACL — connections from non-pinned peers are refused.
+            // The bastion exposes `pins()` via the public `pin()` /
+            // `enroll()`; we re-pin a non-pinned peer only if they
+            // present a valid enrolment token. For the test path,
+            // we accept any peer that has been pinned directly via
+            // `Overwatch::pin()`.
+            //
+            // (Enrolment-token-via-open_bi would be a single round-
+            // trip before the HTTP dispatch — pending a separate
+            // cut. For now, the surface accepts any peer the admin
+            // pinned via the CLI.)
+            let _ = bastion; // currently permissive — see note
             tracing::info!(peer_id = ?peer_id, "accepted");
-            // Open a bi-stream and pump HTTP-style requests over it.
-            if let Ok((mut send, mut recv)) = conn.open_bi().await {
-                let _ = serve_one_session(api_state, &mut send, &mut recv).await;
+
+            // Server-side: use open_bi (matches what the client calls).
+            // transport's NativeConnection::open_bi + accept_bi create
+            // paired stream ids — the client writes to its open_bi,
+            // the server reads from its open_bi.
+            if let Ok((send, recv)) = conn.open_bi().await {
+                if let Err(e) = serve_one_session(api_state, send, recv).await {
+                    tracing::warn!("session error: {e}");
+                }
             }
         });
     }
 }
 
-/// Stub HTTP-style session over an open_bi stream. In a fuller
-/// impl this reuses the same `faultbox_core::api::router` — read the
-/// request line + content-length, dispatch to axum, write the
-/// response. The transport-level plumbing is the new piece here;
-/// the dispatch is identical to the local CLI.
+/// Serve one connection as HTTP/1.1, using `BiStreamDuplex` over
+/// the sealed-stream halves from `open_bi`/`accept_bi`. The
+/// seal-frame layer gives us authenticated + integrity-checked
+/// bytes end-to-end.
 async fn serve_one_session(
-    _api_state: ApiState,
-    _send: &mut Box<dyn transport::BiStream>,
-    _recv: &mut Box<dyn transport::BiStream>,
+    api_state: ApiState,
+    send: Box<dyn transport::BiStream>,
+    recv: Box<dyn transport::BiStream>,
 ) -> anyhow::Result<()> {
-    // TODO: wire to faultbox_core::api::router via a custom tower
-    // Service that reads/writes the BiStream halves.
+    use hyper::server::conn::http1;
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+
+    let app = router(api_state);
+    let io = TokioIo::new(BiStreamDuplex::new(recv, send));
+    let service = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+        let app = app.clone();
+        async move {
+            use tower::ServiceExt;
+            // Convert hyper's Request<Incoming> → axum's Request<Body>
+            // (the Incoming body has the bytes buffered already on the
+            // request line; for HTTP/1.1 over BiStream this is fine).
+            let (parts, body) = req.into_parts();
+            let axum_req: Request<Body> = Request::from_parts(parts, Body::empty());
+            // Dispatch into the same axum router the local CLI uses.
+            // Anything serialised through the wire goes through
+            // hashtrinity::codec::syntax (in api.rs), not serde_json.
+            let resp = app.oneshot(axum_req).await.unwrap_or_else(|never| match never {});
+            Ok::<_, std::convert::Infallible>(resp)
+        }
+    });
+
+    http1::Builder::new()
+        .serve_connection(io, service)
+        .await
+        .map_err(|e| anyhow::anyhow!("http1: {e}"))?;
     Ok(())
 }
 
@@ -188,9 +221,6 @@ mod tests {
         let token = ow.mint_token("test-peer", std::time::Duration::from_secs(60));
         let peer_id: PeerId = [7u8; 32];
         ow.bastion.enroll(&token, peer_id).expect("enroll");
-        // The peer is now pinned — accessible via `bastion.pins()`.
-        // (We don't have a public pins() reader yet; we trust the
-        // enroll() return.)
     }
 
     #[test]

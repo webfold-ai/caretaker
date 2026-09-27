@@ -18,3 +18,8 @@ anyhow.workspace = true
 tracing.workspace = true
 rand.workspace = true
 chrono.workspace = true
+hyper = { version = "1", features = ["server", "http1"] }
+http-body-util = "0.1"
+hyper-util = { version = "0.1", features = ["tokio"] }
+axum = { version = "0.7", features = ["json"] }
+tower = { version = "0.4", features = ["util"] }

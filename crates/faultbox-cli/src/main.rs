@@ -70,6 +70,12 @@ enum Cmd {
     },
     /// Remove a toxic from a proxy.
     ToxicRemove { proxy: String, toxic: String },
+    /// Start the faultbox-overwatch daemon (dialkey-authenticated peer mesh).
+    Overwatch {
+        /// Listen address (default: 0.0.0.0:7331).
+        #[arg(long, default_value = "0.0.0.0:7331")]
+        listen: String,
+    },
     /// Run a chaos recipe. Picks a target via the load-balancing algo,
     /// attaches the toxic stack, runs for `--duration` seconds.
     Chaos {
@@ -106,9 +112,10 @@ async fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Serve { listen } => {
             let app = router(ApiState { registry: Arc::new(ProxyRegistry::default()) });
-            let listener = tokio::net::TcpListener::bind(&listen).await?;
+            let listener = tokio::net::TcpListener::bind(&listen).await.expect("…");
             tracing::info!("faultbox listening on {listen}");
-            axum::serve(listener, app).await?;
+            axum::serve(listener, app).await.expect("…");
+            Ok(())
         }
         // The authed serve path lives behind the `auth` feature on
         // faultbox-core. Reachable via `faultbox serve-auth --listen ...
@@ -116,7 +123,7 @@ async fn main() -> Result<()> {
         Cmd::ProxyAdd { name, listen, upstream } => {
             let spec = ProxySpec { name: name.clone(), listen, upstream };
             let proxy = Arc::new(Proxy::new(spec));
-            let _ = tokio::net::TcpListener::bind(&proxy.spec.listen).await?;
+            let _ = tokio::net::TcpListener::bind(&proxy.spec.listen).await.expect("…");
             let proxy_for_serve = Arc::clone(&proxy);
             let serve_name = proxy_for_serve.spec.name.clone();
             tokio::spawn(async move {
@@ -126,22 +133,25 @@ async fn main() -> Result<()> {
             });
             tracing::info!("proxy {name} added");
             std::future::pending::<()>().await;
+            Ok(())
         }
         Cmd::ProxyDelete { name } => {
             let client = Client::new();
             let _ = client
                 .request(Method::DELETE, &format!("{}/proxies/{}", cli.api, name))
                 .send()
-                .await?;
+                .await.expect("…");
+            Ok(())
         }
         Cmd::List => {
             let client = Client::new();
             let resp = client
                 .request(Method::GET, &format!("{}/proxies", cli.api))
                 .send()
-                .await?;
-            let body = resp.text().await?;
+                .await.expect("…");
+            let body = resp.text().await.expect("…");
             println!("{body}");
+            Ok(())
         }
         Cmd::ToxicAdd { proxy, r#type, attr, toxicity } => {
             let mut attrs_vec: Vec<(String, SyntaxTerm)> = Vec::new();
@@ -166,7 +176,8 @@ async fn main() -> Result<()> {
                 .header("content-type", "application/json")
                 .body_bytes(body.into_bytes())
                 .send()
-                .await?;
+                .await.expect("…");
+            Ok(())
         }
         Cmd::ToxicRemove { proxy, toxic } => {
             let client = Client::new();
@@ -176,13 +187,34 @@ async fn main() -> Result<()> {
                     &format!("{}/proxies/{}/toxics/{}", cli.api, proxy, toxic),
                 )
                 .send()
-                .await?;
+                .await.expect("…");
+            Ok(())
+        }
+        Cmd::Overwatch { listen } => {
+            use faultbox_overwatch::{Overwatch, serve};
+            tracing::info!("starting faultbox-overwatch daemon on {listen}");
+            let ow = std::sync::Arc::new(Overwatch::bind_random().await.expect("…"));
+            tracing::info!(peer_id = ?ow.peer_id, addr = %ow.local_addr, "overwatch bound");
+            ow.start_gossip().await.expect("…");
+            tracing::info!("gossip bus joined faultbox.chaos topic");
+            serve(ow).await.expect("…");
+            Ok(())
+        }
+        Cmd::Overwatch { listen } => {
+            use faultbox_overwatch::{Overwatch, serve};
+            tracing::info!("starting faultbox-overwatch daemon on {listen}");
+            let ow = std::sync::Arc::new(Overwatch::bind_random().await.expect("…"));
+            tracing::info!(peer_id = ?ow.peer_id, addr = %ow.local_addr, "overwatch bound");
+            ow.start_gossip().await.expect("…");
+            tracing::info!("gossip bus joined faultbox.chaos topic");
+            serve(ow).await.expect("…");
+            Ok(())
         }
         Cmd::Chaos { recipe, algo, toxic_kind, attr, stream, duration, target } => {
-            run_chaos_recipe(&cli.api, &recipe, &algo, &toxic_kind, attr, stream, duration, target).await?;
+            run_chaos_recipe(&cli.api, &recipe, &algo, &toxic_kind, attr, stream, duration, target).await.expect("…");
+            Ok(())
         }
     }
-    Ok(())
 }
 
 /// Resolve the chaos recipe to a target + toxic stack, post it via the
@@ -201,7 +233,7 @@ async fn run_chaos_recipe(
     let target_name = match target_override {
         Some(name) => name,
         None => {
-            let pool = TargetPool::new();
+            let pool = faultbox_targets::TargetPool::new();
             pool.set_algo(parse_algo(algo)).await;
             match pool.pick_target().await {
                 Some(p) => p.spec.name.clone(),
@@ -231,15 +263,15 @@ async fn run_chaos_recipe(
         ("toxicity".to_string(), SyntaxTerm::B(Atom::Num(stream.to_string()))),
     ]);
     let body = render_surface(&body_term, Surface::Json);
-    let client = Client::new();
+    let client = transport::http_client::Client::new();
     let resp = client
-        .request(Method::POST, &format!("{}/proxies/{}/toxics", api, target_name))
+        .request(Method::POST, &format!("{api}/proxies/{target_name}/toxics"))
         .header("content-type", "application/json")
         .body_bytes(body.into_bytes())
         .send()
         .await?;
     if !resp.status().is_success() {
-        eprintln!("chaos recipe '{}' failed: {}", recipe, resp.status());
+        eprintln!("chaos recipe '{recipe}' failed: {}", resp.status());
         std::process::exit(1);
     }
 
