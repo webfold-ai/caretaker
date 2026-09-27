@@ -1,5 +1,13 @@
 # Roadmap
 
+This file's phases describe the original dependency-update and release
+automation roadmap. Caretaker's current primary product is the GitHub/GitLab
+code and security review workflow; see `CODE-REVIEW-SERVICE.md` for its
+implemented surfaces and explicit follow-on work. In particular, the old
+Phase 1 adapter wording below predates the GitHub App/GitLab OAuth and PR/MR
+review integrations and must not be read as their current implementation
+status.
+
 Three slices. Each closes a specific capability gap.
 
 ## Phase 1 — useful in weeks (this slice)
@@ -9,8 +17,9 @@ mode for two weeks, then promote compatible repos to `authoritative`.
 
 ### Capabilities
 
-- Forge adapters: **Gitea + Forgejo** real, **GitHub + GitLab** skeleton
-  (event-normalisation path implemented; native API specifics stubbed).
+- Dependency-maintenance forge adapters: **Gitea + Forgejo** operational;
+  GitHub/GitLab dependency-update lifecycle remains incomplete. The separate
+  PR/MR code-review integration is described in `CODE-REVIEW-SERVICE.md`.
 - Repository inventory + Rust classification (manifest detection + tag).
 - Cargo `Cargo.toml` / `Cargo.lock` parsing + dependency extraction.
 - crates.io datasource (versions + ETag caching).

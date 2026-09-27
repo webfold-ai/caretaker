@@ -70,12 +70,15 @@ changed paths are checked for Lean, SMT-LIB, Coq, and proof-directory files;
 such changes are `Unproven` and leave the run `Inconclusive`. During review,
 the service reads an explicit plan from the exact head archive, validates its
 Rust source, Lean proof file, Lake project, and provider head SHA, then records
-the formal-verification status on the run. A valid plan is `Unproven` and
-leaves the run `Inconclusive` until the fixed sandbox executor is integrated;
-plan-author-supplied receipts cannot mark it proven. `NotApplicable` only
-means no proof-related path was detected in the changed-file set. The
-executor, pinned toolchain availability,
-sandbox wiring, and proof-producing project annotations remain follow-on work.
+the formal-verification status on the run. A Z3-only plan can execute an SMT-LIB
+diagnostic in a bubblewrap/prlimit sandbox when the three proof executable
+paths are configured; SAT is only a counterexample candidate, while UNSAT or
+unknown never proves the Rust obligation. Charon → Aeneas → Lean execution is
+not wired yet, so those plans remain `Unproven` and leave the run
+`Inconclusive`; plan-author-supplied receipts cannot mark them proven.
+`NotApplicable` only means no proof-related path was detected in the changed
+file set. The Rust proof executor, pinned toolchain availability, and
+proof-producing project annotations remain follow-on work.
 
 ## Compose the existing systems
 
@@ -153,6 +156,16 @@ changed lines and records gateway token usage when supplied. A configured model 
 keeps the review queued for retry; leaving the settings unset preserves the
 deterministic-only workflow.
 
+Optionally set `CARETAKER_TEST_GAP_MODEL` to use a dedicated, operator-selected
+model for test-gap review. It receives the same bounded diff, a capped
+path-only inventory of likely repository test files (symlinks and generated
+trees are skipped), and untrusted memory leads. It can report at most 100
+observations with a 800-token completion cap. Each must cite an exact changed
+source line; results are categorized as `test_gap` and remain advisory. The
+inventory cannot establish test coverage, and this pass neither writes nor
+executes tests. The general model remains required when any model profile is
+configured. Gateway usage receipts identify this pass as `test_gaps`.
+
 To add repository history context, configure
 `CARETAKER_MEMORYFOLD_EXECUTABLE` and
 `CARETAKER_MEMORYFOLD_REPOSITORY_ROOT` together. The root must contain
@@ -214,7 +227,9 @@ the tests are discovered and assert the requested behavior. A lightweight
 mutation-style review can ask whether plausible behavior changes would make
 the new tests fail. Keep test generation separate from security findings and
 do not silently change production code while fulfilling a test-only request.
-This is a workflow target; caretaker does not yet implement the test agent.
+This first slice implements advisory test-gap findings through the optional
+`CARETAKER_TEST_GAP_MODEL` profile. Test authoring, test execution, mutation
+checks, and independently verified coverage remain follow-on work.
 
 Every stage has a budget, timeout, policy decision, and provenance record.
 Default PR review stops at findings; reproduction and patching are opt-in
@@ -225,8 +240,8 @@ autonomous campaign a default caretaker behavior.
 
 ## Forge applications
 
-The GitHub adapter now has an installation-token provider path. GitLab's
-adapter supports OAuth refresh-token rotation and an operator initiated
+The GitHub adapter has an installation-token provider path. GitLab's
+adapter supports OAuth refresh-token rotation and an operator-initiated
 authorization-code callback using one-time state and PKCE S256. The daemon
 exposes consent routes only when a refresh-token file is configured, and
 persists the initial and rotated token atomically. The existing bearer token

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "GitHub adapter for caretaker — Phase-1 skeleton, native API specifics stubbed."
+description = "GitHub App and pull request adapter for caretaker."
 publish = false
 
 [dependencies]

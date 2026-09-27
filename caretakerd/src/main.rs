@@ -253,6 +253,7 @@ async fn run(
     let model_gateway_url = std::env::var("CARETAKER_MODEL_GATEWAY_URL").ok();
     let review_model = std::env::var("CARETAKER_REVIEW_MODEL").ok();
     let security_review_model = std::env::var("CARETAKER_REVIEW_SECURITY_MODEL").ok();
+    let test_gap_model = std::env::var("CARETAKER_TEST_GAP_MODEL").ok();
     let model_api_key = std::env::var("CARETAKER_MODEL_API_KEY").ok();
     let allow_model_egress = std::env::var("CARETAKER_MODEL_ALLOW_EXTERNAL_DATA")
         .is_ok_and(|value| value.eq_ignore_ascii_case("true"));
@@ -266,16 +267,19 @@ async fn run(
         )
         .with_context(|| format!("configuring {purpose} review model"))
     };
-    let model_review = match (model_gateway_url, review_model, security_review_model) {
-        (None, None, None) => None,
-        (Some(endpoint), Some(general_model), security_model) => {
+    let model_review = match (model_gateway_url, review_model, security_review_model, test_gap_model) {
+        (None, None, None, None) => None,
+        (Some(endpoint), Some(general_model), security_model, test_gaps_model) => {
             let general = build_model(&endpoint, general_model, "general")?;
             let security = security_model
                 .map(|model| build_model(&endpoint, model, "security"))
                 .transpose()?;
-            Some(caretaker_review::model::ModelReviewProfiles::new(general, security))
+            let test_gaps = test_gaps_model
+                .map(|model| build_model(&endpoint, model, "test-gap"))
+                .transpose()?;
+            Some(caretaker_review::model::ModelReviewProfiles::new(general, security, test_gaps))
         }
-        _ => anyhow::bail!("configure CARETAKER_MODEL_GATEWAY_URL and CARETAKER_REVIEW_MODEL together; CARETAKER_REVIEW_SECURITY_MODEL is optional"),
+        _ => anyhow::bail!("configure CARETAKER_MODEL_GATEWAY_URL and CARETAKER_REVIEW_MODEL together; CARETAKER_REVIEW_SECURITY_MODEL and CARETAKER_TEST_GAP_MODEL are optional"),
     };
     let memoryfold_executable =
         std::env::var_os("CARETAKER_MEMORYFOLD_EXECUTABLE").map(std::path::PathBuf::from);

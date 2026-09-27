@@ -83,6 +83,10 @@ is size-limited and findings are restricted to changed lines. Add
 when deterministic findings indicate security risk. External
 gateways also require `CARETAKER_MODEL_ALLOW_EXTERNAL_DATA=true`. Per-finding
 model budgets and secret-manager-backed token storage remain staged work.
+Optionally set `CARETAKER_TEST_GAP_MODEL` to route a separate test-gap pass.
+It receives the bounded diff and a capped path-only inventory of likely test
+files, reports only behavior gaps anchored to changed source lines, and does
+not draft or run tests. Treat these as review suggestions, not coverage proof.
 Security signatures can be added by configuring
 `CARETAKER_SANGSEC_EXECUTABLE` with a `sangsec-scan` binary; optional
 YARA/Sigma/Semgrep rules are loaded from `CARETAKER_SANGSEC_RULES_DIR`.
