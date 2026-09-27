@@ -36,7 +36,7 @@ jobs:
     name: cargo audit (rustsec)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-cargo-audit-action@v2
       - name: Run cargo audit (BLOCKING on vulnerabilities)
@@ -46,7 +46,7 @@ jobs:
     name: cargo deny (licenses, sources, yanked)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Run cargo-deny (BLOCKING on policy violations)
         uses: EmbarkStudios/cargo-deny-action@v1
@@ -55,7 +55,7 @@ jobs:
     name: SBOM + Provenance
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Install cyclonedx-bom
         run: cargo install --locked cargo-cyclonedx
@@ -78,7 +78,7 @@ jobs:
     if: always()
     needs: [audit, deny, sbom]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Build evidence payload
         run: |
