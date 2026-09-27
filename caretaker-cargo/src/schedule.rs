@@ -220,7 +220,9 @@ mod tests {
         let jobs = ScheduledJob::maintenance_defaults(&id);
         let results = schedule_all(&FailingScheduler, &jobs).await;
         // First failing call short-circuits in the same way the Worker glue does.
-        assert!(results.iter().any(|r| matches!(r, Err(ScheduleError::Invokr(m)) if m == "forced")));
+        assert!(results
+            .iter()
+            .any(|r| matches!(r, Err(ScheduleError::Invokr(m)) if m == "forced")));
     }
 
     #[test]

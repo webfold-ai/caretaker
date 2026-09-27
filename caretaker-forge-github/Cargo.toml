@@ -23,3 +23,4 @@ hmac = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 caretaker-evidence = { path = "../caretaker-evidence" }
+base64 = { workspace = true }

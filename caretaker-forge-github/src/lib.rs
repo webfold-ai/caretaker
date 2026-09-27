@@ -39,6 +39,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use caretaker_forge::error::ForgeResult;
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
 use reqwest::Client;
@@ -840,9 +841,262 @@ impl ForgeAdapter for GitHubAdapter {
             resulting_sha: GitSha::new(sha),
         })
     }
+
+    async fn branch_head_sha(&self, repo: &NativeRepositoryRef) -> ForgeResult<GitSha> {
+        let url = format!(
+            "{}/repos/{}/git/ref/heads/{}",
+            self.inner.base_url.trim_end_matches('/'),
+            repo.instance,
+            repo.default_branch.as_str()
+        );
+        let resp = self
+            .inner
+            .http
+            .get(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let v: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        let sha = v
+            .get("object")
+            .and_then(|o| o.get("sha"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_owned();
+        if sha.is_empty() {
+            return Err(ForgeError::MalformedBody(
+                "git ref response missing object.sha".to_owned(),
+            ));
+        }
+        Ok(GitSha::new(sha))
+    }
+
+    async fn get_file(&self, repo: &NativeRepositoryRef, path: &str) -> ForgeResult<Option<String>> {
+        let url = format!(
+            "{}/repos/{}/contents/{path}",
+            self.inner.base_url.trim_end_matches('/'),
+            repo.instance
+        );
+        let resp = self
+            .inner
+            .http
+            .get(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let v: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        let encoded = v.get("content").and_then(|c| c.as_str()).unwrap_or("").to_owned();
+        if encoded.is_empty() {
+            return Err(ForgeError::MalformedBody(
+                "contents response missing content".to_owned(),
+            ));
+        }
+        // Contents API embeds newlines in the base64 payload; strip them.
+        let cleaned: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(cleaned)
+            .map_err(|e| ForgeError::MalformedBody(format!("base64 decode: {e}")))?;
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|e| ForgeError::MalformedBody(format!("file is not utf-8: {e}")))
+    }
+
+    async fn put_file(
+        &self,
+        repo: &NativeRepositoryRef,
+        branch: &BranchName,
+        path: &str,
+        message: &str,
+        content: &str,
+    ) -> ForgeResult<()> {
+        let existing_sha = match self.get_contents_file_sha(repo, path).await {
+            Ok(sha) => sha,
+            Err(caretaker_forge::ForgeError::Unsupported { .. }) => None,
+            Err(e) => return Err(e),
+        };
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(content.as_bytes());
+        let mut body = serde_json::json!({
+            "message": message,
+            "content": encoded,
+            "branch": branch.as_str(),
+        });
+        if let Some(sha) = existing_sha {
+            body["sha"] = serde_json::Value::String(sha);
+        }
+        let url = format!(
+            "{}/repos/{}/contents/{path}",
+            self.inner.base_url.trim_end_matches('/'),
+            repo.instance
+        );
+        let resp = self
+            .inner
+            .http
+            .put(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(&body)
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn upsert_branch_ruleset(
+        &self,
+        repo: &NativeRepositoryRef,
+        ruleset: &caretaker_forge::BranchRuleset,
+    ) -> ForgeResult<caretaker_forge::RulesetRef> {
+        let base = format!(
+            "{}/repos/{}/rulesets",
+            self.inner.base_url.trim_end_matches('/'),
+            repo.instance
+        );
+        let list = self
+            .inner
+            .http
+            .get(&base)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await?;
+        if !list.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: list.status().as_u16(),
+                body: list.text().await.unwrap_or_default(),
+            });
+        }
+        let existing: Vec<serde_json::Value> = list
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        let found = existing
+            .iter()
+            .find(|r| r.get("name").and_then(|n| n.as_str()) == Some(ruleset.name.as_str()))
+            .and_then(|r| r.get("id").and_then(|i| i.as_i64()));
+        let resp = match found {
+            Some(id) => {
+                let url = format!("{base}/{id}");
+                self.inner
+                    .http
+                    .put(&url)
+                    .bearer_auth(&self.inner.bearer_token)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .json(&ruleset.payload)
+                    .send()
+                    .await?
+            }
+            None => {
+                let mut payload = ruleset.payload.clone();
+                payload["name"] = serde_json::Value::String(ruleset.name.clone());
+                self.inner
+                    .http
+                    .post(&base)
+                    .bearer_auth(&self.inner.bearer_token)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .json(&payload)
+                    .send()
+                    .await?
+            }
+        };
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let created: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(caretaker_forge::RulesetRef {
+            native_id: created
+                .get("id")
+                .and_then(|i| i.as_i64())
+                .map(|i| i.to_string())
+                .unwrap_or_default(),
+            name: ruleset.name.clone(),
+            created: found.is_none(),
+        })
+    }
 }
 
 // ---------- API types ----------
+
+impl GitHubAdapter {
+    /// Return the existing blob SHA for a file on the default branch, or
+    /// `None` when the file is absent (Contents API commit PUT requires
+    /// the sha of the file being replaced).
+    async fn get_contents_file_sha(
+        &self,
+        repo: &NativeRepositoryRef,
+        path: &str,
+    ) -> ForgeResult<Option<String>> {
+        let url = format!(
+            "{}/repos/{}/contents/{path}",
+            self.inner.base_url.trim_end_matches('/'),
+            repo.instance
+        );
+        let resp = self
+            .inner
+            .http
+            .get(&url)
+            .bearer_auth(&self.inner.bearer_token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: resp.status().as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+        let v: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(v.get("sha").and_then(|s| s.as_str()).map(|s| s.to_owned()))
+    }
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct GitHubRepo {

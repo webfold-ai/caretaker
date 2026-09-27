@@ -15,6 +15,7 @@ pub use caretaker_forge_github as forge_github;
 pub use caretaker_forge_gitlab as forge_gitlab;
 pub use caretaker_inventory as inventory;
 pub use caretaker_merge as merge;
+pub use caretaker_ossf as ossf;
 pub use caretaker_planner as planner;
 pub use caretaker_policy as policy;
 pub use caretaker_verification as verification;

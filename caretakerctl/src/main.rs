@@ -43,6 +43,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: EvidenceCmd,
     },
+    /// OpenSSF Scorecard compliance (offline; direct forge access).
+    Ossf {
+        #[command(subcommand)]
+        cmd: OssfCmd,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -77,6 +82,74 @@ enum EvidenceCmd {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum OssfCmd {
+    /// Render the compliance templates to a local directory (no forge
+    /// access). Useful to eyeball what would be applied.
+    Render {
+        /// `owner/repo` path of the target repository.
+        #[arg(long)]
+        repo_path: String,
+        /// Crate/binary name in the target repo.
+        #[arg(long)]
+        crate_name: String,
+        /// Lib entry point the parser fuzzer drives.
+        #[arg(long)]
+        import_entry: String,
+        /// CODEOWNERS owners line, e.g. "@org/team @user".
+        #[arg(long)]
+        code_owners: String,
+        /// Output directory for the rendered tree.
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Print the compliance plan as JSON (files + ruleset).
+    Plan {
+        #[arg(long)]
+        repo_path: String,
+        #[arg(long)]
+        crate_name: String,
+        #[arg(long)]
+        import_entry: String,
+        #[arg(long)]
+        code_owners: String,
+    },
+    /// Apply the plan to a GitHub repository: ruleset upsert (unless
+    /// skipped), compliance branch, file commits, and an open change.
+    Apply {
+        /// `owner/repo` on GitHub.
+        #[arg(long)]
+        repo: String,
+        /// Crate/binary name in the target repo.
+        #[arg(long)]
+        crate_name: String,
+        /// Lib entry point the parser fuzzer drives.
+        #[arg(long)]
+        import_entry: String,
+        /// CODEOWNERS owners line, e.g. "@org/team @user".
+        #[arg(long)]
+        code_owners: String,
+        /// GitHub API base (override for GHES).
+        #[arg(long, default_value = "https://api.github.com")]
+        base_url: String,
+        /// Environment variable holding the GitHub bearer token. The
+        /// token is never read from a file or written to a log.
+        #[arg(
+            long,
+            env = "CARETAKERCTL_TOKEN_VAR",
+            default_value = "CARETAKER_GITHUB_TOKEN"
+        )]
+        token_env: String,
+        /// Do not touch the default-branch ruleset (recommended on first
+        /// application to an unprotected repo with open changes).
+        #[arg(long)]
+        skip_ruleset: bool,
+        /// Print the plan instead of applying it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     init_tracing();
@@ -87,6 +160,7 @@ async fn main() -> Result<()> {
         Cmd::Inventory { cmd } => inventory(&client, &args.url, cmd).await,
         Cmd::Policy { cmd } => policy(cmd).await,
         Cmd::Evidence { cmd } => evidence(cmd),
+        Cmd::Ossf { cmd } => ossf(cmd),
     }
 }
 
@@ -168,6 +242,108 @@ fn evidence(cmd: EvidenceCmd) -> Result<()> {
             if !report.is_clean() {
                 std::process::exit(2);
             }
+        }
+    }
+    Ok(())
+}
+
+fn identity_from_args(
+    repo_path: &str,
+    crate_name: &str,
+    import_entry: &str,
+    code_owners: &str,
+) -> Result<caretaker_ossf::RepoIdentity> {
+    Ok(caretaker_ossf::RepoIdentity::new(
+        repo_path,
+        crate_name,
+        import_entry,
+        code_owners,
+    ))
+}
+
+fn ossf(cmd: OssfCmd) -> Result<()> {
+    use caretaker_ossf::CompliancePlan;
+    match cmd {
+        OssfCmd::Render {
+            repo_path,
+            crate_name,
+            import_entry,
+            code_owners,
+            out,
+        } => {
+            let identity = identity_from_args(&repo_path, &crate_name, &import_entry, &code_owners)?;
+            let plan = CompliancePlan::rust_service(&identity)?;
+            for file in &plan.files {
+                let dest = out.join(&file.path);
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)
+                        .with_context(|| format!("creating {}", parent.display()))?;
+                }
+                std::fs::write(&dest, &file.content)
+                    .with_context(|| format!("writing {}", dest.display()))?;
+                println!("rendered {}", dest.display());
+            }
+            println!("ruleset JSON: {}", plan.ruleset_name);
+        }
+        OssfCmd::Plan {
+            repo_path,
+            crate_name,
+            import_entry,
+            code_owners,
+        } => {
+            let identity = identity_from_args(&repo_path, &crate_name, &import_entry, &code_owners)?;
+            let plan = CompliancePlan::rust_service(&identity)?;
+            println!("{}", plan.to_json()?);
+        }
+        OssfCmd::Apply {
+            repo,
+            crate_name,
+            import_entry,
+            code_owners,
+            base_url,
+            token_env,
+            skip_ruleset,
+            dry_run,
+        } => {
+            let identity = identity_from_args(&repo, &crate_name, &import_entry, &code_owners)?;
+            let plan = CompliancePlan::rust_service(&identity)?;
+            if dry_run {
+                println!("{}", plan.to_json()?);
+                return Ok(());
+            }
+            let token = std::env::var(&token_env).unwrap_or_default();
+            if token.is_empty() {
+                anyhow::bail!("token env var {token_env} is empty or unset — refusing to apply",);
+            }
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(async move {
+                let (owner, name) = repo
+                    .split_once('/')
+                    .ok_or_else(|| anyhow::anyhow!("--repo must be owner/name, got {repo:?}"))?;
+                let rt_adapter = caretaker_forge_github::GitHubAdapter::new(
+                    caretaker_domain::identifier::TenantId::generate(),
+                    base_url.clone(),
+                    token,
+                    String::new(),
+                );
+                let native = caretaker::forge::NativeRepositoryRef {
+                    provider: caretaker_domain::ProviderKind::Github,
+                    instance: format!("{owner}/{name}"),
+                    native_id: String::new(),
+                    namespace: owner.to_owned(),
+                    name: name.to_owned(),
+                    default_branch: caretaker_domain::identifier::BranchName::new("main"),
+                    web_url: format!("https://github.com/{owner}/{name}"),
+                    clone_url: format!("https://github.com/{owner}/{name}.git"),
+                };
+                let summary =
+                    caretaker_ossf::apply(&rt_adapter, &native, &identity, &plan, skip_ruleset).await?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&summary).context("serialising applied summary")?
+                );
+                anyhow::Ok(())
+            })?;
         }
     }
     Ok(())

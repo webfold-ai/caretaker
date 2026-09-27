@@ -40,6 +40,7 @@ caretaker/                       # workspace root (this file)
 ├── caretaker-verification/       # cargo fmt/check/test/clippy + cargo-audit + cargo-deny drivers
 ├── caretaker-policy/             # layered TOML bundles, evaluation, exceptions
 ├── caretaker-merge/              # merge-candidate engine, queue, rebase, race control
+├── caretaker-ossf/               # OpenSSF Scorecard compliance (templates + apply)
 ├── caretaker-evidence/           # evidence/artifact store client
 ├── caretaker-dashboard/          # web dashboard (axum)
 ├── migrations/                   # SQLx migrations
@@ -72,6 +73,14 @@ Phase-1 vertical slice:
 
 Phases 2 and 3 land in follow-on slices (RustSec/OSV security pipeline, campaign
 engine, `cargo-vet`, `cargo-semver-checks`, SBOM/provenance, stacked changes).
+
+### OpenSSF Scorecard compliance (landed)
+
+`caretaker-ossf` closes every content-checkable scorecard check fleet-wide:
+pinned workflows, CodeQL + Hadolint, cargo-fuzz, keyless-signed releases with
+SLSA provenance, GHCR publishing, and the full default-branch protection
+ruleset — rendered per-repo from embedded templates and applied over any
+forge adapter. See [docs/ossf-scorecard.md](docs/ossf-scorecard.md).
 
 ## Licence
 

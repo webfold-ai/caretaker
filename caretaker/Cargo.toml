@@ -21,6 +21,7 @@ caretaker-worker = { path = "../caretaker-worker" }
 caretaker-verification = { path = "../caretaker-verification" }
 caretaker-policy = { path = "../caretaker-policy" }
 caretaker-merge = { path = "../caretaker-merge" }
+caretaker-ossf = { path = "../caretaker-ossf" }
 caretaker-evidence = { path = "../caretaker-evidence" }
 caretaker-bump = { path = "../caretaker-bump" }
 caretaker-dashboard = { path = "../caretaker-dashboard" }
