@@ -930,6 +930,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "faultbox-overwatch"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "faultbox-core",
+ "hashtrinity 0.1.0",
+ "rand",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+]
+
+[[package]]
 name = "faultbox-pve"
 version = "0.1.0"
 dependencies = [

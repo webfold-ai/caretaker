@@ -1,0 +1,20 @@
+[package]
+name = "faultbox-overwatch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "faultbox daemon exposing the chaos surface over the Ptyktos peer mesh. transport::NativeEndpoint gives dialkey-authenticated TCP (Ed25519 + X25519 + ChaCha20-Poly1305); transport::bastion mints enrollment tokens; transport::gossip broadcasts chaos events. iroh-free — uses transport's native stack throughout. Inspired by patchbay: the same 'peer-to-peer control plane' surface, Ptyktos substrate."
+
+[dependencies]
+faultbox-core = { path = "../faultbox-core" }
+transport = { git = "https://github.com/Ptyktos/transport.git", tag = "v0.1.0" }
+hashtrinity = { path = "../../../hashtrinity/hashtrinity", features = ["codec"] }
+tokio.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+rand.workspace = true
+chrono.workspace = true
