@@ -331,6 +331,62 @@ Source: `caretakerd::run_reconciliation`.
 
 Retention: 30 days. The tick cadence is the **availability evidence**.
 
+### 3.11 Review publication policy decisions
+
+Source: `caretakerd` review-summary publication gate. Records both Telos
+policy and caretaker authorization outcomes, bound to the review run and the
+exact base/head commit pair. The event is emitted to the configured signed
+evidence sink before the forge comment is attempted.
+
+```jsonc
+{
+  "kind": "review_policy_decision",
+  "ts": "2026-09-27T00:00:00.000Z",
+  "review_run_id": "review-run-id",
+  "tenant_id": "tenant-id",
+  "repository_id": "repository-id",
+  "change_id": "change-id",
+  "base_sha": "base-commit",
+  "head_sha": "head-commit",
+  "action": "caretaker.review.publish_summary",
+  "telos_allowed": false,
+  "telos_reason": "default deny",
+  "telos_policy_versions": {},
+  "caretaker_allowed": true,
+  "caretaker_reason": "authorized",
+  "caretaker_policy_digest": "sha256:policy-digest",
+  "allowed": false
+}
+```
+
+No event is emitted when the optional `telos-review` feature is disabled,
+because publication is then unavailable.
+
+### 3.12 Review model usage
+
+Source: `caretakerd` after each completed general or security-specialist
+model pass. The event records token counts when the gateway supplies them,
+along with the model purpose and exact reviewed head SHA. It intentionally
+contains no prompt, diff, finding text, API key, or source content.
+
+```jsonc
+{
+  "kind": "review_model_usage",
+  "ts": "2026-09-27T00:00:00Z",
+  "review_run_id": "review-run-id",
+  "repository_id": "repository-id",
+  "change_id": "change-id",
+  "head_sha": "reviewed-head",
+  "purpose": "security",
+  "model": "gateway/security-small",
+  "prompt_tokens": 1200,
+  "completion_tokens": 180
+}
+```
+
+These are usage records, not price claims; provider pricing and cache billing
+are outside this event schema.
+
 ## 4. Access-control matrix (the heart of the spec)
 
 Every control framework asks "who can do what". Here is the canonical

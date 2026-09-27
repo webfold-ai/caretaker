@@ -36,6 +36,9 @@
 
 #![forbid(unsafe_code)]
 
+mod app_auth;
+pub use app_auth::GitHubAppTokenProvider;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -50,28 +53,46 @@ use caretaker_domain::{ProviderKind, RepositoryId};
 use caretaker_forge::{
     BranchRef, ChangeFilter, ChangeOpenedEvent, CommitOrChange, CreateNativeChange, ForgeAdapter,
     ForgeCapabilities, ForgeError, ListingScope, MergeRequest, NativeChangeRef, NativeChangeSnapshot,
-    NativeCheck, NativeCommentRef, NativeRepositoryRef, NativeReview, NativeStatus, NormalisedEvent,
-    NormalisedPayload, RebaseOutcome, UpdateNativeChange, VerifiedWebhook,
+    NativeCheck, NativeCommentRef, NativeInlineReviewComment, NativeRepositoryRef, NativeReview,
+    NativeStatus, NormalisedEvent, NormalisedPayload, RebaseOutcome, UpdateNativeChange, VerifiedWebhook,
 };
 
-/// The GitHub adapter. Holds the API client, the bearer token, and the
-/// webhook secret used to verify inbound webhooks.
+/// The GitHub adapter. It accepts either a static bearer token or a
+/// GitHub App installation-token provider, plus the webhook secret.
 #[derive(Clone)]
 pub struct GitHubAdapter {
     inner: Arc<Inner>,
 }
 
-#[derive(Debug)]
 struct Inner {
     /// github.com or the self-hosted host (e.g. https://github.acme.corp).
     base_url: String,
-    /// Bearer token (PAT, GitHub App user token, or installation
-    /// token). Never logged; redacted by the custom Debug impl.
-    bearer_token: String,
+    auth: AuthMethod,
     /// Webhook secret — `X-Hub-Signature-256` is constant-time-
     /// compared against this. Never logged; redacted.
     webhook_secret: String,
     http: Client,
+}
+
+enum AuthMethod {
+    Bearer(String),
+    GitHubApp(GitHubAppTokenProvider),
+}
+
+impl Inner {
+    async fn access_token(&self) -> Result<String, ForgeError> {
+        match &self.auth {
+            AuthMethod::Bearer(token) => Ok(token.clone()),
+            AuthMethod::GitHubApp(provider) => provider.access_token().await,
+        }
+    }
+
+    fn auth_kind(&self) -> &'static str {
+        match &self.auth {
+            AuthMethod::Bearer(_) => "static bearer token [REDACTED]",
+            AuthMethod::GitHubApp(_) => "GitHub App installation token [REDACTED]",
+        }
+    }
 }
 
 impl std::fmt::Debug for GitHubAdapter {
@@ -89,10 +110,7 @@ impl std::fmt::Debug for GitHubAdapter {
         ));
         f.debug_struct("GitHubAdapter")
             .field("base_url", &self.inner.base_url)
-            .field(
-                "bearer_token",
-                &caretaker_domain::redact::redact_token(&self.inner.bearer_token),
-            )
+            .field("auth", &self.inner.auth_kind())
             .field(
                 "webhook_secret",
                 &caretaker_domain::redact::redact_token(&self.inner.webhook_secret),
@@ -115,7 +133,7 @@ impl GitHubAdapter {
         Self {
             inner: Arc::new(Inner {
                 base_url: base_url.into(),
-                bearer_token: bearer_token.into(),
+                auth: AuthMethod::Bearer(bearer_token.into()),
                 webhook_secret: webhook_secret.into(),
                 http: Client::builder()
                     .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
@@ -123,6 +141,28 @@ impl GitHubAdapter {
                     .expect("reqwest client"),
             }),
         }
+    }
+
+    /// Construct a GitHub adapter backed by an App installation. Installation
+    /// tokens are requested with the smallest permissions supported by the
+    /// configured App and refreshed before expiry.
+    pub fn with_app(
+        _tenant_id: TenantId,
+        base_url: impl Into<String>,
+        token_provider: GitHubAppTokenProvider,
+        webhook_secret: impl Into<String>,
+    ) -> Result<Self, ForgeError> {
+        let http = Client::builder()
+            .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                base_url: base_url.into(),
+                auth: AuthMethod::GitHubApp(token_provider),
+                webhook_secret: webhook_secret.into(),
+                http,
+            }),
+        })
     }
 
     fn provider(&self) -> ProviderKind {
@@ -195,6 +235,7 @@ impl ForgeAdapter for GitHubAdapter {
             supports_branch_protection_api: true,
             supports_oidc_workload_identity: true,
             supports_stack_metadata: false,
+            supports_inline_review_comments: true,
             signed_native_webhook: true,
         }
     }
@@ -255,15 +296,34 @@ impl ForgeAdapter for GitHubAdapter {
             "pull_request" => {
                 let pr: PullRequestPayload = serde_json::from_value(webhook.body)
                     .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+                let change = pr.pull_request.to_change_opened(self.provider(), instance)?;
+                let repository_id = change.repository.id.clone();
+                let payload = match pr.action.as_str() {
+                    "opened" | "reopened" => NormalisedPayload::ChangeOpened(change),
+                    "synchronize" | "edited" => NormalisedPayload::ChangeRevisionUpdated(change),
+                    "closed" if pr.pull_request.merged => NormalisedPayload::ChangeMerged {
+                        repository_id: repository_id.clone(),
+                        native_change_id: pr.number.to_string(),
+                        resulting_sha: GitSha::new(
+                            pr.pull_request.merge_commit_sha.clone().unwrap_or_default(),
+                        ),
+                    },
+                    "closed" => NormalisedPayload::ChangeClosed {
+                        repository_id,
+                        native_change_id: pr.number.to_string(),
+                        reason: Some("closed on GitHub".to_owned()),
+                    },
+                    _ => NormalisedPayload::Unknown {
+                        raw_event_kind: format!("pull_request.{}", pr.action),
+                    },
+                };
                 let event = NormalisedEvent {
                     tenant_id: tenant_id.clone(),
                     provider: self.provider(),
                     instance: instance.to_owned(),
                     delivery_id: delivery_id.clone(),
                     observed_at,
-                    payload: NormalisedPayload::ChangeOpened(
-                        pr.pull_request.to_change_opened(self.provider(), instance)?,
-                    ),
+                    payload,
                 };
                 out.push(event);
             }
@@ -303,9 +363,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .get(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .send()
             .await
             .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
@@ -335,9 +395,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .get(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .send()
             .await
             .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
@@ -389,9 +449,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .get(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .send()
             .await
             .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
@@ -422,9 +482,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .get(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .send()
             .await
             .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
@@ -444,7 +504,11 @@ impl ForgeAdapter for GitHubAdapter {
         };
         let repo = NativeRepositoryRef {
             provider: change.provider,
-            instance: change.instance.clone(),
+            instance: if pr.base.repo.full_name.is_empty() {
+                format!("{}/{}", pr.base.repo.owner.login, pr.base.repo.name)
+            } else {
+                pr.base.repo.full_name.clone()
+            },
             native_id: pr.base.repo.id.to_string(),
             namespace: pr.base.repo.owner.login.clone(),
             name: pr.base.repo.name.clone(),
@@ -453,6 +517,49 @@ impl ForgeAdapter for GitHubAdapter {
             clone_url,
         };
         Ok(pr.into_snapshot(self.provider(), repo))
+    }
+
+    async fn repository_archive(
+        &self,
+        repo: NativeRepositoryRef,
+        sha: GitSha,
+    ) -> Result<bytes::Bytes, ForgeError> {
+        if repo.provider != self.provider()
+            || repo.namespace.is_empty()
+            || repo.name.is_empty()
+            || sha.as_str().parse::<GitSha>().is_err()
+        {
+            return Err(ForgeError::Other("invalid GitHub archive reference".to_owned()));
+        }
+        let mut url = url::Url::parse(&self.inner.base_url)
+            .map_err(|error| ForgeError::Other(format!("invalid GitHub API base URL: {error}")))?;
+        url.path_segments_mut()
+            .map_err(|_| ForgeError::Other("GitHub API base URL cannot accept path segments".to_owned()))?
+            .pop_if_empty()
+            .extend([
+                "repos",
+                repo.namespace.as_str(),
+                repo.name.as_str(),
+                "tarball",
+                sha.as_str(),
+            ]);
+        let response = self
+            .inner
+            .http
+            .get(url)
+            .bearer_auth(self.inner.access_token().await?)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2026-03-10")
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !response.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: response.status().as_u16(),
+                body: response.text().await.unwrap_or_default(),
+            });
+        }
+        caretaker_forge::read_bounded_archive(response).await
     }
 
     async fn create_branch(
@@ -474,9 +581,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .post(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .json(&body)
             .send()
             .await
@@ -510,9 +617,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .post(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .json(&body)
             .send()
             .await
@@ -557,9 +664,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .patch(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .json(&body)
             .send()
             .await
@@ -584,9 +691,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .get(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .send()
             .await
             .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
@@ -629,9 +736,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .get(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .send()
             .await
             .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
@@ -677,9 +784,9 @@ impl ForgeAdapter for GitHubAdapter {
                     .inner
                     .http
                     .get(&url)
-                    .bearer_auth(&self.inner.bearer_token)
+                    .bearer_auth(self.inner.access_token().await?)
                     .header("Accept", "application/vnd.github+json")
-                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .header("X-GitHub-Api-Version", "2026-03-10")
                     .send()
                     .await
                     .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
@@ -710,9 +817,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .post(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .json(&body)
             .send()
             .await
@@ -737,9 +844,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .post(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .json(&serde_json::json!({ "body": body }))
             .send()
             .await
@@ -760,6 +867,54 @@ impl ForgeAdapter for GitHubAdapter {
         })
     }
 
+    async fn inline_review_comment(
+        &self,
+        change: NativeChangeRef,
+        comment: NativeInlineReviewComment,
+    ) -> Result<NativeCommentRef, ForgeError> {
+        if comment.line == 0 || comment.body.trim().is_empty() {
+            return Err(ForgeError::Other("inline review comment is invalid".to_owned()));
+        }
+        let url = format!(
+            "{}/repos/{}/pulls/{}/comments",
+            self.inner.base_url.trim_end_matches('/'),
+            change.instance,
+            change.native_id
+        );
+        let body = serde_json::json!({
+            "body": comment.body,
+            "commit_id": comment.head_sha.as_str(),
+            "path": comment.path.as_str(),
+            "side": "RIGHT",
+            "line": comment.line,
+        });
+        let response = self
+            .inner
+            .http
+            .post(url)
+            .bearer_auth(self.inner.access_token().await?)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2026-03-10")
+            .json(&body)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !response.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: response.status().as_u16(),
+                body: response.text().await.unwrap_or_default(),
+            });
+        }
+        let comment: GitHubComment = response
+            .json()
+            .await
+            .map_err(|error| ForgeError::MalformedBody(error.to_string()))?;
+        Ok(NativeCommentRef {
+            native_id: comment.id.to_string(),
+            web_url: comment.html_url,
+        })
+    }
+
     async fn rebase(&self, change: NativeChangeRef) -> Result<RebaseOutcome, ForgeError> {
         let url = format!(
             "{}/repos/{}/pulls/{}/update-branch",
@@ -771,9 +926,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .put(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .json(&serde_json::json!({ "expected_head_sha": "" }))
             .send()
             .await
@@ -816,9 +971,9 @@ impl ForgeAdapter for GitHubAdapter {
             .inner
             .http
             .put(&url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2026-03-10")
             .json(&body)
             .send()
             .await
@@ -898,6 +1053,10 @@ struct GitHubPullRequest {
     state: String,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    merged: bool,
+    #[serde(default)]
+    merge_commit_sha: Option<String>,
     head: GitHubPullRequestEnd,
     base: GitHubPullRequestEnd,
     html_url: String,
@@ -917,6 +1076,8 @@ struct GitHubPullRequestEnd {
 struct GitHubRepoLite {
     id: i64,
     name: String,
+    #[serde(default)]
+    full_name: String,
     owner: GitHubUser,
     html_url: String,
     #[serde(default)]
@@ -927,8 +1088,6 @@ struct GitHubRepoLite {
 
 impl GitHubPullRequest {
     fn into_snapshot(self, _provider: ProviderKind, repo: NativeRepositoryRef) -> NativeChangeSnapshot {
-        let merged = matches!(self.state.as_str(), "closed") && self.base.sha == self.head.sha;
-        let _ = (self.user, merged);
         NativeChangeSnapshot {
             repository: repo,
             native_change_id: self.number.to_string(),
@@ -939,8 +1098,9 @@ impl GitHubPullRequest {
             source_head_sha: GitSha::new(self.head.sha.clone()),
             target_branch: BranchName::new(self.base.branch_name),
             base_sha: GitSha::new(self.base.sha.clone()),
+            diff_start_sha: None,
             mergeable: true,
-            merged,
+            merged: self.merged,
             web_url: self.html_url,
             labels: Vec::new(),
             assignees: Vec::new(),
@@ -960,9 +1120,18 @@ impl GitHubPullRequest {
             .unwrap_or_else(|| "unknown".to_owned());
         Ok(ChangeOpenedEvent {
             repository: caretaker_domain::RepositoryRef {
-                id: RepositoryId::generate(),
+                id: RepositoryId::from_stable_key(&format!(
+                    "{}\0{instance}\0{}",
+                    provider.as_str(),
+                    self.base.repo.html_url
+                )),
                 provider,
                 instance: instance.to_owned(),
+                native_id: if self.base.repo.full_name.is_empty() {
+                    format!("{}/{}", self.base.repo.owner.login, self.base.repo.name)
+                } else {
+                    self.base.repo.full_name.clone()
+                },
                 canonical_uri: self.base.repo.html_url.clone(),
                 default_branch: BranchName::new(if self.base.repo.default_branch.is_empty() {
                     "main".to_owned()

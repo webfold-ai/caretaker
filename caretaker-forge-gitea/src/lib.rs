@@ -231,6 +231,7 @@ impl ForgeAdapter for GiteaAdapter {
             supports_branch_protection_api: true,
             supports_oidc_workload_identity: false,
             supports_stack_metadata: false,
+            supports_inline_review_comments: false,
             signed_native_webhook: true,
         }
     }
@@ -947,6 +948,7 @@ impl GiteaPullRequest {
             source_head_sha: GitSha::new(self.head.commit.id),
             target_branch: BranchName::new(self.base.name),
             base_sha: GitSha::new(self.base.commit.id),
+            diff_start_sha: None,
             mergeable: self.mergeable.unwrap_or(false),
             merged: self.merged.unwrap_or(false),
             web_url: self.html_url.unwrap_or_default(),
@@ -1042,42 +1044,47 @@ impl PullRequestPayload {
             .into_iter()
             .map(|l| l.name)
             .collect();
+        let repository_id = caretaker_domain::RepositoryId::from_stable_key(&format!(
+            "{}\0{instance}\0{}",
+            provider.as_str(),
+            repo.clone_url
+        ));
 
-        let payload = match self.action.as_str() {
-            "opened" | "reopened" => NormalisedPayload::ChangeOpened(caretaker_forge::ChangeOpenedEvent {
-                repository: caretaker_domain::RepositoryRef {
-                    id: caretaker_domain::RepositoryId::generate(),
-                    provider,
-                    instance: instance.to_owned(),
-                    canonical_uri: repo.clone_url.clone(),
-                    default_branch: repo.default_branch.clone(),
-                },
-                native_change_id: native_id.clone(),
-                title: title.clone(),
-                body: body.clone(),
-                source_branch: source_branch.clone(),
-                source_head_sha: source_head_sha.clone(),
-                target_branch: target_branch.clone(),
-                base_sha: base_sha.clone(),
-                author: author.clone(),
-                is_fork: false,
-                is_draft: pr.draft.unwrap_or(false),
-                web_url: web_url.clone(),
-                labels: labels.clone(),
-            }),
-            "synchronize" | "edited" => NormalisedPayload::HeadChanged {
-                native_change_id: native_id.clone(),
-                previous_head: GitSha::new(""), // Phase 2 will resolve the prior head from event seq.
-                new_head: source_head_sha.clone(),
+        let change = caretaker_forge::ChangeOpenedEvent {
+            repository: caretaker_domain::RepositoryRef {
+                id: repository_id.clone(),
+                provider,
+                instance: instance.to_owned(),
+                native_id: format!("{}/{}", repo.namespace, repo.name),
+                canonical_uri: repo.clone_url.clone(),
+                default_branch: repo.default_branch.clone(),
             },
+            native_change_id: native_id.clone(),
+            title,
+            body,
+            source_branch,
+            source_head_sha,
+            target_branch,
+            base_sha,
+            author,
+            is_fork: false,
+            is_draft: pr.draft.unwrap_or(false),
+            web_url,
+            labels,
+        };
+        let payload = match self.action.as_str() {
+            "opened" | "reopened" => NormalisedPayload::ChangeOpened(change),
+            "synchronize" | "edited" => NormalisedPayload::ChangeRevisionUpdated(change),
             "closed" => {
                 if pr.merged.unwrap_or(false) {
                     NormalisedPayload::ChangeMerged {
+                        repository_id: repository_id.clone(),
                         native_change_id: native_id.clone(),
                         resulting_sha: GitSha::new(pr.merged_commit_id.clone().unwrap_or_default()),
                     }
                 } else {
                     NormalisedPayload::ChangeClosed {
+                        repository_id,
                         native_change_id: native_id.clone(),
                         reason: None,
                     }

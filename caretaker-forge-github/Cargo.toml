@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 caretaker-domain = { path = "../caretaker-domain" }
 caretaker-forge = { path = "../caretaker-forge" }
+bytes = { workspace = true }
 
 async-trait = { workspace = true }
 thiserror = { workspace = true }
@@ -19,7 +20,10 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 http = { workspace = true }
 reqwest = { workspace = true }
+url = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+jsonwebtoken = { workspace = true }
+tokio = { workspace = true }
 caretaker-evidence = { path = "../caretaker-evidence" }

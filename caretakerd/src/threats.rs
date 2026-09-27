@@ -88,6 +88,12 @@ impl ReplayGuard {
         true
     }
 
+    /// Forget a reserved delivery when downstream validation or durable
+    /// intake fails, allowing the forge's retry to be processed.
+    pub fn forget(&self, delivery_id: &str) {
+        self.inner.lock().seen.remove(delivery_id);
+    }
+
     /// For tests + telemetry.
     #[allow(dead_code)]
     pub fn len(&self) -> usize {
@@ -194,6 +200,12 @@ impl ThreatIntel {
             return Err(ThreatRejection::RateLimited);
         }
         Ok(path)
+    }
+
+    pub fn release_delivery(&self, delivery_id: Option<&str>) {
+        if let Some(id) = delivery_id {
+            self.replay_guard.forget(id);
+        }
     }
 }
 

@@ -44,12 +44,17 @@ pub use evidence::{
 };
 pub use forge_kind::ProviderKind;
 pub use identifier::{
-    BranchName, CampaignId, ChangeId, EventId, EvidenceId, GitSha, PatchId, PlanId, RepositoryId, TenantId,
+    BranchName, CampaignId, ChangeId, EventId, EvidenceId, GitSha, PatchId, PlanId, RepositoryId,
+    ReviewFindingId, ReviewRunId, TenantId,
 };
 pub use lifecycle::{EvaluationState, LifecycleState};
 pub use policy::{Exception, ExceptionExpiry, PolicyDecision, PolicyState, PolicySummary};
 pub use queue::{MergeMethod, QueueState};
-pub use review::{ApprovalGrant, ApprovalKind, ReviewState};
+pub use review::{
+    ApprovalGrant, ApprovalKind, FindingDisposition, FindingOrigin, FindingSeverity,
+    FormalVerificationReport, FormalVerificationStatus, ReviewFinding, ReviewPath, ReviewPathError,
+    ReviewRun, ReviewRunState, ReviewState,
+};
 
 /// Marker trait for types that survive `cargo fmt --check` and serialize to
 /// both JSON and the SQLx row representation round-trip.

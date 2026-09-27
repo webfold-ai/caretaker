@@ -26,12 +26,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use caretaker_domain::ChangeId;
 use caretaker_inventory::RepositoryRecord;
+use caretaker_review::ReviewQueue;
 
 #[derive(Debug, Clone, Default)]
 pub struct DashboardState {
     pub repositories: Arc<parking_lot::RwLock<BTreeMap<String, RepositoryRecord>>>,
     pub last_plan_for_repo: Arc<parking_lot::RwLock<BTreeMap<String, serde_json::Value>>>,
+    pub review_queue: Arc<parking_lot::RwLock<ReviewQueue>>,
     pub policy_loaded: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -40,6 +43,7 @@ impl DashboardState {
         Self {
             repositories: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
             last_plan_for_repo: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
+            review_queue: Arc::new(parking_lot::RwLock::new(ReviewQueue::default())),
             policy_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -67,6 +71,9 @@ pub fn router(state: DashboardState) -> Router {
         .route("/api/v1/inventory", get(list_inventory))
         .route("/api/v1/repositories/:id", get(get_repository))
         .route("/api/v1/repositories/:id/plan", get(get_last_plan))
+        .route("/api/v1/reviews/queue", get(get_review_queue))
+        .route("/api/v1/reviews/results", get(get_review_results))
+        .route("/api/v1/reviews/changes/:id", get(get_review_change))
         .with_state(state)
 }
 
@@ -135,10 +142,53 @@ async fn get_last_plan(
     }
 }
 
+async fn get_review_queue(State(state): State<Arc<DashboardState>>) -> impl IntoResponse {
+    let queue = state.review_queue.read();
+    Json(ReviewQueueResponse {
+        count: queue.len(),
+        items: queue.pending(),
+    })
+}
+
+async fn get_review_results(State(state): State<Arc<DashboardState>>) -> impl IntoResponse {
+    let queue = state.review_queue.read();
+    let items = queue.completed_runs();
+    Json(ReviewResultsResponse {
+        count: items.len(),
+        items,
+    })
+}
+
+async fn get_review_change(
+    State(state): State<Arc<DashboardState>>,
+    Path(raw_id): Path<String>,
+) -> impl IntoResponse {
+    let change_id = match raw_id.parse::<ChangeId>() {
+        Ok(change_id) => change_id,
+        Err(_) => return (StatusCode::BAD_REQUEST, "invalid change id").into_response(),
+    };
+    match state.review_queue.read().lookup_change(&change_id) {
+        Some(status) => Json(status).into_response(),
+        None => (StatusCode::NOT_FOUND, "review change not found").into_response(),
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct InventoryResponse {
     count: usize,
     items: Vec<RepositoryRecord>,
+}
+
+#[derive(Debug, Serialize)]
+struct ReviewQueueResponse {
+    count: usize,
+    items: Vec<caretaker_review::ReviewCandidate>,
+}
+
+#[derive(Debug, Serialize)]
+struct ReviewResultsResponse {
+    count: usize,
+    items: Vec<caretaker_domain::ReviewRun>,
 }
 
 #[cfg(test)]

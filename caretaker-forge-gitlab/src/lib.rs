@@ -50,9 +50,12 @@ use caretaker_domain::{RepositoryId, RepositoryRef};
 use caretaker_forge::{
     BranchRef, ChangeFilter, ChangeOpenedEvent, CommitOrChange, CreateNativeChange, ForgeAdapter,
     ForgeCapabilities, ForgeError, ListingScope, MergeRequest, NativeChangeRef, NativeChangeSnapshot,
-    NativeCheck, NativeCommentRef, NativeRepositoryRef, NativeReview, NativeStatus, NormalisedEvent,
-    NormalisedPayload, RebaseOutcome, UpdateNativeChange, VerifiedWebhook,
+    NativeCheck, NativeCommentRef, NativeInlineReviewComment, NativeRepositoryRef, NativeReview,
+    NativeStatus, NormalisedEvent, NormalisedPayload, RebaseOutcome, UpdateNativeChange, VerifiedWebhook,
 };
+
+mod oauth;
+pub use oauth::GitLabOAuthTokenProvider;
 
 /// The GitLab adapter. Holds the API client + the secret used to
 /// verify inbound webhooks. Production wiring resolves `secret` from
@@ -63,17 +66,35 @@ pub struct GitLabAdapter {
     inner: Arc<Inner>,
 }
 
-#[derive(Debug)]
 struct Inner {
     instance: String,
     base_url: url::Url,
-    /// Personal-access-token or project-access-token. Never logged;
-    /// redacted by the custom `Debug` impl.
-    bearer_token: String,
+    auth: AuthMethod,
     /// Webhook secret — `X-Gitlab-Token` is constant-time-compared
     /// against this. Never logged; redacted.
     webhook_secret: String,
     http: Client,
+}
+
+enum AuthMethod {
+    Bearer(String),
+    OAuth(GitLabOAuthTokenProvider),
+}
+
+impl Inner {
+    async fn access_token(&self) -> Result<String, ForgeError> {
+        match &self.auth {
+            AuthMethod::Bearer(token) => Ok(token.clone()),
+            AuthMethod::OAuth(provider) => provider.access_token().await,
+        }
+    }
+
+    fn auth_kind(&self) -> &'static str {
+        match &self.auth {
+            AuthMethod::Bearer(_) => "static bearer token [REDACTED]",
+            AuthMethod::OAuth(_) => "GitLab OAuth token [REDACTED]",
+        }
+    }
 }
 
 impl std::fmt::Debug for GitLabAdapter {
@@ -92,10 +113,7 @@ impl std::fmt::Debug for GitLabAdapter {
         f.debug_struct("GitLabAdapter")
             .field("instance", &self.inner.instance)
             .field("base_url", &self.inner.base_url)
-            .field(
-                "bearer_token",
-                &caretaker_domain::redact::redact_token(&self.inner.bearer_token),
-            )
+            .field("bearer_token", &self.inner.auth_kind())
             .field(
                 "webhook_secret",
                 &caretaker_domain::redact::redact_token(&self.inner.webhook_secret),
@@ -123,7 +141,7 @@ impl GitLabAdapter {
             inner: Arc::new(Inner {
                 instance: instance.into(),
                 base_url,
-                bearer_token: bearer_token.into(),
+                auth: AuthMethod::Bearer(bearer_token.into()),
                 webhook_secret: webhook_secret.into(),
                 http: Client::builder()
                     .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
@@ -131,6 +149,31 @@ impl GitLabAdapter {
                     .expect("reqwest client"),
             }),
         }
+    }
+
+    /// Construct a GitLab adapter backed by a rotating OAuth refresh token.
+    /// The caller must persist rotated refresh tokens through a secret store
+    /// before using this mode in a restartable production deployment.
+    #[instrument(skip_all, err)]
+    pub fn with_oauth(
+        _tenant_id: TenantId,
+        instance: impl Into<String>,
+        base_url: url::Url,
+        token_provider: GitLabOAuthTokenProvider,
+        webhook_secret: impl Into<String>,
+    ) -> Result<Self, ForgeError> {
+        let http = Client::builder()
+            .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                instance: instance.into(),
+                base_url,
+                auth: AuthMethod::OAuth(token_provider),
+                webhook_secret: webhook_secret.into(),
+                http,
+            }),
+        })
     }
 
     fn provider(&self) -> ProviderKind {
@@ -187,6 +230,7 @@ impl ForgeAdapter for GitLabAdapter {
             supports_branch_protection_api: true,
             supports_oidc_workload_identity: false,
             supports_stack_metadata: false,
+            supports_inline_review_comments: true,
             signed_native_webhook: true,
         }
     }
@@ -258,13 +302,27 @@ impl ForgeAdapter for GitLabAdapter {
             "Merge Request Hook" => {
                 let mr: MergeRequestPayload = serde_json::from_value(webhook.body)
                     .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+                let change = mr.to_change_opened(self.provider(), instance)?;
+                let repository_id = change.repository.id.clone();
+                let payload = match mr.object_attributes.action.as_str() {
+                    "open" | "reopen" => NormalisedPayload::ChangeOpened(change),
+                    "update" => NormalisedPayload::ChangeRevisionUpdated(change),
+                    "close" => NormalisedPayload::ChangeClosed {
+                        repository_id,
+                        native_change_id: mr.object_attributes.iid.to_string(),
+                        reason: Some("closed on GitLab".to_owned()),
+                    },
+                    _ => NormalisedPayload::Unknown {
+                        raw_event_kind: format!("merge_request.{}", mr.object_attributes.action),
+                    },
+                };
                 let event = NormalisedEvent {
                     tenant_id: tenant_id.clone(),
                     provider: self.provider(),
                     instance: instance.to_owned(),
                     delivery_id: delivery_id.clone(),
                     observed_at,
-                    payload: NormalisedPayload::ChangeOpened(mr.to_change_opened(self.provider(), instance)?),
+                    payload,
                 };
                 out.push(event);
             }
@@ -316,7 +374,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .get(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .send()
             .await
             .map_err(ForgeError::from)?;
@@ -346,7 +404,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .get(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .send()
             .await
             .map_err(ForgeError::from)?;
@@ -401,7 +459,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .get(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .send()
             .await
             .map_err(ForgeError::from)?;
@@ -435,7 +493,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .get(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .send()
             .await
             .map_err(ForgeError::from)?;
@@ -449,6 +507,16 @@ impl ForgeAdapter for GitLabAdapter {
             .json()
             .await
             .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        if mr
+            .diff_refs
+            .as_ref()
+            .and_then(|refs| refs.base_sha.as_ref())
+            .is_none()
+        {
+            return Err(ForgeError::Other(
+                "GitLab did not provide diff_refs.base_sha; refusing an unpinned review".to_owned(),
+            ));
+        }
         let repo = NativeRepositoryRef {
             provider: change.provider,
             instance: change.instance.clone(),
@@ -460,6 +528,49 @@ impl ForgeAdapter for GitLabAdapter {
             clone_url: format!("{}.git", change.web_url),
         };
         Ok(mr.into_snapshot(self.provider(), repo))
+    }
+
+    async fn repository_archive(
+        &self,
+        repo: NativeRepositoryRef,
+        sha: GitSha,
+    ) -> Result<bytes::Bytes, ForgeError> {
+        if repo.provider != self.provider()
+            || repo.native_id.parse::<u64>().is_err()
+            || sha.as_str().parse::<GitSha>().is_err()
+        {
+            return Err(ForgeError::Other("invalid GitLab archive reference".to_owned()));
+        }
+        let mut url = self.inner.base_url.clone();
+        {
+            let mut path = url
+                .path_segments_mut()
+                .map_err(|_| ForgeError::Other("GitLab base URL cannot accept path segments".to_owned()))?;
+            path.clear().extend([
+                "api",
+                "v4",
+                "projects",
+                repo.native_id.as_str(),
+                "repository",
+                "archive.tar.gz",
+            ]);
+        }
+        url.query_pairs_mut().append_pair("sha", sha.as_str());
+        let response = self
+            .inner
+            .http
+            .get(url)
+            .bearer_auth(self.inner.access_token().await?)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !response.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: response.status().as_u16(),
+                body: response.text().await.unwrap_or_default(),
+            });
+        }
+        caretaker_forge::read_bounded_archive(response).await
     }
 
     async fn create_branch(
@@ -482,7 +593,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .post(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .send()
             .await
             .map_err(ForgeError::from)?;
@@ -517,7 +628,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .post(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .json(&body)
             .send()
             .await
@@ -565,7 +676,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .put(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .json(&body)
             .send()
             .await
@@ -593,7 +704,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .get(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .send()
             .await
             .map_err(ForgeError::from)?;
@@ -634,7 +745,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .get(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .send()
             .await
             .map_err(ForgeError::from)?;
@@ -684,7 +795,7 @@ impl ForgeAdapter for GitLabAdapter {
                     .inner
                     .http
                     .get(url)
-                    .bearer_auth(&self.inner.bearer_token)
+                    .bearer_auth(self.inner.access_token().await?)
                     .send()
                     .await
                     .map_err(ForgeError::from)?;
@@ -721,7 +832,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .post(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .json(&body)
             .send()
             .await
@@ -749,7 +860,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .post(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .json(&serde_json::json!({ "body": body }))
             .send()
             .await
@@ -764,6 +875,66 @@ impl ForgeAdapter for GitLabAdapter {
             .json()
             .await
             .map_err(|e| ForgeError::MalformedBody(e.to_string()))?;
+        Ok(NativeCommentRef {
+            native_id: note.id.to_string(),
+            web_url: note.web_url,
+        })
+    }
+
+    async fn inline_review_comment(
+        &self,
+        change: NativeChangeRef,
+        comment: NativeInlineReviewComment,
+    ) -> Result<NativeCommentRef, ForgeError> {
+        let start_sha = comment.start_sha.as_ref().ok_or_else(|| {
+            ForgeError::Other(
+                "GitLab diff start SHA is unavailable; refusing an unpinned inline comment".to_owned(),
+            )
+        })?;
+        if comment.line == 0 || comment.body.trim().is_empty() {
+            return Err(ForgeError::Other("inline review comment is invalid".to_owned()));
+        }
+        let url = self
+            .inner
+            .base_url
+            .join(&format!(
+                "/api/v4/projects/{}/merge_requests/{}/discussions",
+                url_path_encode(&change.instance),
+                url_path_encode(&change.native_id),
+            ))
+            .map_err(|error| ForgeError::Other(format!("url: {error}")))?;
+        let body = serde_json::json!({
+            "body": comment.body,
+            "commit_id": comment.head_sha.as_str(),
+            "position": {
+                "position_type": "text",
+                "base_sha": comment.base_sha.as_str(),
+                "start_sha": start_sha.as_str(),
+                "head_sha": comment.head_sha.as_str(),
+                "old_path": comment.path.as_str(),
+                "new_path": comment.path.as_str(),
+                "new_line": comment.line,
+            },
+        });
+        let response = self
+            .inner
+            .http
+            .post(url)
+            .bearer_auth(self.inner.access_token().await?)
+            .json(&body)
+            .send()
+            .await
+            .map_err(ForgeError::from)?;
+        if !response.status().is_success() {
+            return Err(ForgeError::Provider {
+                status: response.status().as_u16(),
+                body: response.text().await.unwrap_or_default(),
+            });
+        }
+        let note: GitLabNote = response
+            .json()
+            .await
+            .map_err(|error| ForgeError::MalformedBody(error.to_string()))?;
         Ok(NativeCommentRef {
             native_id: note.id.to_string(),
             web_url: note.web_url,
@@ -803,7 +974,7 @@ impl ForgeAdapter for GitLabAdapter {
             .inner
             .http
             .put(url)
-            .bearer_auth(&self.inner.bearer_token)
+            .bearer_auth(self.inner.access_token().await?)
             .json(&body)
             .send()
             .await
@@ -895,6 +1066,8 @@ struct GitLabMergeRequest {
     source_branch: String,
     target_branch: String,
     sha: String,
+    #[serde(default)]
+    diff_refs: Option<GitLabDiffRefs>,
     web_url: String,
     author: Option<GitLabUser>,
     work_in_progress: bool,
@@ -902,6 +1075,13 @@ struct GitLabMergeRequest {
     /// carry it through so `into_snapshot` can build the repo ref.
     #[serde(default)]
     project_id: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitLabDiffRefs {
+    base_sha: Option<String>,
+    head_sha: Option<String>,
+    start_sha: Option<String>,
 }
 
 impl GitLabMergeRequest {
@@ -913,10 +1093,25 @@ impl GitLabMergeRequest {
             title: self.title,
             state: native_state(&self.state, self.work_in_progress),
             source_branch: BranchName::new(self.source_branch),
-            source_head_sha: GitSha::new(self.sha.clone()),
+            source_head_sha: GitSha::new(
+                self.diff_refs
+                    .as_ref()
+                    .and_then(|refs| refs.head_sha.clone())
+                    .unwrap_or_else(|| self.sha.clone()),
+            ),
             target_branch: BranchName::new(self.target_branch),
-            base_sha: GitSha::new(self.sha), // GitLab exposes only one SHA per MR by default
-            mergeable: true,                 // requires /mergeable; Phase 2 will fetch
+            base_sha: GitSha::new(
+                self.diff_refs
+                    .as_ref()
+                    .and_then(|refs| refs.base_sha.clone())
+                    .unwrap_or_else(|| self.sha.clone()),
+            ),
+            diff_start_sha: self
+                .diff_refs
+                .as_ref()
+                .and_then(|refs| refs.start_sha.clone())
+                .map(GitSha::new),
+            mergeable: true, // requires /mergeable; Phase 2 will fetch
             merged: self.state == "merged",
             web_url: self.web_url,
             labels: Vec::new(), // separate endpoint
@@ -1010,9 +1205,14 @@ impl MergeRequestPayload {
             .unwrap_or_else(|| "unknown".to_owned());
         Ok(ChangeOpenedEvent {
             repository: RepositoryRef {
-                id: RepositoryId::generate(),
+                id: RepositoryId::from_stable_key(&format!(
+                    "{}\0{instance}\0{}",
+                    provider.as_str(),
+                    repo_ref.web_url
+                )),
                 provider,
                 instance: instance.to_owned(),
+                native_id: repo_ref.instance.clone(),
                 canonical_uri: repo_ref.web_url.clone(),
                 default_branch: repo_ref.default_branch.clone(),
             },

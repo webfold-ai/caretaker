@@ -1,7 +1,8 @@
 # Capability map
 
-A direct comparison of `caretaker` against Renovate and Dependabot, mapped to
-the capability areas that matter for a 300-repository Rust fleet.
+`caretaker` is primarily a GitHub/GitLab code and security review agent. The
+maintenance comparison below covers a secondary workflow: dependency and
+release PRs reviewed and verified through the same caretaker pipeline.
 
 A dot indicates the capability is owned; `—` indicates it is upstream (so
 `caretaker` integrates rather than re-implements); `★` indicates a feature
@@ -151,9 +152,58 @@ that is intentionally beyond Renovate/Dependabot in this slice.
 
 | Capability                                       | Renovate | Dependabot | caretaker |
 |--------------------------------------------------|---------:|-----------:|----------:|
+| Diff-pinned review runs + line-grounded findings |        — |          — |        (●) (3) |
+| Deterministic + graph + specialist-model review  |        — |          — |        (●) (3) |
+| Human disposition feedback / annotated fixes     |        — |          — |        (●) (3) |
+| GitHub App / GitLab OAuth installation auth      |        — |          — |        (●) (3) |
 | Failure clustering across dozens of CI runs      |        — |          — |          ★ |
 | Cargo resolution fail explanation                |        — |          — |          ★ |
 | Migration-patch proposal after major upgrade     |        — |          — |          ★ |
 | `cargo-deny` replacement mapping                 |        — |          — |          ★ |
 | Waiver draft (human approves + expires)          |        — |          — |          ★ |
 | **No agent merge authority**                     |        — |          — |          ★ (refusal) |
+
+(3) = review-domain contract, Syndesi CLI adapter, opt-in deterministic runner
+using commit-pinned GitHub/GitLab archives and disposable synthetic Git trees,
+proof-plan evaluator, bounded webhook intake, candidate/results queues, and a
+per-change read API that labels stale runs as superseded are implemented. When
+`CARETAKER_REVIEW_STATE_FILE` is set, candidate and completed-run snapshots are
+atomically persisted and webhook acknowledgement waits for the write. GitLab OAuth consent
+and callback support state + PKCE and atomically persist rotated tokens to a
+protected operator-managed file. Durable jobs, secret-manager integration,
+graph integration, and the remaining
+named systems are staged.
+
+## Code and security review
+
+| Capability | Strix | Open Code Review | Code Review Graph / Entire | caretaker |
+|---|---:|---:|---:|---:|
+| GitHub PR and GitLab MR intake | ● | ● | — | ● (signature-verified adapters; bounded webhook queue) |
+| Diff-pinned review runs and line-grounded findings | ● | ● | ● | ● (contract + opt-in Syndesi runner; pinned forge archives) |
+| Forge-native summary and inline diff comments | ● | ● | — | ● (opt-in + changed-line checks + per-write authorization; max 10 inline findings per run) |
+| Conduit-federated review inspection tools | — | ● | — | ● (authenticated read-only MCP endpoint and local-stdio bridge) |
+| Durable review-queue recovery | — | ● | — | ● (optional atomic queue snapshots; webhook ack waits for persistence when configured) |
+| Deterministic checks before model review | — | ● | — | ● (Syndesi runs deterministic review when configured) |
+| Repository graph and change-impact context | ● | — | ● | ● (Syndesi graph; integration pending) |
+| Security-tool policy and bounded investigation | ● | — | — | ● (optional Sangsec signature scan is wired to changed lines; Talon/Sangsec policy composition pending) |
+| Specialist model review with configurable model and changed-line grounding | — | ● | — | ● (optional OpenAI-compatible gateway pass; per-finding model routing pending) |
+| Review memory and accepted/rejected feedback | — | — | ● | ● (optional MemoryFold history recall for model context is wired; disposition capture and durable review-memory promotion pending) |
+| Optional known-vulnerability localization | — | — | — | ● (Antares is an optional specialist) |
+| Find → dedupe/critique → sandbox reproduce → patch → re-attack | Mantis | — | — | ● (workflow target; opt-in stages pending) |
+| Evidence-based public API / MCP agent-readiness checks | — | Is Agentic / Ora | — | ● (optional relevant-change checks pending) |
+| Repository-aware test-gap analysis and verified test proposals | code-testing-generator | — | — | ● (workflow target pending) |
+| Lean-kernel proof route for supported Rust | Aeneas + Charon | — | — | ● (head-pinned plan validation; applicable plans keep runs inconclusive until sandbox execution exists) |
+| SMT-LIB counterexample diagnostics | Z3 | — | — | ● (typed diagnostic route; runner pending; never proof alone) |
+| Human disposition and requested patch proposals | ● | ● | — | ● (contract/workflow pending) |
+| Agent merge authority | — | — | — | — (prohibited) |
+
+`●` means the incumbent offers the capability. In caretaker's column, parenthetical
+labels separate existing foundations from integrations still to build; they do
+not claim an end-to-end review agent is live.
+
+Mantis's upstream project warns that it can generate and execute unstable code
+and demonstrates isolated security runs; caretaker should adopt its staged
+evidence loop, not enable autonomous exploit/reproduction campaigns by default.
+Is Agentic/Ora's public-surface checks are separate, read-only API/site
+readiness evidence. They do not replace code security review or produce a
+security certification.

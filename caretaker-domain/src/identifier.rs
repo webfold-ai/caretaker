@@ -78,6 +78,30 @@ typed_id!(TenantId, "tenant_");
 typed_id!(RepositoryId, "repo_");
 typed_id!(CampaignId, "camp_");
 typed_id!(PatchId, "patch_");
+typed_id!(ReviewRunId, "review_");
+typed_id!(ReviewFindingId, "finding_");
+
+impl RepositoryId {
+    /// Derive a stable repository identity from a canonical provider key.
+    /// Webhook events and reconciliation must resolve to the same id across
+    /// process restarts; ULIDs remain appropriate for newly created domain
+    /// aggregates, but not for a forge repository reference.
+    pub fn from_stable_key(key: &str) -> Self {
+        use sha2::Digest as _;
+        let digest = sha2::Sha256::digest(key.as_bytes());
+        Self(format!("repo_{}", hex::encode(&digest[..16])))
+    }
+}
+
+impl ChangeId {
+    /// Derive a stable change identity from its tenant, repository, and
+    /// provider-native change key.
+    pub fn from_stable_key(key: &str) -> Self {
+        use sha2::Digest as _;
+        let digest = sha2::Sha256::digest(key.as_bytes());
+        Self(format!("chg_{}", hex::encode(&digest[..16])))
+    }
+}
 
 // `ProfileId` is declared in `evaluation.rs` as a versioned profile
 // reference. It carries a `new(impl Into<String>) -> Self` constructor

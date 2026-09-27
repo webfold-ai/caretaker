@@ -12,6 +12,7 @@ caretaker-domain = { path = "../caretaker-domain" }
 caretaker-inventory = { path = "../caretaker-inventory" }
 caretaker-forge = { path = "../caretaker-forge" }
 caretaker-planner = { path = "../caretaker-planner" }
+caretaker-review = { path = "../caretaker-review" }
 
 axum = { workspace = true }
 tower = { workspace = true }

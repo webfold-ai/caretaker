@@ -19,6 +19,8 @@ members = [
     "caretaker-merge",
     "caretaker-evidence",
     "caretaker-dashboard",
+    "caretaker-review",
+    "caretaker-reviewd",
     "caretaker-bench",
 ]
 
@@ -35,6 +37,7 @@ categories = ["development-tools", "version-control"]
 [workspace.dependencies]
 sangsec = { git = "https://github.com/Ptyktos/sangsec" }
 sangdb = { git = "https://github.com/Ptyktos/sangdb" }
+telos-policy = { git = "https://github.com/Ptyktos/telos", rev = "249ec25170bb38fc920eb417601cbab6d4b2f7f7" }
 hashtrinity = { git = "https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git", branch = "main", default-features = false, features = ["hex", "base64"] }
 
 tokio = { version = "1.40", features = ["full"] }
@@ -47,7 +50,7 @@ axum = "0.7"
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "cors"] }
 hyper = { version = "1", features = ["http1", "client"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "stream"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -67,6 +70,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-appender = "0.2"
 
 bytes = "1"
+flate2 = "1"
+tar = "0.4"
+tempfile = "3"
 bitflags = { version = "2", features = ["serde"] }
 indexmap = { version = "2", features = ["serde"] }
 regex = "1"
@@ -83,6 +89,7 @@ toml_edit = "0.22"
 http = "1"
 hmac = "0.12"
 rand = "0.9"
+jsonwebtoken = "9"
 
 duct = "0.13"
 wait-timeout = "0.2"

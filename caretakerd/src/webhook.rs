@@ -27,6 +27,7 @@ use axum::{
 };
 use parking_lot::RwLock;
 use serde::Serialize;
+use tokio::sync::mpsc;
 
 use caretaker_domain::TenantId;
 use caretaker_forge::{ForgeAdapter, NormalisedEvent};
@@ -36,10 +37,19 @@ pub struct WebhookState {
     pub tenant_by_path: Arc<RwLock<BTreeMap<String, TenantId>>>,
     pub adapters_by_path: Arc<RwLock<BTreeMap<String, Arc<dyn ForgeAdapter>>>>,
     pub delivered: Arc<parking_lot::Mutex<u64>>,
+    /// Bounded ingress to the review lifecycle. The handler acknowledges a
+    /// delivery only after the normalized batch is persisted when durable
+    /// review state is configured (otherwise, after in-memory upsert).
+    event_queue: mpsc::Sender<ReviewIntakeBatch>,
     /// Threat-intel state (replay guard + rate limiter + path guard).
     /// Phase 1: optional — `Option` lets the test paths skip it.
     /// Phase 2: always populated by `caretakerd::run`.
     pub threat_intel: Arc<crate::threats::ThreatIntel>,
+}
+
+pub struct ReviewIntakeBatch {
+    pub events: Vec<NormalisedEvent>,
+    pub durable_ack: tokio::sync::oneshot::Sender<bool>,
 }
 
 impl WebhookState {
@@ -47,10 +57,12 @@ impl WebhookState {
     /// `with_threat_intel` to install the actual guard.
     #[allow(dead_code)]
     pub fn new() -> Self {
+        let (event_queue, _receiver) = mpsc::channel(1);
         Self {
             tenant_by_path: Arc::new(RwLock::new(BTreeMap::new())),
             adapters_by_path: Arc::new(RwLock::new(BTreeMap::new())),
             delivered: Arc::new(parking_lot::Mutex::new(0)),
+            event_queue,
             threat_intel: Arc::new(crate::threats::ThreatIntel::new(
                 std::time::Duration::from_secs(3600),
                 65_536,
@@ -62,11 +74,15 @@ impl WebhookState {
 
     /// Construct a state with the threat-intel layer wired in. Used
     /// by `caretakerd::run`; tests default to a no-op threat intel.
-    pub fn with_threat_intel(intel: crate::threats::ThreatIntel) -> Self {
+    pub fn with_threat_intel(
+        intel: crate::threats::ThreatIntel,
+        event_queue: mpsc::Sender<ReviewIntakeBatch>,
+    ) -> Self {
         Self {
             tenant_by_path: Arc::new(RwLock::new(BTreeMap::new())),
             adapters_by_path: Arc::new(RwLock::new(BTreeMap::new())),
             delivered: Arc::new(parking_lot::Mutex::new(0)),
+            event_queue,
             threat_intel: Arc::new(intel),
         }
     }
@@ -150,6 +166,7 @@ async fn receive(
         map.get(&path).cloned()
     };
     let Some(adapter) = adapter else {
+        state.threat_intel.release_delivery(delivery_id.as_deref());
         return (
             StatusCode::NOT_FOUND,
             format!("no adapter registered at /webhooks/{path}"),
@@ -161,6 +178,7 @@ async fn receive(
         map.get(&path).cloned()
     };
     let Some(tenant) = tenant else {
+        state.threat_intel.release_delivery(delivery_id.as_deref());
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             "tenant not registered for adapter path",
@@ -172,22 +190,43 @@ async fn receive(
     let verified = match adapter.verify_webhook(&headers, &body).await {
         Ok(v) => v,
         Err(e) => {
+            state.threat_intel.release_delivery(delivery_id.as_deref());
             tracing::warn!(error = %e, "webhook verification failed");
             return (StatusCode::UNAUTHORIZED, "signature verification failed").into_response();
         }
     };
-    let normalised = match adapter
-        .normalise(tenant, adapter.provider_kind().as_str(), verified)
-        .await
-    {
+    let normalised = match adapter.normalise(tenant, &path, verified).await {
         Ok(events) => events,
         Err(e) => {
+            state.threat_intel.release_delivery(delivery_id.as_deref());
             tracing::warn!(error = %e, "normalise failed");
             return (StatusCode::BAD_REQUEST, "normalisation failed").into_response();
         }
     };
 
     let count = normalised.len();
+    let (durable_ack, persisted) = tokio::sync::oneshot::channel();
+    if state
+        .event_queue
+        .send(ReviewIntakeBatch {
+            events: normalised,
+            durable_ack,
+        })
+        .await
+        .is_err()
+    {
+        state.threat_intel.release_delivery(delivery_id.as_deref());
+        tracing::error!(path = %path, "review event queue is unavailable; refusing webhook acknowledgement");
+        return (StatusCode::SERVICE_UNAVAILABLE, "review queue unavailable").into_response();
+    }
+    match persisted.await {
+        Ok(true) => {}
+        Ok(false) | Err(_) => {
+            state.threat_intel.release_delivery(delivery_id.as_deref());
+            tracing::error!(path = %path, "review state could not be persisted; refusing webhook acknowledgement");
+            return (StatusCode::SERVICE_UNAVAILABLE, "review state persistence failed").into_response();
+        }
+    }
     *state.delivered.lock() += 1;
     tracing::info!(path = %path, count, "webhook accepted");
     // Compliance evidence: §3.6 — every accepted webhook delivery
@@ -211,12 +250,6 @@ async fn receive(
         event = event.with_peer(p);
     }
     caretaker_evidence::emit(&caretaker_evidence::EvidenceEvent::WebhookDelivery(event));
-    // The lifecycle engine consumes NormalisedEvent; Phase 2 routes
-    // them through the in-memory queue. Phase 3 wires Postgres + the
-    // outbox publisher.
-    for ev in normalised {
-        route_event(ev).await;
-    }
     (
         StatusCode::OK,
         axum::Json(WebhookResponse {
@@ -225,12 +258,6 @@ async fn receive(
         }),
     )
         .into_response()
-}
-
-async fn route_event(_event: NormalisedEvent) {
-    // Phase 2: enqueue onto the daemon's in-memory channel; the
-    // lifecycle engine consumes it. Wiring the consumer happens in
-    // `caretakerd` itself so the handler stays a pure HTTP boundary.
 }
 
 #[cfg(test)]

@@ -1,0 +1,24 @@
+[package]
+name = "caretaker-reviewd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Isolated internal HTTP worker for caretaker code review."
+publish = false
+
+[[bin]]
+name = "caretaker-reviewd"
+path = "src/main.rs"
+
+[dependencies]
+caretaker-review = { path = "../caretaker-review" }
+caretaker-domain = { path = "../caretaker-domain" }
+tokio = { workspace = true }
+axum = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }

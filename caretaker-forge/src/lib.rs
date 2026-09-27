@@ -26,6 +26,31 @@ pub mod error;
 
 pub use error::ForgeError;
 
+/// Maximum compressed source archive size accepted from a forge.
+pub const MAX_REPOSITORY_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
+
+/// Read a forge response body with a hard memory bound.
+pub async fn read_bounded_archive(mut response: reqwest::Response) -> Result<bytes::Bytes, ForgeError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_REPOSITORY_ARCHIVE_BYTES as u64)
+    {
+        return Err(ForgeError::Other(
+            "repository archive exceeds 128 MiB limit".to_owned(),
+        ));
+    }
+    let mut body = bytes::BytesMut::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len().saturating_add(chunk.len()) > MAX_REPOSITORY_ARCHIVE_BYTES {
+            return Err(ForgeError::Other(
+                "repository archive exceeds 128 MiB limit".to_owned(),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.freeze())
+}
+
 /// The provider-specific signature is verified by the adapter. The
 /// adapter returns a verified payload and a delivery id — the daemon
 /// dedupes on `(delivery_id, source.kind)`.
@@ -57,6 +82,9 @@ pub struct NormalisedEvent {
 pub enum NormalisedPayload {
     /// A change has appeared on the forge (opened, or just discovered).
     ChangeOpened(ChangeOpenedEvent),
+    /// A change's source revision or review-relevant metadata was updated.
+    /// Carries the current snapshot needed to schedule a diff-pinned review.
+    ChangeRevisionUpdated(ChangeOpenedEvent),
     /// An existing change's head SHA moved (force-push, rebase).
     HeadChanged {
         native_change_id: String,
@@ -87,11 +115,13 @@ pub enum NormalisedPayload {
     /// A change was merged on the forge (whether by us, by a human, or
     /// by some other automation).
     ChangeMerged {
+        repository_id: RepositoryId,
         native_change_id: String,
         resulting_sha: GitSha,
     },
     /// A change was closed (declined, abandoned).
     ChangeClosed {
+        repository_id: RepositoryId,
         native_change_id: String,
         reason: Option<String>,
     },
@@ -165,6 +195,9 @@ pub struct NativeChangeSnapshot {
     pub source_head_sha: GitSha,
     pub target_branch: BranchName,
     pub base_sha: GitSha,
+    /// Provider diff start SHA when the forge exposes one (GitLab).
+    #[serde(default)]
+    pub diff_start_sha: Option<GitSha>,
     pub mergeable: bool,
     pub merged: bool,
     pub web_url: String,
@@ -267,6 +300,19 @@ pub struct NativeCommentRef {
     pub web_url: String,
 }
 
+/// One finding comment pinned to a concrete diff revision. The path and line
+/// are validated at the review boundary; adapters still verify provider
+/// requirements before writing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeInlineReviewComment {
+    pub path: caretaker_domain::ReviewPath,
+    pub line: u32,
+    pub base_sha: GitSha,
+    pub start_sha: Option<GitSha>,
+    pub head_sha: GitSha,
+    pub body: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum RebaseOutcome {
@@ -312,6 +358,7 @@ pub struct ForgeCapabilities {
     pub supports_branch_protection_api: bool,
     pub supports_oidc_workload_identity: bool,
     pub supports_stack_metadata: bool,
+    pub supports_inline_review_comments: bool,
     pub signed_native_webhook: bool,
 }
 
@@ -372,6 +419,19 @@ pub trait ForgeAdapter: Send + Sync {
 
     async fn get_change(&self, change: NativeChangeRef) -> Result<NativeChangeSnapshot, ForgeError>;
 
+    /// Download an authenticated, commit-pinned source archive. The
+    /// repository reference must come from an adapter API response; callers
+    /// must not pass webhook clone URLs here.
+    async fn repository_archive(
+        &self,
+        _repo: NativeRepositoryRef,
+        _sha: GitSha,
+    ) -> Result<bytes::Bytes, ForgeError> {
+        Err(ForgeError::Unsupported {
+            capability: "repository_archive",
+        })
+    }
+
     async fn create_branch(
         &self,
         repo: NativeRepositoryRef,
@@ -394,6 +454,16 @@ pub trait ForgeAdapter: Send + Sync {
     async fn publish_status(&self, target: CommitOrChange, status: NativeStatus) -> Result<(), ForgeError>;
 
     async fn comment(&self, change: NativeChangeRef, body: String) -> Result<NativeCommentRef, ForgeError>;
+
+    async fn inline_review_comment(
+        &self,
+        _change: NativeChangeRef,
+        _comment: NativeInlineReviewComment,
+    ) -> Result<NativeCommentRef, ForgeError> {
+        Err(ForgeError::Unsupported {
+            capability: "inline_review_comment",
+        })
+    }
 
     async fn rebase(&self, change: NativeChangeRef) -> Result<RebaseOutcome, ForgeError>;
 

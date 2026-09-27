@@ -364,7 +364,7 @@ impl SignedEvidence {
     }
 }
 
-/// The ten evidence events defined in `docs/COMPLIANCE.md` §3. Adding
+/// The twelve evidence events defined in `docs/COMPLIANCE.md` §3. Adding
 /// a new variant is a backwards-compatible change; renaming or removing
 /// a variant requires an evidence-format version bump.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,6 +379,13 @@ pub enum EvidenceEvent {
     /// ISO 27001 A.5.15 / A.8.2, ISO 9001 8.5.1, ISO 42001 A.6.2.2 / A.8.4,
     /// SOC 2 CC6.1 / CC7.4.
     AuthorizerVerdict(AuthorizerVerdictEvent),
+
+    /// Review-comment publication requires independent Telos and caretaker
+    /// authorizer decisions, both bound to the reviewed commit pair.
+    ReviewPolicyDecision(ReviewPolicyDecisionEvent),
+
+    /// Aggregate specialist-model usage; never includes prompts, source, or credentials.
+    ReviewModelUsage(ReviewModelUsageEvent),
 
     /// §3.3: threat-intel rejection. Satisfies PCI-DSS Req 11.5,
     /// ISO 27001 A.5.7 / A.5.24, ISO 9001 9.1.1, ISO 42001 A.8.4,
@@ -437,6 +444,40 @@ pub struct AuthorizerVerdictEvent {
     pub reason: String,
     pub policy_digest: String,
     pub authorizer: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewPolicyDecisionEvent {
+    pub ts: DateTime<Utc>,
+    pub review_run_id: String,
+    pub tenant_id: String,
+    pub repository_id: String,
+    pub change_id: String,
+    pub base_sha: String,
+    pub head_sha: String,
+    pub action: String,
+    pub telos_allowed: bool,
+    pub telos_reason: String,
+    pub telos_policy_versions: std::collections::BTreeMap<String, String>,
+    pub caretaker_allowed: bool,
+    pub caretaker_reason: String,
+    pub caretaker_policy_digest: String,
+    pub allowed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewModelUsageEvent {
+    pub ts: DateTime<Utc>,
+    pub review_run_id: String,
+    pub repository_id: String,
+    pub change_id: String,
+    pub head_sha: String,
+    pub purpose: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub prompt_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub completion_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -573,6 +614,8 @@ impl EvidenceEvent {
         match self {
             EvidenceEvent::Rank0Gate(_) => "rank0_gate",
             EvidenceEvent::AuthorizerVerdict(_) => "authorizer_verdict",
+            EvidenceEvent::ReviewPolicyDecision(_) => "review_policy_decision",
+            EvidenceEvent::ReviewModelUsage(_) => "review_model_usage",
             EvidenceEvent::ThreatIntelRejection(_) => "threat_intel_rejection",
             EvidenceEvent::WebhookDelivery(_) => "webhook_delivery",
             EvidenceEvent::MergeAttempt(_) => "merge_attempt",

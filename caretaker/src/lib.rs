@@ -16,6 +16,7 @@ pub use caretaker_inventory as inventory;
 pub use caretaker_merge as merge;
 pub use caretaker_planner as planner;
 pub use caretaker_policy as policy;
+pub use caretaker_review as review;
 pub use caretaker_verification as verification;
 pub use caretaker_worker as worker;
 

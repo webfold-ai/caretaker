@@ -75,7 +75,11 @@ pub struct NativeChangeRef {
 pub struct RepositoryRef {
     pub id: RepositoryId,
     pub provider: ProviderKind,
+    /// Configured forge instance / webhook installation key.
     pub instance: String,
+    /// Provider-native repository locator (owner/name or project path).
+    /// Adapters treat this as an identifier and encode it before requests.
+    pub native_id: String,
     pub canonical_uri: String,
     pub default_branch: BranchName,
 }
@@ -238,6 +242,7 @@ mod tests {
                 id: RepositoryId::generate(),
                 provider: ProviderKind::Gitea,
                 instance: "https://gitea.example".to_owned(),
+                native_id: "platform/telemetry-agent".to_owned(),
                 canonical_uri: "git+https://gitea.example/platform/telemetry-agent.git".to_owned(),
                 default_branch: BranchName::new("main"),
             },

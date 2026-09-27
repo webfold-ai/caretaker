@@ -1,11 +1,12 @@
-# caretaker — forge-neutral maintenance control plane
+# caretaker — forge-native code review and maintenance agent
 
-A self-hosted, Rust-first maintenance service that copies the **capability model** of
-Renovate and Dependabot — without inheriting their CI coupling or UI assumptions.
+A self-hosted, Rust-first code and security review agent for GitHub pull requests
+and GitLab merge requests. Dependency and release maintenance are secondary
+workflows that reuse the same review, policy, and verification path.
 
-`caretaker` discovers dependencies across a forge fleet, proposes minimal patches,
-validates them in isolated worktrees, manages the canonical **change** lifecycle,
-merges safely under a versioned policy, and continuously reports fleet health.
+`caretaker` grounds findings in the exact diff, repository checks, and policy;
+it can propose changes for human review and continuously report repository and
+maintenance health. Agents never approve or merge their own work.
 
 - **Forge-neutral.** GitHub, GitLab, Gitea, Forgejo are all adapters behind one
   `ForgeAdapter` trait; `Change` is the canonical object, not a GitHub PR or GitLab MR.
@@ -41,11 +42,55 @@ caretaker/                       # workspace root (this file)
 ├── caretaker-policy/             # layered TOML bundles, evaluation, exceptions
 ├── caretaker-merge/              # merge-candidate engine, queue, rebase, race control
 ├── caretaker-evidence/           # evidence/artifact store client
+├── caretaker-review/             # diff-pinned Syndesi review adapter + worker client
+├── caretaker-reviewd/            # isolated internal review worker service
 ├── caretaker-dashboard/          # web dashboard (axum)
 ├── migrations/                   # SQLx migrations
 ├── examples/                     # minimal TOML config + policy bundle
 └── docs/                         # architecture, capability-map, plan-format, security-policy
 ```
+
+The code-review service boundary, incumbent capability map, and forge auth
+integration status are in
+[`docs/CODE-REVIEW-SERVICE.md`](docs/CODE-REVIEW-SERVICE.md). The review-run
+and line-finding contract is in `caretaker-domain::review`. GitHub App token
+minting, GitLab OAuth consent/refresh, and forge-archive Syndesi source
+materialization are implemented; webhooks populate a diff-pinned in-memory
+review queue exposed at `GET /api/v1/reviews/queue`. Set
+`CARETAKER_REVIEW_STATE_FILE` for atomic, fsynced queue recovery; without it
+review state is volatile. With
+`CARETAKER_SYNDESI_EXECUTABLE` and
+`CARETAKER_REVIEW_WORKSPACE_ROOT`, the daemon refreshes provider SHAs, creates
+a bounded disposable source tree, and runs deterministic reviews with results
+at
+`GET /api/v1/reviews/results` and per change at
+`GET /api/v1/reviews/changes/{change_id}`. The per-change view marks old runs
+superseded when the diff advances. GitLab consent uses state + PKCE and
+requires an HTTPS callback; rotated tokens can be stored in a protected operator-managed
+file. Review-summary comments are opt-in: build `caretakerd` with
+`--features telos-review`, configure `CARETAKER_TELOS_CEDAR_PATH`, and set
+`CARETAKER_REVIEW_PUBLISH_COMMENTS=true`. Both Telos Cedar and the caretaker
+forge-comment authorizer must allow publication; the decision is recorded in
+the signed evidence stream. Inline finding comments are separately opt-in with
+`CARETAKER_REVIEW_PUBLISH_INLINE_COMMENTS=true`; they require the same
+authorization and are limited to ten changed-line comments per run. The optional Telos feature currently requires
+Rust 1.89 because of its upstream Cedar dependency. An optional general model
+pass can
+be enabled with `CARETAKER_MODEL_GATEWAY_URL` and `CARETAKER_REVIEW_MODEL`,
+using an operator-selected model through an OpenAI-compatible gateway; output
+is size-limited and findings are restricted to changed lines. Add
+`CARETAKER_REVIEW_SECURITY_MODEL` to route a second, security-specific pass
+when deterministic findings indicate security risk. External
+gateways also require `CARETAKER_MODEL_ALLOW_EXTERNAL_DATA=true`. Per-finding
+model budgets and secret-manager-backed token storage remain staged work.
+Security signatures can be added by configuring
+`CARETAKER_SANGSEC_EXECUTABLE` with a `sangsec-scan` binary; optional
+YARA/Sigma/Semgrep rules are loaded from `CARETAKER_SANGSEC_RULES_DIR`.
+Optional MemoryFold retrieval uses the configured Ptyktos CLI against each
+repository's existing `.ptyktos/memory.kvlog`; see the service guide for its
+operator-managed repository-root layout. Conduit can federate the three
+read-only review tools by running `caretakerd mcp-stdio` with the same
+operator-managed MCP token as the daemon.
 
 ## Build
 
@@ -58,9 +103,9 @@ cargo test --workspace --quiet
 
 ## Status
 
-Phase-1 vertical slice:
+Current foundations:
 
-1. Forge adapters — **Gitea/Forgejo** real; GitHub + GitLab skeleton.
+1. Forge adapters — **Gitea/Forgejo** real; GitHub and GitLab REST/webhook adapters, GitHub App token minting, and GitLab OAuth refresh-token path.
 2. Repository inventory + Rust classification.
 3. Cargo manifest / lockfile extraction.
 4. crates.io datasource (private registries stubbed).
