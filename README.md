@@ -21,7 +21,8 @@ faultbox/
 │   ├── faultbox-core/                     toxic trait + TCP proxy + axum REST
 │   ├── faultbox-cli/                      faultbox binary (single binary, all subcommands)
 │   ├── faultbox-targets/                  relayfold::LoadBalance-driven chaos-target pool
-│   ├── faultbox-auth/                     bearer-token auth via biota::kleis (deferred — see Cargo.toml)
+│   ├── faultbox-auth/                     bearer-token auth via biota-kleis::Seal (copied verbatim — kleis_seal + kleis_sha256 lifted into the crate so bedrock doesn't drag in). Provision with `faultbox-seal-token`, verify on REST with `--feature auth`.
+│   ├── faultbox-overwatch/                 Ptyktos peer-mesh daemon. Exposes the chaos REST API over `transport::native::NativeEndpoint` (Ed25519 + X25519 + ChaCha20-Poly1305 — the iroh-free replacement). Dialkey enrolment via `transport::bastion`, chaos events via `transport::gossip`. The "patchbay" shape — peer-to-peer control plane for chaos recipes.
 │   ├── faultbox-chaosmonkey/              SIGKILL process chaos
 │   ├── faultbox-docker/                   Docker daemon HTTP chaos
 │   ├── faultbox-pve/                      Proxmox VE chaos
