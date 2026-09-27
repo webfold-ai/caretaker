@@ -23,6 +23,8 @@ caretaker-evidence = { path = "../caretaker-evidence" }
 caretaker-inventory = { path = "../caretaker-inventory" }
 caretaker-merge = { path = "../caretaker-merge" }
 caretaker-policy = { path = "../caretaker-policy" }
+caretaker-worker = { path = "../caretaker-worker" }
+caretaker-cargo = { path = "../caretaker-cargo" }
 
 tokio = { workspace = true }
 axum = { workspace = true }

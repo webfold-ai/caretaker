@@ -19,11 +19,14 @@ use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
+use caretaker_cargo::schedule::InvokrScheduler;
 use caretaker_dashboard::{router as dashboard_router, DashboardState};
 use caretaker_domain::authorize::Authorizer;
 use caretaker_domain::forge_kind::ProviderKind;
+use caretaker_domain::identifier::RepositoryId;
 use caretaker_domain::TenantId;
 use caretaker_policy::CedarStubAuthorizer;
+use caretaker_worker::Worker;
 
 mod threats;
 mod webhook;
@@ -38,6 +41,19 @@ struct RootArgs {
 
 #[derive(Debug, Subcommand)]
 enum Cmd {
+    /// Register recurring maintenance jobs in an existing Invokr workspace.
+    Schedule {
+        #[arg(long)]
+        repository_id: RepositoryId,
+        #[arg(long, env = "CARETAKER_INVOKR_URL")]
+        invokr_url: String,
+        #[arg(long, env = "CARETAKER_INVOKR_TOKEN")]
+        invokr_token: String,
+        #[arg(long, env = "CARETAKER_INVOKR_ORG_ID")]
+        invokr_org_id: String,
+        #[arg(long, env = "CARETAKER_INVOKR_WORKSPACE_ID")]
+        invokr_workspace_id: String,
+    },
     /// Run the daemon with the dashboard.
     Run {
         /// Bind address for the dashboard + admin API.
@@ -130,6 +146,20 @@ async fn main() -> Result<()> {
     init_tracing();
     let args = RootArgs::parse();
     match args.cmd {
+        Cmd::Schedule {
+            repository_id,
+            invokr_url,
+            invokr_token,
+            invokr_org_id,
+            invokr_workspace_id,
+        } => {
+            let scheduler =
+                InvokrScheduler::new(invokr_url, invokr_token, invokr_org_id, invokr_workspace_id);
+            Worker::new()
+                .schedule_maintenance(&scheduler, &repository_id)
+                .await
+                .context("registering Invokr maintenance schedules")
+        }
         Cmd::Run {
             bind,
             reconcile_interval_seconds,

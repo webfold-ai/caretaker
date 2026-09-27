@@ -13,6 +13,7 @@ pub mod lockfile;
 pub mod manifest;
 pub mod metadata;
 pub mod runner;
+pub mod schedule;
 pub mod version;
 pub mod worktree;
 

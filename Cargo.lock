@@ -331,6 +331,7 @@ name = "caretaker-cargo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "caretaker-domain",
  "chrono",
  "duct",
@@ -338,6 +339,7 @@ dependencies = [
  "once_cell",
  "parking_lot",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2",
@@ -649,6 +651,7 @@ dependencies = [
  "anyhow",
  "axum",
  "caretaker",
+ "caretaker-cargo",
  "caretaker-dashboard",
  "caretaker-domain",
  "caretaker-evidence",
@@ -659,6 +662,7 @@ dependencies = [
  "caretaker-inventory",
  "caretaker-merge",
  "caretaker-policy",
+ "caretaker-worker",
  "chrono",
  "clap",
  "http",
