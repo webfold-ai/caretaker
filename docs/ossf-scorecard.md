@@ -86,3 +86,15 @@ Every template in this crate is the exact file set applied to
 `github.com/Tasmanian-Cloud/figma-import` in the score-to-10 sweep
 (2026-09-27), with repo-specific values (`REPO_PATH`, `CRATE_NAME`,
 `IMPORT_ENTRY`, `CODE_OWNERS`) lifted into substitution keys.
+
+## Daemon + dashboard integration (landed)
+
+- `caretakerd`'s reconciliation sweep measures every GitHub repository in
+  the inventory against its `SsdlcTier`-mapped profile (`Tier0`/`Tier1`
+  → `ossf-full` with two-eyes reviews, `Tier2`/`Tier3` → `ossf-core`
+  with one review and no scheduled jobs). Read-only: drift is recorded,
+  never silently fixed — remediation is an explicit
+  `caretakerctl ossf apply`.
+- Each sweep emits `EvidenceEvent::OssfCompliance` (§3.12) into the
+  signed evidence stream and refreshes the dashboard matrix.
+- `GET /api/v1/compliance` on the dashboard serves the fleet matrix.

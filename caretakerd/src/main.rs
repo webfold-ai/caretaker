@@ -25,6 +25,7 @@ use caretaker_domain::authorize::Authorizer;
 use caretaker_domain::forge_kind::ProviderKind;
 use caretaker_domain::identifier::RepositoryId;
 use caretaker_domain::TenantId;
+use caretaker_ossf::SsdlcTier;
 use caretaker_policy::CedarStubAuthorizer;
 use caretaker_worker::Worker;
 
@@ -269,8 +270,9 @@ async fn run(bind: String, reconcile_interval_seconds: u64, forge: RunForgeConfi
     let reconcile_handle = {
         let state = dashboard_state.clone();
         let webhook_counter = webhook_state.clone();
+        let forge_cfg = forge.clone();
         tokio::spawn(async move {
-            run_reconciliation(state, reconcile_interval_seconds, webhook_counter).await;
+            run_reconciliation(state, reconcile_interval_seconds, webhook_counter, forge_cfg).await;
         })
     };
 
@@ -290,6 +292,7 @@ async fn run_reconciliation(
     state: std::sync::Arc<DashboardState>,
     interval_seconds: u64,
     webhook_state: webhook::WebhookState,
+    forge: RunForgeConfig,
 ) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_seconds.max(1)));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -315,7 +318,91 @@ async fn run_reconciliation(
                 duration_ms,
             ),
         ));
+
+        // SSDLC compliance sweep: measure every GitHub-classified repo
+        // against the tier-mapped scorecard profile, record the fleet
+        // matrix on the dashboard, and emit drift evidence. Read-only —
+        // remediation stays an explicit `caretakerctl ossf apply` (or a
+        // future policy-driven pass), never a silent reconciliation side
+        // effect.
+        let sweep = compliance_sweep(&state, &forge).await;
+        if sweep > 0 {
+            info!(repos = sweep, "compliance sweep completed");
+        }
     }
+}
+
+/// Measure every GitHub repository in the inventory against its tier's
+/// compliance profile. Returns the number of repos measured. Errors per
+/// repo are logged and skipped — a forge outage must not stall the
+/// reconciliation loop.
+async fn compliance_sweep(state: &DashboardState, forge: &RunForgeConfig) -> usize {
+    let Some(token) = forge.github_token.clone().filter(|t| !t.is_empty()) else {
+        return 0;
+    };
+    let adapter = caretaker_forge_github::GitHubAdapter::new(
+        TenantId::generate(),
+        forge.github_base_url.clone(),
+        token,
+        String::new(),
+    );
+    let repos: Vec<caretaker_inventory::RepositoryRecord> = {
+        let guard = state.repositories.read();
+        guard
+            .values()
+            .filter(|r| r.forge_kind == ProviderKind::Github)
+            .cloned()
+            .collect()
+    };
+    let mut measured = 0usize;
+    for record in repos {
+        let tier = match record.classification.criticality {
+            caretaker_inventory::Criticality::Tier0 => SsdlcTier::Tier0,
+            caretaker_inventory::Criticality::Tier1 => SsdlcTier::Tier1,
+            caretaker_inventory::Criticality::Tier2 => SsdlcTier::Tier2,
+            caretaker_inventory::Criticality::Tier3 => SsdlcTier::Tier3,
+        };
+        let native = caretaker_forge::NativeRepositoryRef {
+            provider: record.forge_kind,
+            instance: record.instance.clone(),
+            native_id: record.native_id.clone(),
+            namespace: record.namespace.clone(),
+            name: record.name.clone(),
+            default_branch: record.default_branch.clone(),
+            web_url: record.canonical_uri.clone(),
+            clone_url: String::new(),
+        };
+        let repo_path = format!("{}/{}", record.namespace, record.name);
+        let crate_name = record.name.clone();
+        let identity = caretaker_ossf::RepoIdentity::new(
+            repo_path.clone(),
+            crate_name,
+            "crate::unknown::entry".to_owned(),
+            format!("@{}", record.namespace),
+        );
+        let mut plan = match caretaker_ossf::CompliancePlan::rust_service(&identity) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!(repo = %repo_path, error = %e, "compliance plan render failed; skipping");
+                continue;
+            }
+        };
+        plan.apply_tier(tier);
+        match caretaker_ossf::measure(&adapter, &native, &identity, &plan).await {
+            Ok(compliance) => {
+                let event = caretaker_evidence::EvidenceEvent::OssfCompliance(
+                    caretaker_ossf::evidence::from_measure("github", &compliance, tier.profile_name()),
+                );
+                caretaker_evidence::emit(&event);
+                state.record_compliance(&repo_path, &serde_json::to_value(&compliance).unwrap_or_default());
+                measured += 1;
+            }
+            Err(e) => {
+                warn!(repo = %repo_path, error = %e, "compliance measurement failed; skipping");
+            }
+        }
+    }
+    measured
 }
 
 async fn shutdown_signal() {

@@ -681,6 +681,7 @@ dependencies = [
  "caretaker-forge-gitlab",
  "caretaker-inventory",
  "caretaker-merge",
+ "caretaker-ossf",
  "caretaker-policy",
  "caretaker-worker",
  "chrono",

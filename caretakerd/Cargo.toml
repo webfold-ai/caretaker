@@ -21,6 +21,7 @@ caretaker-forge-gitlab = { path = "../caretaker-forge-gitlab" }
 caretaker-forge-github = { path = "../caretaker-forge-github" }
 caretaker-evidence = { path = "../caretaker-evidence" }
 caretaker-inventory = { path = "../caretaker-inventory" }
+caretaker-ossf = { path = "../caretaker-ossf" }
 caretaker-merge = { path = "../caretaker-merge" }
 caretaker-policy = { path = "../caretaker-policy" }
 caretaker-worker = { path = "../caretaker-worker" }

@@ -33,6 +33,10 @@ pub struct DashboardState {
     pub repositories: Arc<parking_lot::RwLock<BTreeMap<String, RepositoryRecord>>>,
     pub last_plan_for_repo: Arc<parking_lot::RwLock<BTreeMap<String, serde_json::Value>>>,
     pub policy_loaded: Arc<std::sync::atomic::AtomicBool>,
+    /// Last SSDLC compliance measurement per `owner/repo`, recorded by
+    /// the daemon's reconciliation sweep. `caretaker_ossf::RepoCompliance`
+    /// as JSON to keep the dashboard crate independent of the ossf crate.
+    pub compliance: Arc<parking_lot::RwLock<BTreeMap<String, serde_json::Value>>>,
 }
 
 impl DashboardState {
@@ -40,6 +44,7 @@ impl DashboardState {
         Self {
             repositories: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
             last_plan_for_repo: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
+            compliance: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
             policy_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -50,6 +55,22 @@ impl DashboardState {
 
     pub fn record_plan(&self, repo_id: &str, plan: serde_json::Value) {
         self.last_plan_for_repo.write().insert(repo_id.to_owned(), plan);
+    }
+
+    /// Record the latest compliance measurement for a repository.
+    pub fn record_compliance(&self, repo_path: &str, compliance: &serde_json::Value) {
+        self.compliance
+            .write()
+            .insert(repo_path.to_owned(), compliance.clone());
+    }
+
+    /// Snapshot of the fleet compliance matrix (sorted by repo path).
+    pub fn compliance_snapshot(&self) -> Vec<(String, serde_json::Value)> {
+        self.compliance
+            .read()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
     }
 
     pub fn mark_policy_loaded(&self) {
@@ -67,6 +88,7 @@ pub fn router(state: DashboardState) -> Router {
         .route("/api/v1/inventory", get(list_inventory))
         .route("/api/v1/repositories/:id", get(get_repository))
         .route("/api/v1/repositories/:id/plan", get(get_last_plan))
+        .route("/api/v1/compliance", get(list_compliance))
         .with_state(state)
 }
 
@@ -136,6 +158,33 @@ async fn get_last_plan(
 }
 
 #[derive(Debug, Serialize)]
+struct ComplianceResponse {
+    count: usize,
+    items: Vec<ComplianceItem>,
+}
+
+#[derive(Debug, Serialize)]
+struct ComplianceItem {
+    repository: String,
+    compliance: serde_json::Value,
+}
+
+async fn list_compliance(State(state): State<Arc<DashboardState>>) -> impl IntoResponse {
+    let items: Vec<ComplianceItem> = state
+        .compliance_snapshot()
+        .into_iter()
+        .map(|(repository, compliance)| ComplianceItem {
+            repository,
+            compliance,
+        })
+        .collect();
+    Json(ComplianceResponse {
+        count: items.len(),
+        items,
+    })
+}
+
+#[derive(Debug, Serialize)]
 struct InventoryResponse {
     count: usize,
     items: Vec<RepositoryRecord>,
@@ -170,5 +219,47 @@ mod tests {
         let req = Request::builder().uri("/readyz").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn compliance_endpoint_reflects_recorded_state() {
+        let app = router({
+            let s = DashboardState::new();
+            s.record_compliance(
+                "acme/widget",
+                &serde_json::json!({
+                    "repository": "acme/widget",
+                    "files": [[".github/workflows/ci.yml", {"state": "compliant"}]],
+                    "ruleset": {"state": "compliant"},
+                    "scorecard": null
+                }),
+            );
+            s
+        });
+        let req = Request::builder()
+            .uri("/api/v1/compliance")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["count"], 1);
+        assert_eq!(v["items"][0]["repository"], "acme/widget");
+        assert_eq!(v["items"][0]["compliance"]["files"][0][1]["state"], "compliant");
+    }
+
+    #[tokio::test]
+    async fn compliance_endpoint_is_empty_before_first_sweep() {
+        let app = router(DashboardState::new());
+        let req = Request::builder()
+            .uri("/api/v1/compliance")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["count"], 0);
     }
 }
