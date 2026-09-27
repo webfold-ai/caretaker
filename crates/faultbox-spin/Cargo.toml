@@ -1,0 +1,20 @@
+[package]
+name = "faultbox-spin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "faultbox spin toxic kind — talks to spin via transport::http_client + hashtrinity::codec::syntax. See crates/faultbox-core for the Toxic trait and the subsumption convention."
+
+[dependencies]
+faultbox-core = { path = "../faultbox-core" }
+transport = { git = "https://github.com/Ptyktos/transport.git", tag = "v0.1.0" }
+hashtrinity = { path = "../../../hashtrinity/hashtrinity", features = ["codec"] }
+tokio.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+rand.workspace = true
+chrono.workspace = true

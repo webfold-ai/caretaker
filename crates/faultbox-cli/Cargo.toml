@@ -1,0 +1,25 @@
+[package]
+name = "faultbox-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "CLI entry point for faultbox — start the chaos proxy, register a TCP proxy, attach/detach toxics, list state. HTTP through transport::http_client, JSON through hashtrinity::codec::syntax — zero serde, zero reqwest."
+
+[[bin]]
+name = "faultbox"
+path = "src/main.rs"
+
+[dependencies]
+faultbox-core = { path = "../faultbox-core" }
+faultbox-targets = { path = "../faultbox-targets" }
+transport = { git = "https://github.com/Ptyktos/transport.git", tag = "v0.1.0" }
+hashtrinity = { path = "../../../hashtrinity/hashtrinity", features = ["codec"] }
+relayfold = { path = "../../../relayfold/relayfold" }
+tokio.workspace = true
+axum.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap = { version = "4", features = ["derive"] }
