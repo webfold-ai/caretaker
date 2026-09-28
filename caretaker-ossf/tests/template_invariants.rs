@@ -256,3 +256,11 @@ fn branch_name_is_stable_for_identical_plans() {
         caretaker_ossf::compliance_branch_name(&plan3)
     );
 }
+
+#[test]
+fn single_code_owner_is_refused() {
+    let mut id = identity();
+    id.code_owners = "@only-one".to_owned();
+    let err = CompliancePlan::rust_service(&id).unwrap_err();
+    assert!(matches!(err, caretaker_ossf::OssfError::TooFewCodeOwners(1)));
+}

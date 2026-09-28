@@ -13,6 +13,9 @@ pub enum OssfError {
     #[error("code owners list is empty — the ruleset requires code-owner review")]
     EmptyCodeOwners,
 
+    #[error("only {0} code owner(s) listed — need at least 2 so an authoring owner can never be locked out; and never list bot accounts")]
+    TooFewCodeOwners(u32),
+
     #[error("forge: {0}")]
     Forge(#[from] caretaker_forge::ForgeError),
 

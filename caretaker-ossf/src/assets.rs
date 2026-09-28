@@ -129,6 +129,17 @@ pub fn rust_service_files(identity: &RepoIdentity) -> Result<Vec<FileWrite>, Oss
     if identity.code_owners.trim().is_empty() {
         return Err(OssfError::EmptyCodeOwners);
     }
+    // At least two owners so an authoring owner is never locked out of
+    // merging. Bot accounts must not be listed here at all — the caller
+    // passes a human list; this guard catches the single-owner mistake.
+    let owner_count = identity
+        .code_owners
+        .split_whitespace()
+        .filter(|o| o.starts_with('@'))
+        .count();
+    if owner_count < 2 {
+        return Err(OssfError::TooFewCodeOwners(owner_count as u32));
+    }
     let subs = identity.substitutions();
     let mut files = Vec::new();
     for (template_path, repo_path) in TEMPLATE_FILES.iter().copied() {

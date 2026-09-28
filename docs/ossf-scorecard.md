@@ -98,3 +98,11 @@ Every template in this crate is the exact file set applied to
 - Each sweep emits `EvidenceEvent::OssfCompliance` (§3.12) into the
   signed evidence stream and refreshes the dashboard matrix.
 - `GET /api/v1/compliance` on the dashboard serves the fleet matrix.
+
+## Reviewer policy
+
+CODEOWNERS is a **human** list: at least two owners, never bot accounts.
+`RepoIdentity::code_owners` with fewer than two `@` owners is refused at
+plan time (`TooFewCodeOwners`) — a single owner would let the authoring
+owner lock a repo out of merging, and a bot owner satisfies the required
+code-owner review without human judgement.
