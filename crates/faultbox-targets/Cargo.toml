@@ -10,7 +10,7 @@ description = "faultbox chaos-target pool. Picks which proxy to attach a toxic t
 [dependencies]
 faultbox-core = { path = "../faultbox-core" }
 transport = { path = "../../../transport", features = ["native"] }
-hashtrinity = { path = "../../../hashtrinity/hashtrinity", features = ["codec"] }
+hashtrinity = { path = "../../../fold-memory/hashtrinity", features = ["codec"] }
 relayfold = { path = "../../../relayfold/relayfold" }
 tokio.workspace = true
 async-trait.workspace = true

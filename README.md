@@ -155,3 +155,45 @@ trait kinds live in `faultbox-core::toxic::ToxicKind`.
 ## License
 
 MIT OR Apache-2.0
+
+## faultbox-overwatch (end-to-end HTTP over dialkey-authenticated peer mesh)
+
+`faultbox-overwatch` binds a `transport::native::NativeEndpoint` and
+serves HTTP/1.1 over its `raw_halves()`. The dialkey handshake has
+already proved the peer's Ed25519 identity; the bytes over the
+connection are plaintext (streaming-AEAD adapter is a further, not-yet-
+built slice in transport itself — the transport handshake is the
+authentication boundary).
+
+Six integration tests pass:
+
+```
+faultbox-overwatch   6 passed
+  - two_overwatch_instances_have_distinct_peer_ids
+  - bastion_mint_then_enroll_pins_peer
+  - bastion_enroll_with_unknown_token_fails
+  - chaos_topic_is_deterministic
+  - accept_loop_handles_one_inbound_peer
+  - http_get_over_dialkey_authenticated_bistream   ← e2e HTTP over the mesh
+```
+
+The e2e test exercises the full path:
+
+1. peer A binds `faultbox-overwatch` on a random port
+2. peer B connects via `NativeEndpoint::connect`
+3. both sides call `conn.raw_halves()` (the uploaded concrete type, iroh-free
+   escape hatch for protocols that frame themselves — HTTP/1.1)
+4. `OwnedHalvesDuplex` wraps the raw halves as an AsyncRead+AsyncWrite
+5. hyper `http1::serve_connection` drives the same axum router the local
+   CLI uses — the no-BiStreamDuplex layer
+6. peer A responds 200 with `{"proxies":[]}`; peer B sees it end-to-end
+
+Run it:
+
+```sh
+# CLI:
+faultbox overwatch --listen 0.0.0.0:7331
+
+# Test:
+cargo test --release -p faultbox-overwatch --test integration
+```

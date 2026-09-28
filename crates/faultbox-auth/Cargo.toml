@@ -9,7 +9,7 @@ description = "faultbox API-key auth via biota-kleis's Seal primitive (copied ve
 
 [dependencies]
 transport = { git = "https://github.com/Ptyktos/transport.git", tag = "v0.1.0" }
-hashtrinity = { path = "../../../hashtrinity/hashtrinity", features = ["codec"] }
+hashtrinity = { path = "../../../fold-memory/hashtrinity", features = ["codec"] }
 tokio.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true

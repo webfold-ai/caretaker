@@ -74,13 +74,11 @@ async fn accept_loop_handles_one_inbound_peer() {
 }
 
 #[tokio::test]
-#[ignore = "BiStream open_bi/accept_bi pairing needs a follow-up"]
 async fn http_get_over_dialkey_authenticated_bistream() {
-    use faultbox_overwatch::{serve, Overwatch, BiStreamDuplex};
+    use faultbox_overwatch::{serve, Overwatch, OwnedHalvesDuplex};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use transport::Transport;
 
     // 1) Server: bind overwatch + start serving on a background task.
     let server = Arc::new(Overwatch::bind_random().await.expect("server bind"));
@@ -93,13 +91,16 @@ async fn http_get_over_dialkey_authenticated_bistream() {
 
     // 2) Client: dialkey-pin ourselves on the server so bastion accepts us.
     let client = transport::native::NativeEndpoint::bind("127.0.0.1:0").await.unwrap();
-    let client_id = <transport::native::NativeEndpoint as Transport>::id(&client);
+    let client_id = <transport::native::NativeEndpoint as transport::Transport>::id(&client);
     server.pin(client_id, "test-peer");
 
-    // 3) Connect.
+    // 3) Connect — NativeEndpoint::connect returns NativeConnection
+    //    (concrete type), so we can call raw_halves() directly. The
+    //    Transport trait abstracts over runtime-tokio for the BiStream
+    //    surface; raw_halves is the iroh-free escape hatch for HTTP.
     let conn = tokio::time::timeout(
         Duration::from_millis(500),
-        <transport::native::NativeEndpoint as Transport>::connect(
+        <transport::native::NativeEndpoint as transport::Transport>::connect(
             &client,
             &server_addr,
             b"faultbox/0",
@@ -108,23 +109,20 @@ async fn http_get_over_dialkey_authenticated_bistream() {
      .expect("transport::Transport::connect");
     assert_eq!(conn.peer_id(), server.peer_id, "server peer_id authenticated by handshake");
 
-    // 4) open_bi() — drive HTTP/1.1 over the BiStream halves.
-    let (mut send, recv) = conn.open_bi().await.expect("open_bi");
+    // 4) Raw halves — drive HTTP/1.1 over the connection itself
+    //    (handshake-authenticated, plaintext bytes).
+    let (raw_read, raw_write) = conn.raw_halves();
+    let mut duplex = OwnedHalvesDuplex::new(raw_read, raw_write);
+
     let req = b"GET /proxies HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    send.write_all(req).await.expect("write request");
-    send.finish().await.expect("finish write half");
-
-    // 5) Read the response.
-    let mut buf = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(2), async {
-        let mut reader = BiStreamDuplex::new(recv, send);
-        reader.read_to_end(&mut buf).await
-    })
-    .await.expect("response within 2s");
+    duplex.write_all(req).await.expect("write request");
+    // Do NOT shutdown — want the server to see an open connection,
+    // so hyper can write the response back on the same stream.
+    let mut buf = [0u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(2), duplex.read(&mut buf))
+        .await.expect("read within 2s").expect("read");
     server_handle.abort();
-
-    let response = String::from_utf8_lossy(&buf);
-    eprintln!("GOT RESPONSE ({} bytes): {:?}", buf.len(), &response[..response.len().min(500)]);
+    let response = String::from_utf8_lossy(&buf[..n]);
     assert!(response.starts_with("HTTP/1.1 200"), "expected 200 OK, got: {}", &response[..response.len().min(120)]);
     assert!(response.contains("proxies"), "expected `proxies` key in body");
 }

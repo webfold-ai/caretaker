@@ -58,7 +58,7 @@ use transport::Connection;
 use transport::PeerId;
 use transport::Transport;
 
-pub use bi_io::BiStreamDuplex;
+pub use bi_io::{BiStreamDuplex, OwnedHalvesDuplex};
 
 /// The overwatch daemon.
 pub struct Overwatch {
@@ -151,14 +151,13 @@ pub async fn serve(overwatch: Arc<Overwatch>) -> anyhow::Result<()> {
             let _ = bastion; // currently permissive — see note
             tracing::info!(peer_id = ?peer_id, "accepted");
 
-            // Server-side: use open_bi (matches what the client calls).
-            // transport's NativeConnection::open_bi + accept_bi create
-            // paired stream ids — the client writes to its open_bi,
-            // the server reads from its open_bi.
-            if let Ok((send, recv)) = conn.open_bi().await {
-                if let Err(e) = serve_one_session(api_state, send, recv).await {
-                    tracing::warn!("session error: {e}");
-                }
+            // Server-side: match the client's raw_halves path. Both
+            // ends drive HTTP/1.1 over the same dialkey-authenticated
+            // TCP connection (the iroh-free escape hatch).
+            let (raw_read, raw_write) = conn.raw_halves();
+            let duplex = OwnedHalvesDuplex::new(raw_read, raw_write);
+            if let Err(e) = serve_raw_session(api_state, duplex).await {
+                tracing::warn!("session error: {e}");
             }
         });
     }
@@ -191,6 +190,38 @@ async fn serve_one_session(
             // Dispatch into the same axum router the local CLI uses.
             // Anything serialised through the wire goes through
             // hashtrinity::codec::syntax (in api.rs), not serde_json.
+            let resp = app.oneshot(axum_req).await.unwrap_or_else(|never| match never {});
+            Ok::<_, std::convert::Infallible>(resp)
+        }
+    });
+
+    http1::Builder::new()
+        .serve_connection(io, service)
+        .await
+        .map_err(|e| anyhow::anyhow!("http1: {e}"))?;
+    Ok(())
+}
+
+/// Serve one connection as HTTP/1.1, using `OwnedHalvesDuplex` over
+/// the raw TCP halves from `raw_halves()`. The handshake has already
+/// authenticated peer_id; the bytes over the connection are plaintext
+/// (no more seal-frame layer overhead), but the identity was proven.
+async fn serve_raw_session(
+    api_state: ApiState,
+    io: OwnedHalvesDuplex,
+) -> anyhow::Result<()> {
+    use hyper::server::conn::http1;
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+
+    let app = router(api_state);
+    let io = TokioIo::new(io);
+    let service = service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+        let app = app.clone();
+        async move {
+            use tower::ServiceExt;
+            let (parts, _) = req.into_parts();
+            let axum_req: axum::http::Request<Body> = axum::http::Request::from_parts(parts, Body::empty());
             let resp = app.oneshot(axum_req).await.unwrap_or_else(|never| match never {});
             Ok::<_, std::convert::Infallible>(resp)
         }
