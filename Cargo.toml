@@ -11,11 +11,11 @@ default = []
 github = []
 
 [dependencies]
-hashtrinity = { path = "../fold-opsfold-fix/hashtrinity", features = ["codec", "base64", "syntax"] }
+hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0", features = ["codec", "base64", "syntax"] }
 # Use the checked-out current Bedrock workspace when this ecosystem is present.
 # Set SPBENCH_BEDROCK_GIT=1 to resolve the public Git source in a clean
 # standalone checkout instead.
-bedrock = { path = "../fold-opsfold-fix/bedrock" }
+bedrock = { git = "https://github.com/Ptyktos/bedrock" }
 tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "macros"] }
 # GitHub App JWT (RS256): `rsa`+`sha2` stay — hashtrinity-crypto has RSA PKCS#1v1.5 *verify*
 # only (`rsa_pkcs1_sha256_verify`), not signing, and `rsa::pkcs1v15::SigningKey<D>` is coupled
