@@ -9,8 +9,8 @@ description = "faultbox arcbox toxic kind — talks to arcbox via transport::htt
 
 [dependencies]
 faultbox-core = { path = "../faultbox-core" }
-transport = { git = "https://github.com/Ptyktos/transport.git", tag = "v0.1.0" }
-hashtrinity = { path = "../../../fold-memory/hashtrinity", features = ["codec"] }
+transport = { git = "https://github.com/Ptyktos/transport" }
+hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0", features = ["codec"] }
 tokio.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true

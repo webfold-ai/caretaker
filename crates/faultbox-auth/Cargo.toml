@@ -8,8 +8,8 @@ publish.workspace = true
 description = "faultbox API-key auth via biota-kleis's Seal primitive (copied verbatim — biota-kleis's Cargo.toml transitively pulls in bedrock, which doesn't compile here; the Seal itself is self-contained). Bearer tokens are sealed at rest per-key (HMAC-SHA256 + hash-CTR keystream); the keystore loads from FAULTBOX_KEYS_PATH at startup."
 
 [dependencies]
-transport = { git = "https://github.com/Ptyktos/transport.git", tag = "v0.1.0" }
-hashtrinity = { path = "../../../fold-memory/hashtrinity", features = ["codec"] }
+transport = { git = "https://github.com/Ptyktos/transport" }
+hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0", features = ["codec"] }
 tokio.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
