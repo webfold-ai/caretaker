@@ -27,3 +27,4 @@ hex = { workspace = true }
 jsonwebtoken = { workspace = true }
 tokio = { workspace = true }
 caretaker-evidence = { path = "../caretaker-evidence" }
+base64 = { workspace = true }

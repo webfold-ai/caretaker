@@ -16,6 +16,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::error::ForgeResult;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -469,6 +470,88 @@ pub trait ForgeAdapter: Send + Sync {
 
     async fn merge(&self, change: NativeChangeRef, request: MergeRequest)
         -> Result<MergeOutcome, ForgeError>;
+
+    /// Resolve the current head SHA of a repository's default branch.
+    ///
+    /// Default: not implemented by this adapter.
+    async fn branch_head_sha(&self, repo: &NativeRepositoryRef) -> ForgeResult<GitSha> {
+        let _ = repo;
+        Err(ForgeError::Unsupported {
+            capability: "branch_head_sha",
+        })
+    }
+
+    /// Fetch a file at the head of the repository's default branch.
+    /// `Ok(None)` when the file does not exist.
+    ///
+    /// Default: not implemented by this adapter.
+    async fn get_file(&self, repo: &NativeRepositoryRef, path: &str) -> ForgeResult<Option<String>> {
+        let _ = (repo, path);
+        Err(ForgeError::Unsupported {
+            capability: "get_file",
+        })
+    }
+
+    /// Create or update a file on a branch with a single-file commit.
+    ///
+    /// Default: not implemented by this adapter.
+    async fn put_file(
+        &self,
+        repo: &NativeRepositoryRef,
+        branch: &BranchName,
+        path: &str,
+        message: &str,
+        content: &str,
+    ) -> ForgeResult<()> {
+        let _ = (repo, branch, path, message, content);
+        Err(ForgeError::Unsupported {
+            capability: "put_file",
+        })
+    }
+
+    /// Create or update a branch protection ruleset by name. The payload
+    /// is provider-shaped (the caller owns the schema).
+    ///
+    /// Default: not implemented by this adapter.
+    async fn upsert_branch_ruleset(
+        &self,
+        repo: &NativeRepositoryRef,
+        ruleset: &BranchRuleset,
+    ) -> ForgeResult<RulesetRef> {
+        let _ = (repo, ruleset);
+        Err(ForgeError::Unsupported {
+            capability: "branch_ruleset",
+        })
+    }
+
+    /// Fetch a branch protection ruleset by name; `Ok(None)` when absent.
+    ///
+    /// Default: not implemented by this adapter.
+    async fn get_branch_ruleset(
+        &self,
+        repo: &NativeRepositoryRef,
+        name: &str,
+    ) -> ForgeResult<Option<serde_json::Value>> {
+        let _ = (repo, name);
+        Err(ForgeError::Unsupported {
+            capability: "branch_ruleset",
+        })
+    }
+}
+
+/// A provider-shaped branch ruleset to upsert by name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BranchRuleset {
+    pub name: String,
+    pub payload: serde_json::Value,
+}
+
+/// Result of upserting a branch ruleset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulesetRef {
+    pub native_id: String,
+    pub name: String,
+    pub created: bool,
 }
 
 /// A scope filter for `list_repositories`. The daemon starts wide

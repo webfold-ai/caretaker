@@ -18,6 +18,7 @@ use caretaker_cargo::manifest::parse_semantic;
 use caretaker_domain::{identifier::RepositoryId, BranchName, GitSha, ProviderKind, TenantId};
 
 pub mod classify;
+pub mod config;
 pub mod policy_assignment;
 pub mod tier;
 

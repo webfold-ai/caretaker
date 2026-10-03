@@ -1,0 +1,71 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Automated dependency updates for caretakers. PRs are routed through caretakers itself; the rank-0 evidence pipeline (caretaker-evidence) tracks every dependency bump as a §3.5 cargo-deny result, satisfying ISO 27001 A.8.8 (management of technical vulnerabilities).",
+
+  "extends": [
+    "config:recommended",
+    ":automergeMinor",
+    ":automergeDigest",
+    ":dependencyDashboard"
+  ],
+
+  "timezone": "Australia/Hobart",
+
+  "schedule": [
+    "before 6am on monday"
+  ],
+
+  "packageRules": [
+    {
+      "description": "Pin caretakers' own private dependencies (sangdb, sangsec, hashtrinity) to main branch — these are internal Ptyktos crates that don't follow SemVer.",
+      "matchPackageNames": [
+        "sangsec",
+        "sangdb",
+        "hashtrinity"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Group all dep updates into a single weekly PR (one PR per group). Limits reviewer fatigue without blocking speed.",
+      "matchDepTypes": ["dependencies"],
+      "groupName": "weekly-dependencies",
+      "schedule": ["before 6am on monday"],
+      "automerge": false
+    },
+    {
+      "description": "Security advisories must batch separately — they should NOT be silently merged even if minor-version.",
+      "matchDepTypes": ["dependencies"],
+      "matchCategories": ["security"],
+      "groupName": "weekly-security",
+      "schedule": ["before 6am on monday"],
+      "automerge": false,
+      "labels": ["security"]
+    },
+    {
+      "description": "Rust toolchain updates (rust-toolchain.toml + Dockerfile ARG) bump together.",
+      "matchManagers": ["dockerfile", "regex"],
+      "matchCurrentValue": "1\\.\\d+\\.\\d+",
+      "groupName": "rust-toolchain"
+    },
+    {
+      "description": "GitHub Actions: never auto-merge even minor.",
+      "matchManagers": ["github-actions"],
+      "automerge": false
+    },
+    {
+      "description": "Tier-0 crate updates (caretakerd, caretakerctl, caretaker-evidence) require human review. caretakers merges its own updates through itself; this rule ensures the authorizer on the receiving side (the bot principal) is gated.",
+      "matchPackageNames": ["caretakerd", "caretakerctl", "caretaker-evidence"],
+      "matchDepTypes": ["dependencies"],
+      "enabled": true,
+      "automerge": false,
+      "labels": ["tier-0"]
+    }
+  ],
+
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": ["security"],
+    "assignees": ["@yokoszn"],
+    "schedule": ["at any time"]
+  }
+}

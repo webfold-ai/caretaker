@@ -1,0 +1,23 @@
+[package]
+name = "caretaker-ossf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "OpenSSF Scorecard compliance for the fleet: canonical workflow templates, desired-state plans, and direct application over forge adapters."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+caretaker-forge = { path = "../caretaker-forge" }
+caretaker-evidence = { path = "../caretaker-evidence" }
+
+chrono = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

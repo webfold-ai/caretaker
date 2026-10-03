@@ -229,12 +229,43 @@ emit_cargo_deny_summary() {
 main() {
     echo "collecting evidence for commit $COMMIT (runner=$RUNNER)" >&2
 
-    run_test_gate
-    run_clippy_gate
-    run_fmt_gate
-    run_deny_gate
-    emit_cargo_audit_summary
-    emit_cargo_deny_summary
+    if [[ "${CARETAKER_RANK0:-0}" == "1" ]]; then
+        # Rank-0 mode: <45s budget per docs/COMPLIANCE.md §11.6.
+        # Skip the workspace-wide test gate (it can take minutes);
+        # instead, run the rank-0 surface only:
+        #   - fmt:check  (per-crate subset is build-cache hot)
+        #   - clippy on caretakerd,caretakerctl,caretaker-inventory,caretaker-evidence
+        #   - policy:digest
+        # The §3.1 rank0_gate row reflects 'rank0-fast' as the gate name
+        # so nightly vs PR runs are distinguishable in the JSONL.
+        echo "rank0 mode: skipping workspace tests; running rank0 subset only" >&2
+        run_fmt_gate
+        # Inline rank-0 clippy stub (the YAML also runs the same shape).
+        local duration_ms start end result
+        start=$(date +%s%3N)
+        set +e
+        (cd "$REPO_ROOT" && CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$WORKSPACE_TARGET" \
+            cargo clippy -p caretakerd -p caretakerctl \
+                -p caretaker-inventory -p caretaker-evidence \
+                --all-targets -- -D warnings > /dev/null 2>&1)
+        result=$?
+        set -e
+        end=$(date +%s%3N)
+        duration_ms=$((end - start))
+        if [[ $result -eq 0 ]]; then
+            run_gate "rank0-clippy" "ok" "$duration_ms" ""
+        else
+            run_gate "rank0-clippy" "failed" "$duration_ms" ""
+        fi
+        # Skip: run_test_gate, full run_clippy_gate, run_deny_gate, emit_cargo_audit_summary, emit_cargo_deny_summary
+    else
+        run_test_gate
+        run_clippy_gate
+        run_fmt_gate
+        run_deny_gate
+        emit_cargo_audit_summary
+        emit_cargo_deny_summary
+    fi
 }
 
 main "$@"

@@ -13,8 +13,11 @@ path = "src/main.rs"
 
 [dependencies]
 caretaker = { path = "../caretaker" }
+caretaker-ossf = { path = "../caretaker-ossf" }
 caretaker-domain = { path = "../caretaker-domain" }
 caretaker-verification = { path = "../caretaker-verification" }
+caretaker-forge-github = { path = "../caretaker-forge-github" }
+caretaker-evidence = { path = "../caretaker-evidence" }
 
 clap = { workspace = true }
 tokio = { workspace = true }

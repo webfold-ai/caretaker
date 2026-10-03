@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/.schemas/release-please-config.json",
+  "release-type": "rust",
+  "bump-minor-pre-major": 1,
+  "bump-patch-for-minor-pre-major": 2,
+  "package-links": [
+    {"package-name": "caretaker", "name": "caretaker", "description": "Self-hosted, forge-neutral maintenance control plane"},
+    {"package-name": "caretakerd", "name": "caretakerd", "description": "Self-hosted, forge-neutral maintenance control plane daemon"},
+    {"package-name": "caretakerctl", "name": "caretakerctl", "description": "caretakerctl — operator CLI for the caretakerd daemon"},
+    {"package-name": "caretaker-evidence", "name": "caretaker-evidence", "description": "Append-only evidence stream for caretaker's compliance posture"},
+    {"package-name": "caretaker-domain", "name": "caretaker-domain", "description": "Domain types shared across the caretaker workspace"},
+    {"package-name": "caretaker-inventory", "name": "caretaker-inventory", "description": "Repository inventory + tier classification for caretaker"},
+    {"package-name": "caretaker-policy", "name": "caretaker-policy", "description": "Authorizer + policy bundle loader for caretaker"},
+    {"package-name": "caretaker-merge", "name": "caretaker-merge", "description": "Merge candidate engine for caretaker"}
+  ],
+  "plugins": [
+    {
+      "type": "cargo-workspace"
+    }
+  ],
+  "labels": {
+    "autorelease:pending": false
+  }
+}

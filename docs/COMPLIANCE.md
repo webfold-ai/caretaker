@@ -716,13 +716,139 @@ Plus two implementations:
   to S3, then delete the local file
 - `benchmarks/retention_apply.sh` — S3 lifecycle policy with 7-year
   object lock
+- `caretaker-evidence/src/verify.rs` — offline signature verification
+  helper (`Verifier`) for operators and auditors
+- `caretakerctl evidence verify <log> --keys-dir <pem-dir>` — exit-2 on
+  any defect; trusted public keys live as `keys/<signing_key_id>.pem`
 
-### 11.4 Phase 3
+### 11.4 Audit-log signature verification
+
+Every event is signed at emit time with an ED25519 key whose id
+(`ed25519:<blake3-prefix>`) is recorded on each line. Operators
+publish the trusted public keys as `keys/<id>.pem` in the same
+directory an auditor pulls; verification is then:
+
+```bash
+$ caretakerctl evidence verify audit-2026-01.jsonl --keys-dir ./keys
+audit log verification: 12453 inspected, 12453 verified, 0 errors
+observed key ids:
+  - ed25519:5b1e2c4f9d7a
+```
+
+Defects (parse errors, unknown `signing_key_id`, signature mismatch)
+each exit non-zero with a per-line diagnostic. The helper is
+transport-free (`BufRead`) and reusable for any JSONL stream that
+contains `SignedEvidence` records (file, network, in-memory).
+
+### 11.5 Compliance report generator
+
+`benchmarks/compliance_report.sh` reads the JSONL stream and emits a
+Markdown report that maps to §3 and to the controls in §6/§7/§8/§9:
+
+```bash
+$ benchmarks/compliance_report.sh \
+    --file /var/log/caretaker/evidence.jsonl \
+    --since 2025-01-01 \
+    --keys-dir /etc/caretaker/keys/ \
+    --out reports/2025-Q1.md
+```
+
+The report covers: §3.1 rank-0 gate pass rates, §3.2 authorizer deny
+counts per principal, §3.3 hot threat-intel rejection styles, §3.7
+merge attempts grouped by tier, §3.10 reconcile-tick count, and the
+set of observed signing-key ids (sanity check that no rogue key was
+used during the window). The `--keys-dir` flag invokes
+`caretakerctl evidence verify` first and refuses to emit the report
+if signatures don't verify. The script's jq/python fallback path is
+tested in `caretaker-evidence/tests/compliance_report.rs`.
+
+### 11.5 Phase 3
 
 - Real-time alerting: a SIEM (Splunk/Datadog) consumer of the JSONL
-  stream
+  stream (see §11.6 for the integration contract)
 - Quarterly external audit: walk the evidence store, produce the
   report per §10
+
+### 11.6 SIEM integration contract
+
+Caretaker's evidence stream is the canonical event ledger for every
+PCI-DSS, ISO 27001/9001/42001, and SOC 2 control in §3. Phase-3 audit
+practice is to subscribe a SIEM (Splunk, Datadog, Elastic, Sumo
+Logic) to the stream in real time and to correlate it with
+infrastructure telemetry. The integration is intentionally minimal
+so any of the four SIEMs above can plug in without code changes.
+
+**Transport.** The recommended transport is **AWS S3 + SNS/SQS**.
+The evidence pipeline emits `s3:GetObject` notifications when new
+JSONL files land; the SIEM consumes the file + the SNS pointer and
+parses each line as a `SignedEvidence` record. This avoids locking
+caretaker's hot path to a single SIEM vendor and gives the auditor
+the same raw files the SIEM ingested (so the two cannot drift).
+
+**Allowed queryable fields** (the SIEM MUST index every one of them):
+
+| SIEM field | Source | Notes |
+|---|---|---|
+| `timestamp` | `ts` field of each event | UTC, ISO 8601 |
+| `event_kind` | `kind` enum tag | One of the ten documented kinds |
+| `principal` | where present (AuthorizerVerdict, MergeAttempt, Redaction) | always pre-redacted |
+| `tenant_id` | where present | UUIDv7-style |
+| `repository_id` | where present | `forge/namespace/name` |
+| `decision` | where present (`allow`/`deny`) | `AuthorizerVerdict`, `MergeAttempt`, `ThreatIntelRejection` |
+| `tier` | where present | `tier-0` / `tier-1` / `tier-2` / `tier-3` |
+| `signing_key_id` | top-level on each line | the ED25519 id that signed this event |
+| `signature` | top-level on each line | hex-encoded ED25519 signature |
+| `merkle_root` | top-level on each line | blake3 chain hash (Phase 2) |
+
+**Mandatory alerts.** The SIEM MUST fire on each of these conditions.
+Each maps to a control in §3 and produces an entry in
+`docs/alerts/`:
+
+| Alert | Trigger | Sev | Compliance control |
+|---|---|---|---|
+| `ti-permit-t0` | an `Action::Merge` is `allow`-ed on a Tier-0 repository without `human_review_required: true` in `principal` | critical | §3.7, PCI Req 7 |
+| `authz-burst` | ≥ 5 `AuthorizerVerdict` `deny` events in 60s for the same `principal` | high | §3.2, SOC 2 CC7.3 |
+| `path-guard-storm` | ≥ 10 `ThreatIntelRejection::InvalidPath` in 5 min from any source IP | high | §3.3, PCI Req 11 |
+| `gate-fail-cycle` | ≥ 3 `Rank0Gate` events with `result=fail` for the same `gate` within an hour | high | §3.1, ISO 27001 A.8.32 |
+| `token-leak-probe` | a `RedactionEvent` whose `shape` is `bearer_token` (i.e., a value shaped like a bearer token made it to the redaction layer, instead of being redacted upstream) | critical | §3.8, PCI Req 3 |
+| `cross-region-drift` | the cross-region evidence replication's last successful sync is older than the SIEM's `SLA` threshold (default: 15 min) | medium | §5.5, SOC 2 CC7.2 |
+
+The drift checker is `benchmarks/replication_drift_check.sh` (cron every
+15 min; tests in `caretaker-evidence/tests/replication_drift_check.rs`).
+The S3 layout + cross-region replication is fully defined in
+`infra/evidence-retention.tf` with object-lock on both primary and
+secondary buckets.
+| `signing-key-rotate` | a new `signing_key_id` appears in the SIEM that's NOT in the `keys/` registry (configured as `keys_dir` for `caretakerctl evidence verify`) | critical | §11.4, ISO 27001 A.8.24 |
+| `inventory-t0-bypass` | `--strict-tier0` was disabled at daemon startup (logs `inventory loaded but --strict-tier0 is off`) | medium | §18, PCI Req 7 |
+
+**Retention.** The SIEM MUST retain events for at least 13 months
+(tier-aware overrides in §3 allow 7 years for Tier-0). Cold storage
+of the raw JSONL in S3 is authoritative; the SIEM's index is a
+derived view and is permitted to drop granularity below 1 second.
+
+**Verifying the SIEM.** Each quarter, run
+`caretakerctl evidence verify <siem-export.jsonl> --keys-dir keys/`
+against a SIEM-exported JSONL to confirm the SIEM is reading the
+audit log byte-for-byte. Any deviation between SIEM events and the
+raw JSONL triggers a `siem-drift` ticket for the operator.
+
+**Reference deployment (Datadog + S3).** A working minimum:
+
+```hcl
+# infra/siem-datadog.tf — the file uploaded to platform-iac as part
+# of the SIEM rollout.
+module "siem_datadog" {
+  source  = "twn-modules/siem/datadog"
+  version = "0.1.0"
+  ingest_bucket = module.evidence_s3.bucket
+  sns_topic_arn = aws_sns_topic.evidence.id
+  alert_pager   = var.pagerduty_critical
+}
+```
+
+The integration MUST be tested end-to-end in the same way as the rest
+of the rank-0 gates: `make siem-test` cuts a fake event, ingests it
+via the SIEM, queries back, and asserts the round-trip.
 
 ## 12. Sprint cadence (per the QMS)
 
@@ -949,13 +1075,41 @@ This spec is **production-ready** when:
 |---|---|---|---|
 | Implement `caretaker-evidence` crate (§11.1) | engineer | 1 day | unblocks every framework |
 | Wire evidence into existing code (§11.2) | engineer | 1 day | enables evidence stream |
-| Write auditor-facing `caretakerctl evidence` subcommand | engineer | 0.5 day | unblocks §10 |
+| Expose signed evidence stream and retention endpoints | engineer | 0.5 day | unblocks §10 |
 | Set up S3 evidence bucket + lifecycle policy | platform | 0.5 day | unblocks §11.3 |
 | Internal walkthrough (a "dry-run audit") | yokoszn + QSA candidate | 1 day | catches gaps before external audit |
 | External audit (PCI-DSS QSA + ISO 27001 + ISO 42001 + SOC 2) | yokoszn | 3 months | production sign-off |
 | ISO 9001 audit | yokoszn | 2 months | can run in parallel |
 
-## 18. Open questions for yokoszn
+## 18. Production config-layer protection
+
+The daemon now supports an inventory-backed Tier-0 startup deny:
+
+```sh
+caretakerd run \
+  --inventory /etc/caretaker/inventory.json \
+  --strict-tier0
+```
+
+`inventory.json` is a controlled, integrity-protected deployment artifact whose
+`repositories` entries identify `forge`, `instance`, `namespace`, `name`, and
+`tier` (`tier-0` through `tier-3`). Before registering any forge adapter,
+`caretakerd` compares Tier-0 entries against configured forge credentials. A
+matching credentialed path causes startup to fail and names the affected
+repositories. This prevents a Tier-0 token from entering the process even for
+non-merge operations such as comments, branches, statuses, or pushes.
+
+The check is deliberately opt-in during Phase 1 for backwards compatibility;
+production deployments MUST set both `--inventory` and `--strict-tier0` (or the
+corresponding `CARETAKER_INVENTORY` and `CARETAKER_STRICT_TIER0` environment
+variables). The runtime authorizer remains an independent defense-in-depth
+control.
+
+The example schema is at `etc/inventory.example.json`. The implementation and
+startup tests are in `caretaker-inventory/src/config.rs` and
+`caretakerd/src/main.rs`.
+
+## 19. Open questions for yokoszn
 
 1. Do we want an **annual external pen-test** in addition to the rank-0
    gates? (Recommended yes; ~$50k/year.)
@@ -964,10 +1118,8 @@ This spec is **production-ready** when:
    all five to avoid duplicated control work.)
 3. Do we have an **internal audit** function separate from yokoszn?
    (Required for ISO 27001 + ISO 9001; recommended for SOC 2.)
-4. Do we want **Tier-0 deny enforcement at the daemon config layer** in
-   addition to the authorizer? (Current: Authorizer refuses. Phase 2:
-   also refuse to even load the config if Tier-0 has bot credentials
-   configured.)
+4. Has the QSA confirmed Stripe's reduced PCI scope and the exact
+   repositories that must remain Tier-0?
 5. Are there any **cross-region audit-log replication** requirements?
    (Currently: single-region stdout JSONL. For Phase-3 multi-region:
    need separate append-only buckets with cross-region replication.)

@@ -54,6 +54,8 @@ use thiserror::Error;
 use tracing::{error, instrument};
 
 /// Where evidence events land.
+pub mod verify;
+
 pub trait EventSink: Send + Sync {
     /// Called once per event. Sinks that fail internally log via
     /// `tracing::error!`; the daemon never blocks on sink failures.
@@ -414,6 +416,17 @@ pub enum EvidenceEvent {
 
     /// §3.10: reconciliation tick.
     ReconcileTick(ReconcileTickResult),
+
+    /// §3.11: artifact published through the conduit artifact server
+    /// (Plannotator-compatible). Records who, what, where — never the
+    /// artifact body (that's already content-addressed by sha256 in
+    /// the kvlog blob store; the audit only needs the pointer + intent).
+    ArtifactPublished(ArtifactPublishedEvent),
+
+    /// §3.12: OpenSSF Scorecard compliance action. Records what the
+    /// profile ensured on which repo (file writes + ruleset upsert +
+    /// measured score) — asset digests only, never file contents.
+    OssfCompliance(OssfComplianceEvent),
 }
 
 // ---------- event payload schemas ----------
@@ -508,6 +521,30 @@ pub struct WebhookDeliveryEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactPublishedEvent {
+    pub ts: DateTime<Utc>,
+    /// Conduit artifact server's artifact ID (content-addressed by sha256).
+    pub artifact_id: String,
+    /// Project the artifact was published under.
+    pub project_id: String,
+    /// Human-readable artifact name (typically the file basename).
+    pub name: String,
+    /// Tags applied at publish time (empty Vec is fine).
+    pub tags: Vec<String>,
+    /// sha256 of the published artifact body — the same key that's now
+    /// the content-addressed handle for the kvlog blob and (if in a git
+    /// repo) the refs/memoryfold/checkpoints/<sha256> ref.
+    pub sha256: String,
+    /// Bytes of the published artifact (matches the file size).
+    pub bytes: u64,
+    /// Who published (caller subject / agent id / "local" for CLI).
+    pub author: String,
+    /// Optional — the agent session that published (if known).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MergeAttemptEvent {
     pub ts: DateTime<Utc>,
     pub principal: String,
@@ -571,6 +608,30 @@ pub struct ReconcileTickResult {
     pub duration_ms: u64,
 }
 
+/// §3.12: OpenSSF Scorecard compliance action. Carries **paths and
+/// digests only** — never workflow contents, never tokens.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OssfComplianceEvent {
+    pub ts: DateTime<Utc>,
+    /// Forge provider kind (`github` / `gitlab` / `gitea`).
+    pub provider: String,
+    /// `owner/repo` on the provider.
+    pub repository: String,
+    /// Profile name applied (`ossf-full` / `ossf-core`).
+    pub profile: String,
+    /// Paths the profile ensured (written or already identical).
+    pub files: Vec<String>,
+    /// Whether the default-branch ruleset was upserted.
+    pub ruleset_upserted: bool,
+    /// Ruleset name as upserted, when applicable.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub ruleset_name: Option<String>,
+    /// Scorecard score measured at apply/report time, when the repo is
+    /// public and the scorecard API answered (0-100 scale / 10).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub scorecard_score: Option<f64>,
+}
+
 // ---------- the global sink + helper API ----------
 
 static GLOBAL_SINK: Mutex<Option<Arc<dyn EventSink>>> = Mutex::new(None);
@@ -624,6 +685,8 @@ impl EvidenceEvent {
             EvidenceEvent::RedactionEvent(_) => "redaction",
             EvidenceEvent::BenchResult(_) => "bench",
             EvidenceEvent::ReconcileTick(_) => "reconcile_tick",
+            EvidenceEvent::ArtifactPublished(_) => "artifact_published",
+            EvidenceEvent::OssfCompliance(_) => "ossf_compliance",
         }
     }
 }

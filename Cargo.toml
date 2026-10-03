@@ -22,7 +22,10 @@ members = [
     "caretaker-review",
     "caretaker-reviewd",
     "caretaker-bench",
+    "caretaker-ossf",
+    "caretaker-bump",
 ]
+exclude = ["vendor/invokr"]
 
 [workspace.package]
 version = "0.1.0"

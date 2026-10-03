@@ -45,6 +45,7 @@ use tracing::instrument;
 
 use caretaker_cargo::manifest::{apply_edit, parse_document, DependencyEdit, DependencySection};
 use caretaker_cargo::runner::{CargoRunner, CommandOutput, RunnerOptions};
+use caretaker_cargo::schedule::{ScheduleError, ScheduledJob, Scheduler};
 use caretaker_cargo::worktree::Worktree;
 use caretaker_cargo::CargoError;
 use caretaker_domain::{
@@ -55,6 +56,8 @@ use caretaker_planner::PlanGroup;
 
 #[derive(Debug, Error)]
 pub enum WorkerError {
+    #[error("schedule: {0}")]
+    Schedule(#[from] ScheduleError),
     #[error("policy violation: {tool} argv {argv:?} is not allowed by any declared prefix")]
     PolicyViolation { tool: String, argv: Vec<String> },
 
@@ -210,6 +213,21 @@ impl Default for Worker {
 }
 
 impl Worker {
+    /// Register the three recurring maintenance jobs for one repository.
+    /// Invokr owns the clock and retries; the endpoint names must be
+    /// provisioned in the same Invokr workspace before this call.
+    #[instrument(skip(self, scheduler))]
+    pub async fn schedule_maintenance(
+        &self,
+        scheduler: &dyn Scheduler,
+        repository_id: &RepositoryId,
+    ) -> WorkerResult<()> {
+        for job in ScheduledJob::maintenance_defaults(repository_id) {
+            scheduler.schedule(&job).await?;
+        }
+        Ok(())
+    }
+
     pub fn new() -> Self {
         Self {
             runner: CargoRunner::new(RunnerOptions::default()),
@@ -284,6 +302,45 @@ impl Worker {
             cargo_check_output: None,
             created_at: Utc::now(),
         })
+    }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Debug, Default)]
+    struct RecordingScheduler(Mutex<Vec<ScheduledJob>>);
+
+    #[async_trait::async_trait]
+    impl Scheduler for RecordingScheduler {
+        async fn schedule(&self, job: &ScheduledJob) -> Result<(), ScheduleError> {
+            self.0.lock().unwrap().push(job.clone());
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn maintenance_schedules_are_complete_and_stable() {
+        let mock = RecordingScheduler::default();
+        let repository = RepositoryId("repo_example".to_owned());
+        Worker::new()
+            .schedule_maintenance(&mock, &repository)
+            .await
+            .unwrap();
+        Worker::new()
+            .schedule_maintenance(&mock, &repository)
+            .await
+            .unwrap();
+        let jobs = mock.0.lock().unwrap();
+        assert_eq!(jobs.len(), 6);
+        assert_eq!(&jobs[..3], &jobs[3..]);
+        assert_eq!(
+            jobs.iter().take(3).map(|job| job.kind).collect::<Vec<_>>(),
+            caretaker_cargo::schedule::MaintenanceJob::ALL
+        );
+        assert!(jobs.iter().all(|job| job.endpoint.contains(repository.as_str())));
     }
 }
 

@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 caretaker-domain = { path = "../caretaker-domain" }
+async-trait = { workspace = true }
+reqwest = { workspace = true }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
