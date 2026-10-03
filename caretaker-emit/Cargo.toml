@@ -1,0 +1,26 @@
+[package]
+name = "caretaker-emit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Single-source emit helper for caretaker's HMAC-signed evidence pipeline. Signs and POSTs an event to caretakerd; the canonical body is what the receiver's HMAC verifies against."
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# Canonical JSON body via serde_json with insertion-order preservation.
+# Field order is deterministic, so caretakerd's HMAC verifies against
+# exactly the bytes we sent.
+serde_json = { workspace = true, features = ["preserve_order"] }
+# HTTP POST to caretakerd's endpoint
+reqwest = { workspace = true }
+# HMAC-SHA256 over the canonical body
+hmac = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+chrono = { workspace = true }
+# Error type -- anyhow for ease of use; consumers can downcast if needed.
+anyhow = { workspace = true }

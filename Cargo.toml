@@ -24,6 +24,8 @@ members = [
     "caretaker-bench",
     "caretaker-ossf",
     "caretaker-bump",
+    "caretaker-emit",
+    "caretaker-harness",
 ]
 exclude = ["vendor/invokr"]
 
