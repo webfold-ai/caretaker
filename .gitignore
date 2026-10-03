@@ -33,3 +33,7 @@ scratch/
 # Test fixtures that should never reach origin
 fixtures/private/
 vendor/
+
+# caretakers-bump scratch output
+plan.json
+evidence.jsonl
