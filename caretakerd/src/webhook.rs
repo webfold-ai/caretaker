@@ -320,7 +320,11 @@ mod hmac_negative {
         // satisfied by a router that rejects everything.
         let h = Harness::start("test-webhook-secret").await;
         let r = h
-            .post("delivery-ok-1", PING_BODY, &sign("test-webhook-secret", PING_BODY))
+            .post(
+                "delivery-ok-1",
+                PING_BODY,
+                &sign("test-webhook-secret", PING_BODY),
+            )
             .await;
         assert_eq!(r.status(), 200, "valid signature must be accepted");
         assert!(
@@ -346,8 +350,7 @@ mod hmac_negative {
             .await;
         assert_eq!(r.status(), 401, "signature/body mismatch must be refused");
         assert_eq!(
-            r.body,
-            "signature verification failed",
+            r.body, "signature verification failed",
             "the refusal body must not leak why"
         );
         assert_eq!(h.state.deliveries(), 0, "nothing may be acknowledged");
@@ -428,7 +431,11 @@ mod hmac_negative {
             .await;
         assert_eq!(forged.status(), 401);
         let good = h
-            .post("delivery-retry-1", PING_BODY, &sign("test-webhook-secret", PING_BODY))
+            .post(
+                "delivery-retry-1",
+                PING_BODY,
+                &sign("test-webhook-secret", PING_BODY),
+            )
             .await;
         assert_eq!(good.status(), 200, "genuine retry must be accepted");
         assert_eq!(h.state.deliveries(), 1);
@@ -441,7 +448,9 @@ mod hmac_negative {
         // Fail closed: with no secret configured the adapter must reject
         // even a signature that is "correct" for the empty key.
         let h = Harness::start("").await;
-        let r = h.post("delivery-no-secret-1", PING_BODY, &sign("", PING_BODY)).await;
+        let r = h
+            .post("delivery-no-secret-1", PING_BODY, &sign("", PING_BODY))
+            .await;
         assert_eq!(r.status(), 401, "an unconfigured secret must refuse all");
         assert_eq!(h.state.deliveries(), 0);
     }
@@ -465,7 +474,9 @@ mod hmac_negative {
         // CURRENT behaviour so that landing a minimum-length guard turns
         // it red and the change is deliberate rather than silent.
         let h = Harness::start("x").await;
-        let r = h.post("delivery-short-secret-1", PING_BODY, &sign("x", PING_BODY)).await;
+        let r = h
+            .post("delivery-short-secret-1", PING_BODY, &sign("x", PING_BODY))
+            .await;
         assert_eq!(r.status(), 200, "documents the absent min-length guard");
     }
 
@@ -485,11 +496,7 @@ mod hmac_negative {
         // Same captured body + signature, brand-new delivery id: there is
         // no age check to reject this on.
         let late = h.post("delivery-skew-fresh-2", PING_BODY, &sig).await;
-        assert_eq!(
-            late.status(),
-            200,
-            "documents the absent timestamp/skew window"
-        );
+        assert_eq!(late.status(), 200, "documents the absent timestamp/skew window");
         assert_eq!(h.state.deliveries(), 2);
     }
 
@@ -546,12 +553,7 @@ mod tests_support {
             });
 
             let state = Arc::new(WebhookState::with_threat_intel(
-                crate::threats::ThreatIntel::new(
-                    std::time::Duration::from_secs(3600),
-                    65_536,
-                    256,
-                    50.0,
-                ),
+                crate::threats::ThreatIntel::new(std::time::Duration::from_secs(3600), 65_536, 256, 50.0),
                 event_queue,
             ));
             let tenant = TenantId::generate();
@@ -584,12 +586,7 @@ mod tests_support {
             self.send(delivery_id, body, None).await
         }
 
-        async fn send(
-            &self,
-            delivery_id: &str,
-            body: &str,
-            signature: Option<&str>,
-        ) -> TestResponse {
+        async fn send(&self, delivery_id: &str, body: &str, signature: Option<&str>) -> TestResponse {
             let client = reqwest::Client::new();
             let mut req = client
                 .post(format!("{}/webhooks/{PATH}", self.base_url))
