@@ -371,11 +371,16 @@ mod hmac_negative {
     async fn signature_with_a_single_flipped_nibble_is_rejected() {
         let h = Harness::start("test-webhook-secret").await;
         let good = sign("test-webhook-secret", PING_BODY);
-        // Flip the first hex digit only — the attacker keeps the length and
-        // the `sha256=` prefix, so only a real comparison can catch this.
-        let first = good.as_bytes()[0];
-        let flipped = if first == b'0' { "1" } else { "0" };
-        let tampered = format!("{flipped}{}", &good[1..]);
+        // Flip the LAST hex digit of the digest — the attacker keeps the
+        // `sha256=` prefix and the 64-char length, so only a real
+        // comparison can catch this.
+        let last = good.as_bytes()[good.len() - 1];
+        let flipped = if last == b'0' { '1' } else { '0' };
+        let mut tampered = good.clone();
+        tampered.pop();
+        tampered.push(flipped as char);
+        assert!(tampered.starts_with("sha256="), "prefix must survive");
+        assert_eq!(tampered.len(), good.len(), "length must survive");
         let r = h.post("delivery-bad-sig-3", PING_BODY, &tampered).await;
         assert_eq!(r.status(), 401, "one-nibble difference must be refused");
         assert_eq!(h.state.deliveries(), 0);
