@@ -273,7 +273,7 @@ mod tests {
             TenantId::generate(),
             "https://api.github.com",
             "test-bearer",
-            "test-webhook-secret",
+            "0123456789abcdef0123456789abcdef",
         ));
         s.register(&path, TenantId::generate(), adapter);
         assert_eq!(s.deliveries(), 0);
@@ -318,12 +318,12 @@ mod hmac_negative {
     async fn correctly_signed_delivery_is_accepted() {
         // The control. Without it, "rejected" assertions below could be
         // satisfied by a router that rejects everything.
-        let h = Harness::start("test-webhook-secret").await;
+        let h = Harness::start("0123456789abcdef0123456789abcdef").await;
         let r = h
             .post(
                 "delivery-ok-1",
                 PING_BODY,
-                &sign("test-webhook-secret", PING_BODY),
+                &sign("0123456789abcdef0123456789abcdef", PING_BODY),
             )
             .await;
         assert_eq!(r.status(), 200, "valid signature must be accepted");
@@ -339,13 +339,13 @@ mod hmac_negative {
 
     #[tokio::test]
     async fn signature_over_a_different_body_is_rejected() {
-        let h = Harness::start("test-webhook-secret").await;
+        let h = Harness::start("0123456789abcdef0123456789abcdef").await;
         // Signature is valid, but for a body the attacker substituted.
         let r = h
             .post(
                 "delivery-bad-sig-1",
                 r#"{"zen":"tampered"}"#,
-                &sign("test-webhook-secret", PING_BODY),
+                &sign("0123456789abcdef0123456789abcdef", PING_BODY),
             )
             .await;
         assert_eq!(r.status(), 401, "signature/body mismatch must be refused");
@@ -358,12 +358,12 @@ mod hmac_negative {
 
     #[tokio::test]
     async fn signature_from_the_wrong_secret_is_rejected() {
-        let h = Harness::start("test-webhook-secret").await;
+        let h = Harness::start("0123456789abcdef0123456789abcdef").await;
         let r = h
             .post(
                 "delivery-bad-sig-2",
                 PING_BODY,
-                &sign("attacker-guessed-secret", PING_BODY),
+                &sign("abcdefabcdefabcdefabcdefabcdefabcdefab", PING_BODY),
             )
             .await;
         assert_eq!(r.status(), 401, "wrong-secret signature must be refused");
@@ -372,8 +372,8 @@ mod hmac_negative {
 
     #[tokio::test]
     async fn signature_with_a_single_flipped_nibble_is_rejected() {
-        let h = Harness::start("test-webhook-secret").await;
-        let good = sign("test-webhook-secret", PING_BODY);
+        let h = Harness::start("0123456789abcdef0123456789abcdef").await;
+        let good = sign("0123456789abcdef0123456789abcdef", PING_BODY);
         // Flip the LAST hex digit of the digest — the attacker keeps the
         // `sha256=` prefix and the 64-char length, so only a real
         // comparison can catch this.
@@ -391,7 +391,7 @@ mod hmac_negative {
 
     #[tokio::test]
     async fn missing_signature_header_is_rejected() {
-        let h = Harness::start("test-webhook-secret").await;
+        let h = Harness::start("0123456789abcdef0123456789abcdef").await;
         let r = h.post_without_signature("delivery-no-sig-1", PING_BODY).await;
         assert_eq!(r.status(), 401, "an unsigned delivery must be refused");
         assert_eq!(h.state.deliveries(), 0);
@@ -401,8 +401,8 @@ mod hmac_negative {
 
     #[tokio::test]
     async fn replayed_delivery_id_is_rejected() {
-        let h = Harness::start("test-webhook-secret").await;
-        let sig = sign("test-webhook-secret", PING_BODY);
+        let h = Harness::start("0123456789abcdef0123456789abcdef").await;
+        let sig = sign("0123456789abcdef0123456789abcdef", PING_BODY);
         let first = h.post("delivery-replay-1", PING_BODY, &sig).await;
         assert_eq!(first.status(), 200, "first delivery is legitimate");
         assert_eq!(h.state.deliveries(), 1);
@@ -421,12 +421,12 @@ mod hmac_negative {
     async fn a_refused_delivery_releases_its_id_for_a_genuine_retry() {
         // Fail-closed on the signature must not poison the replay guard:
         // the forge's real retry of the same id has to be able to land.
-        let h = Harness::start("test-webhook-secret").await;
+        let h = Harness::start("0123456789abcdef0123456789abcdef").await;
         let forged = h
             .post(
                 "delivery-retry-1",
                 PING_BODY,
-                &sign("attacker-guessed-secret", PING_BODY),
+                &sign("abcdefabcdefabcdefabcdefabcdefabcdefab", PING_BODY),
             )
             .await;
         assert_eq!(forged.status(), 401);
@@ -434,7 +434,7 @@ mod hmac_negative {
             .post(
                 "delivery-retry-1",
                 PING_BODY,
-                &sign("test-webhook-secret", PING_BODY),
+                &sign("0123456789abcdef0123456789abcdef", PING_BODY),
             )
             .await;
         assert_eq!(good.status(), 200, "genuine retry must be accepted");
@@ -463,21 +463,47 @@ mod hmac_negative {
         assert_eq!(h.state.deliveries(), 0);
     }
 
-    // --- negative 4/5: clock skew and short secret (KNOWN GAPS) -----------
+    // --- negative 4/5: short secret and clock skew ------------------------
+
+    /// 31 bytes — one below `MIN_WEBHOOK_SECRET_BYTES`.
+    const SHORT_SECRET: &str = "0123456789abcdef0123456789abcde";
+    /// Exactly `MIN_WEBHOOK_SECRET_BYTES`.
+    const MINIMUM_SECRET: &str = "0123456789abcdef0123456789abcdef";
 
     #[tokio::test]
-    async fn short_secret_is_accepted_today_known_gap() {
-        // DOCUMENTED GAP, not an endorsement. `verify_signature` guards
-        // only `webhook_secret.is_empty()`; there is no minimum-length
-        // check, so a 1-byte secret is a live configuration. Replay and
-        // rate-limit guards are the only defence left. This test pins the
-        // CURRENT behaviour so that landing a minimum-length guard turns
-        // it red and the change is deliberate rather than silent.
-        let h = Harness::start("x").await;
+    async fn a_31_byte_secret_is_refused_even_with_a_correct_signature() {
+        // Fail closed. A secret one byte under the 32-byte minimum is
+        // guessable, so accepting a correct signature under it accepts
+        // every forged delivery too. The daemon must answer exactly like
+        // the bad-signature path: 401, nothing persisted.
+        assert_eq!(SHORT_SECRET.len(), 31);
+        let h = Harness::start(SHORT_SECRET).await;
         let r = h
-            .post("delivery-short-secret-1", PING_BODY, &sign("x", PING_BODY))
+            .post(
+                "delivery-short-secret-1",
+                PING_BODY,
+                &sign(SHORT_SECRET, PING_BODY),
+            )
             .await;
-        assert_eq!(r.status(), 200, "documents the absent min-length guard");
+        assert_eq!(r.status(), 401, "a sub-minimum secret must be refused");
+        assert_eq!(h.state.deliveries(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_32_byte_secret_still_verifies_a_valid_signature() {
+        // The boundary: exactly at the minimum nothing changes — a valid
+        // signature under an adequate secret is accepted as before.
+        assert_eq!(MINIMUM_SECRET.len(), 32);
+        let h = Harness::start(MINIMUM_SECRET).await;
+        let r = h
+            .post(
+                "delivery-minimum-secret-1",
+                PING_BODY,
+                &sign(MINIMUM_SECRET, PING_BODY),
+            )
+            .await;
+        assert_eq!(r.status(), 200, "a 32-byte secret must verify");
+        assert_eq!(h.state.deliveries(), 1);
     }
 
     #[tokio::test]
@@ -489,8 +515,8 @@ mod hmac_negative {
         // later is the delivery-id replay guard
         // (`delivery_replayed_delivery_id_is_rejected`), and a replay
         // under a FRESH delivery id is not detected at all.
-        let h = Harness::start("test-webhook-secret").await;
-        let sig = sign("test-webhook-secret", PING_BODY);
+        let h = Harness::start("0123456789abcdef0123456789abcdef").await;
+        let sig = sign("0123456789abcdef0123456789abcdef", PING_BODY);
         let first = h.post("delivery-skew-fresh-1", PING_BODY, &sig).await;
         assert_eq!(first.status(), 200);
         // Same captured body + signature, brand-new delivery id: there is

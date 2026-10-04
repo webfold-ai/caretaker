@@ -30,6 +30,18 @@ pub use error::ForgeError;
 /// Maximum compressed source archive size accepted from a forge.
 pub const MAX_REPOSITORY_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
 
+/// Minimum length, in bytes, of a configured shared webhook secret.
+///
+/// Inbound webhook verification FAILS CLOSED for any configured secret
+/// shorter than this, even when the presented signature/token would
+/// otherwise match — a one-byte secret is guessable, so accepting it is
+/// equivalent to accepting every delivery. This mirrors the outbound
+/// side: `caretaker_emit::sign` refuses to sign with a secret shorter
+/// than 32 bytes. `caretaker-emit` has no dependency on `caretaker-forge`,
+/// so the constant is declared once here (the shared forge crate all
+/// adapters already depend on) and mirrored by emit.
+pub const MIN_WEBHOOK_SECRET_BYTES: usize = 32;
+
 /// Read a forge response body with a hard memory bound.
 pub async fn read_bounded_archive(mut response: reqwest::Response) -> Result<bytes::Bytes, ForgeError> {
     if response
