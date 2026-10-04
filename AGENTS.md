@@ -62,6 +62,13 @@ over-ride convention everywhere else.
 | `cargo test --workspace --quiet` | Yes |
 | `cargo deny check advisories` | Yes |
 
+**Regression (test recursion).** `benchmarks/collect_evidence.sh` runs
+`cargo test --workspace`, which ran the `scripts_emit_compatible_jsonl` test, which
+ran that script again — unbounded recursion. The script now exports
+`CARETAKER_EVIDENCE_NESTED=1` before every cargo call and takes a nested-skip path;
+**the `cargo test --workspace --quiet` gate command above MUST complete without
+`--skip scripts_emit_compatible_jsonl`.**
+
 ## Floor (rank 0)
 
 Never edit/write anything whose path contains `.env`, `.pem`, `.key`, `.p12`,
