@@ -125,7 +125,7 @@ the only defence.
 `webhook_secret.is_empty()`; there is no minimum-length check, so a 1-byte secret
 is a live configuration. `short_secret_is_accepted_today_known_gap` pins that.
 
-### NOT DONE: the 16-byte minimum secret change
+### SUPERSEDED (see §8): the minimum secret length guard has since landed
 
 **A 16-byte (or any) minimum-secret-length guard was NOT implemented.** It was
 raised with the coordinator as a blocking decision (`ask` msg_b817995f36db) and
@@ -208,6 +208,61 @@ runs (killed with SIGTERM, exit 143) before the `--skip` form was used.
 **`benchmarks/collect_evidence.sh:83` has no recursion guard.** Recommend a
 re-entrancy env guard (e.g. bail if already inside the script) so the script
 cannot invoke the suite that invokes the script.
+
+## 8. Addendum: the minimum-secret guard landed at 32 bytes
+
+§4 and the verdict below describe the state at the time that report was written.
+The go/no-go this section was blocked on has since been given, and the guard is
+now implemented in production code.
+
+**Behaviour (small, intended).** `caretaker-forge::MIN_WEBHOOK_SECRET_BYTES = 32`
+is the single declared minimum. Every adapter that uses a shared secret now
+fails closed below it — GitHub `X-Hub-Signature-256`, Gitea `X-Gitea-Signature`
+and GitLab `X-Gitlab-Token` all return the same `ForgeError::WebhookSignature`
+the bad-signature path returns (caretakerd maps both to 401) even when the
+presented signature or token is byte-correct. The empty-secret refusal is
+unchanged. One length-only warning is logged at adapter construction (GitHub,
+GitLab) or first use (Gitea, where the secret arrives per request); the value is
+never logged. No clock-skew check was added —
+`webhook_signatures_carry_no_timestamp_known_gap` is untouched.
+
+**Why 32, not 16:** `caretaker-emit/src/lib.rs:253` already refuses to *sign*
+with a secret under 32 bytes. The inbound path now matches that outbound bound
+rather than inventing a second number. `caretaker-emit` has no dependency on
+`caretaker-forge`, so emit keeps its own literal and the constant is declared in
+the shared crate all three adapters already depend on.
+
+**Tests replaced/added.** `short_secret_is_accepted_today_known_gap` is replaced
+by `a_31_byte_secret_is_refused_even_with_a_correct_signature` (401, zero
+deliveries persisted) and `a_32_byte_secret_still_verifies_a_valid_signature`
+(200, one delivery). The same refusal/acceptance pair was added to the Gitea and
+GitLab adapter unit tests. **Mutation control:** deleting the three length guards
+turned exactly those four refusal tests RED
+(`caretaker-forge-github tests::a_31_byte_secret_is_refused_even_with_a_correct_signature`,
+`caretaker-forge-gitea …`, `caretaker-forge-gitlab tests::a_31_byte_secret_is_refused_even_with_a_correct_token`,
+`caretakerd webhook::hmac_negative::a_31_byte_secret_is_refused_even_with_a_correct_signature`);
+restoring them returned all of them to GREEN.
+
+**Fixtures lengthened** (all were shorter than 32 bytes and reached a verification
+path): `caretakerd/src/webhook.rs` `test-webhook-secret` (15 sites) and
+`attacker-guessed-secret` (2 sites — lengthened so the wrong-secret test still
+exercises a length-valid mismatch rather than tripping the new guard),
+`caretaker-forge-github` `shared-secret` (3 sites),
+`caretaker-forge-gitlab` `right` in `verify_token_accepts_only_matching_string`,
+and `caretaker-forge-gitea` `b"super-secret"` / `b"wrong-secret"` in
+`signature_round_trip`. Deliberately left short because they never reach a
+verification path: `shared-secret-1234` in both adapters' `Debug`-redaction tests
+and `bench-secret-shhh` in `caretaker-bench/benches/bench_webhook.rs`.
+
+**Gate at the time of landing** (rebased onto `13b00d6`, the recursion-guard
+merge): `cargo fmt --all -- --check` = the same 16 pre-existing hunks in the same
+6 files, none in a touched file; `cargo check --workspace --all-targets --quiet`
+= GREEN; `cargo clippy --workspace --all-targets -- -D warnings` = only the four
+pre-existing `caretaker-emit` errors listed in §5; `cargo test --workspace
+--quiet -j2` with **no** `--skip` (the §6 recursion guard has landed) = GREEN;
+`cargo deny check advisories` = the pre-existing `git2` unsound advisories and
+the yanked `yoke-derive`. §6's missing recursion guard is now closed upstream, so
+the `--skip` in §5 is no longer required.
 
 ## 7. Verdict
 
