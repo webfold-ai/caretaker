@@ -216,7 +216,7 @@ fn script_exports_guard_before_inner_cargo_test() {
         .expect("script must check the guard");
     let inner_test = text
         .lines()
-        .position(|l| l.contains("cargo test --workspace"))
+        .position(|l| l.contains("cargo test --workspace --quiet"))
         .expect("script runs the workspace test gate");
 
     assert!(
