@@ -25,11 +25,11 @@ use url::Url;
 
 use caretaker_domain::{
     digest::Digest,
+    evaluation::EvaluationSubject,
     evidence::EvidenceStatus,
     identifier::{GitSha, PatchId, RepositoryId},
-    evaluation::EvaluationSubject,
 };
-use caretaker_verification::{Verifier, VerificationProfile};
+use caretaker_verification::{VerificationProfile, Verifier};
 
 #[derive(Debug, Parser)]
 #[command(name = "caretakerctl", about = "caretaker operator CLI", version)]
@@ -241,7 +241,7 @@ fn main() -> Result<()> {
     let client = reqwest::Client::new();
     match args.cmd {
         Cmd::Info => print_info(),
-Cmd::Inventory { cmd } => rt.block_on(inventory(&client, &args.url, cmd)),
+        Cmd::Inventory { cmd } => rt.block_on(inventory(&client, &args.url, cmd)),
         Cmd::Policy { cmd } => rt.block_on(policy(cmd)),
         Cmd::Evidence { cmd } => evidence(cmd),
         Cmd::Ossf { cmd } => ossf(rt, cmd),

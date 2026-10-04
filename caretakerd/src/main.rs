@@ -1950,7 +1950,7 @@ fn forge_paths_for_deny_check(forge: &RunForgeConfig) -> Vec<(String, ProviderKi
             host,
         ));
     }
-    if forge.github_token.is_some() && forge.github_webhook_secret.is_some() {
+    if github_has_auth_material(forge) {
         out.push((
             forge.github_path.clone(),
             caretaker_domain::ProviderKind::Github,
@@ -1981,10 +1981,9 @@ fn github_instance(base_url: &str) -> String {
     }
 }
 
-/// True when the given forge path has a token + webhook secret
-/// configured. The Tier-0 deny check only fires when the operator
-/// has armed the path with credentials; an unbound route is a
-/// no-op for Tier-0 traffic and stays Allow.
+/// True when the forge path has API authentication material configured.
+/// Include App and OAuth credentials as well as static bearer tokens so
+/// strict Tier-0 startup cannot be bypassed by changing auth methods.
 fn forge_has_credentials(forge: &RunForgeConfig, path: &str) -> bool {
     if path == forge.gitea_path {
         return forge
@@ -1995,19 +1994,30 @@ fn forge_has_credentials(forge: &RunForgeConfig, path: &str) -> bool {
     }
     if path == forge.gitlab_path {
         return forge.gitlab_token.as_deref().is_some_and(|s| !s.is_empty())
-            && forge
-                .gitlab_webhook_secret
+            || forge
+                .gitlab_oauth_client_secret
                 .as_deref()
-                .is_some_and(|s| !s.is_empty());
+                .is_some_and(|s| !s.is_empty())
+            || forge
+                .gitlab_oauth_refresh_token
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+            || forge.gitlab_oauth_refresh_token_file.is_some();
     }
     if path == forge.github_path {
-        return forge.github_token.as_deref().is_some_and(|s| !s.is_empty())
-            && forge
-                .github_webhook_secret
-                .as_deref()
-                .is_some_and(|s| !s.is_empty());
+        return github_has_auth_material(forge);
     }
     false
+}
+
+fn github_has_auth_material(forge: &RunForgeConfig) -> bool {
+    forge.github_token.as_deref().is_some_and(|s| !s.is_empty())
+        || forge.github_app_id.as_deref().is_some_and(|s| !s.is_empty())
+        || forge.github_installation_id.is_some()
+        || forge
+            .github_app_private_key_pem
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
 }
 
 /// Register a Gitea / Forgejo adapter at `gitea_path`. Skips when no
@@ -2675,4 +2685,73 @@ fn tier0_deny_ignores_unconfigured_forge_paths() {
         strict_tier0: true,
     };
     assert!(register_forge_adapter(&state, &forge).is_ok());
+}
+
+fn empty_forge_config() -> RunForgeConfig {
+    RunForgeConfig {
+        inventory: None,
+        strict_tier0: true,
+        gitea_path: "gitea-prod".to_owned(),
+        gitea_tenant: None,
+        gitea_instance: "gitea-prod".to_owned(),
+        gitea_base_url: None,
+        gitea_token: None,
+        gitlab_path: "gitlab-prod".to_owned(),
+        gitlab_tenant: None,
+        gitlab_base_url: None,
+        gitlab_token: None,
+        gitlab_oauth_client_id: None,
+        gitlab_oauth_client_secret: None,
+        gitlab_oauth_refresh_token: None,
+        gitlab_oauth_refresh_token_file: None,
+        gitlab_oauth_redirect_uri: None,
+        gitlab_webhook_secret: None,
+        github_path: "github-prod".to_owned(),
+        github_tenant: None,
+        github_base_url: "https://api.github.com".to_owned(),
+        github_token: None,
+        github_app_id: None,
+        github_installation_id: None,
+        github_app_private_key_pem: None,
+        github_webhook_secret: None,
+    }
+}
+
+#[test]
+fn tier0_deny_refuses_github_app_credentials_at_startup() {
+    let mut forge = empty_forge_config();
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        tmp.path(),
+        r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"Ptyktos","name":"stripe-webhook-handler","tier":"tier-0"}]}"#,
+    )
+    .unwrap();
+    forge.inventory = Some(tmp.path().to_path_buf());
+    forge.github_app_id = Some("app-id".to_owned());
+    forge.github_installation_id = Some(42);
+    forge.github_app_private_key_pem = Some("private-key".to_owned());
+    forge.github_webhook_secret = Some("webhook-secret".to_owned());
+
+    assert!(register_forge_adapter(&webhook::WebhookState::new(), &forge).is_err());
+}
+
+#[test]
+fn tier0_deny_refuses_gitlab_oauth_credentials_at_startup() {
+    let mut forge = empty_forge_config();
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        tmp.path(),
+        r#"{"repositories":[{"forge":"gitlab","instance":"gitlab.example","namespace":"Ptyktos","name":"critical-service","tier":"tier-0"}]}"#,
+    )
+    .unwrap();
+    forge.inventory = Some(tmp.path().to_path_buf());
+    forge.gitlab_base_url = Some("https://gitlab.example".to_owned());
+    forge.gitlab_webhook_secret = Some("webhook-secret".to_owned());
+    forge.gitlab_oauth_client_id = Some("client-id".to_owned());
+    forge.gitlab_oauth_client_secret = Some("client-secret".to_owned());
+    forge.gitlab_oauth_refresh_token = Some("refresh-token".to_owned());
+    forge.gitlab_oauth_redirect_uri =
+        Some("https://caretaker.example/oauth/gitlab/gitlab-prod/callback".to_owned());
+
+    assert!(register_forge_adapter(&webhook::WebhookState::new(), &forge).is_err());
 }

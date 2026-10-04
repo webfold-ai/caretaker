@@ -47,7 +47,7 @@ impl DashboardState {
         Self {
             repositories: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
             last_plan_for_repo: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
-review_queue: Arc::new(parking_lot::RwLock::new(ReviewQueue::default())),
+            review_queue: Arc::new(parking_lot::RwLock::new(ReviewQueue::default())),
             compliance: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
             policy_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -92,7 +92,7 @@ pub fn router(state: DashboardState) -> Router {
         .route("/api/v1/inventory", get(list_inventory))
         .route("/api/v1/repositories/:id", get(get_repository))
         .route("/api/v1/repositories/:id/plan", get(get_last_plan))
-.route("/api/v1/reviews/queue", get(get_review_queue))
+        .route("/api/v1/reviews/queue", get(get_review_queue))
         .route("/api/v1/reviews/results", get(get_review_results))
         .route("/api/v1/reviews/changes/:id", get(get_review_change))
         .route("/api/v1/compliance", get(list_compliance))

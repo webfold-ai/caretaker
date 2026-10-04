@@ -25,6 +25,11 @@ fn script_output_is_parseable_as_evidence_events() {
 
     let output = Command::new("bash")
         .arg(&script_path)
+        // This test validates the script's output schema. Its default mode
+        // launches the workspace test suite, which would recursively run
+        // this same integration test. Rank-0 mode exercises the collector
+        // without nesting another `cargo test --workspace`.
+        .env("CARETAKER_RANK0", "1")
         .env_remove("CARGO_TARGET_DIR")
         .output();
 
