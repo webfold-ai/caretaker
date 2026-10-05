@@ -748,9 +748,7 @@ fn safe_error_message(message: &str) -> bool {
     if m.is_empty() {
         return false;
     }
-    let url_with_userinfo = m
-        .match_indices("://")
-        .any(|(i, _)| m[i + 3..].contains('@'));
+    let url_with_userinfo = m.match_indices("://").any(|(i, _)| m[i + 3..].contains('@'));
     !url_with_userinfo
 }
 

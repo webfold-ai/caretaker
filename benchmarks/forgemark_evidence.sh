@@ -150,7 +150,7 @@ ingest() {
         if (.targets // [] | length) > 0
         then .targets[]?.name
         else .target // ""
-        end' "$doc" | grep -Ev '^https?://[^/?#[:space:]]+$' || true)"
+        end' "$doc" | grep -Ev '^https?://[^@/?#[:space:]]+$' || true)"
     if [[ -n "$bad_target" ]]; then
         log "refusing: target is not a bare http(s) origin"
         return 1

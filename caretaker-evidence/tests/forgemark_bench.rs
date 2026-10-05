@@ -50,9 +50,9 @@ fn measured_fixture_projects_one_event_per_concurrency_level() {
     assert_eq!(c1.commit, "81f240d");
     assert_eq!(c1.commit_files, "1-10 x 2048B");
     assert_eq!(c1.window_sec, 30.0);
-    assert!((c1.ops_per_sec - 0.766_666_666_666_666_7).abs() < 1e-9);
-    assert!((c1.p50_ms - 1200.383_748).abs() < 1e-6);
-    assert!((c1.p99_ms - 1397.026_156).abs() < 1e-6);
+    assert!((c1.ops_per_sec - 0.7666666666666667).abs() < 1e-9);
+    assert!((c1.p50_ms - 1200.383748).abs() < 1e-6);
+    assert!((c1.p99_ms - 1397.026156).abs() < 1e-6);
     assert_eq!(c1.attempts, 23);
     assert_eq!(c1.ok, 23);
     assert_eq!(c1.cas_failures, 0);
@@ -61,7 +61,7 @@ fn measured_fixture_projects_one_event_per_concurrency_level() {
 
     let c4 = &events[1];
     assert_eq!(c4.concurrency, 4);
-    assert!((c4.ops_per_sec - 1.933_333_333_333_333_3).abs() < 1e-9);
+    assert!((c4.ops_per_sec - 1.9333333333333333).abs() < 1e-9);
     assert_eq!(c4.attempts, 99);
     assert_eq!(c4.ok, 58);
     assert_eq!(c4.errors, 41);
@@ -111,10 +111,7 @@ fn rejects_level_with_zero_concurrency() {
 /// ceiling. Removing the rate check makes this fail.
 #[test]
 fn rejects_level_with_negative_throughput() {
-    let raw = fixture_raw().replace(
-        "\"ops_per_sec\": 0.7666666666666667,",
-        "\"ops_per_sec\": -1.0,",
-    );
+    let raw = fixture_raw().replace("\"ops_per_sec\": 0.7666666666666667,", "\"ops_per_sec\": -1.0,");
     assert_ne!(raw, fixture_raw(), "fixture changed shape");
     match forgemark::events_from_json(&raw, ts(), "81f240d") {
         Err(ForgemarkError::InvalidLevel { level, reason }) => {
@@ -150,10 +147,7 @@ fn rejects_target_carrying_credentials_without_echoing_them() {
     match forgemark::events_from_json(&raw, ts(), "81f240d") {
         Err(e) => {
             let msg = e.to_string();
-            assert!(
-                msg.contains("bare http(s) origin"),
-                "unexpected error: {msg}"
-            );
+            assert!(msg.contains("bare http(s) origin"), "unexpected error: {msg}");
             assert!(
                 !msg.contains("ghp_SUPERSECRETVALUE"),
                 "error must not echo the credential: {msg}"
@@ -168,8 +162,10 @@ fn rejects_target_carrying_credentials_without_echoing_them() {
 /// this fail.
 #[test]
 fn drops_error_message_carrying_a_credential_url() {
+    // The fixture writes `<ref>` as the JSON escape `<ref>`; match the
+    // bytes on disk, not the decoded text.
     let raw = fixture_raw().replace(
-        "\"message\": \"push: command error on <ref> failed\"",
+        "\"message\": \"push: command error on \\u003cref\\u003e failed\"",
         "\"message\": \"push: https://user:tok_live_LEAKED@github.com/x failed\"",
     );
     assert_ne!(raw, fixture_raw(), "fixture changed shape");
@@ -294,10 +290,7 @@ fn script_refuses_a_credential_bearing_target() {
         "script accepted a credential-bearing target"
     );
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(
-        stdout.trim().is_empty(),
-        "no events may be emitted: {stdout}"
-    );
+    assert!(stdout.trim().is_empty(), "no events may be emitted: {stdout}");
     assert!(
         !stdout.contains("ghp_LEAKED"),
         "script must not echo the credential"

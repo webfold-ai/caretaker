@@ -211,13 +211,7 @@ pub fn events_from_doc(
     let views: Vec<(&str, &str, &[LevelResult])> = if !doc.targets.is_empty() {
         doc.targets
             .iter()
-            .map(|t| {
-                (
-                    t.name.as_str(),
-                    t.label.as_str(),
-                    t.levels.as_slice(),
-                )
-            })
+            .map(|t| (t.name.as_str(), t.label.as_str(), t.levels.as_slice()))
             .collect()
     } else {
         vec![(doc.target.as_str(), "", doc.levels.as_slice())]
@@ -307,10 +301,7 @@ fn validate_level(idx: usize, level: &LevelResult) -> Result<(), ForgemarkError>
             return Err(reject(&format!("{name} must be finite and >= 0")));
         }
     }
-    if !level.clone_p50_ms.is_finite()
-        || !level.clone_p95_ms.is_finite()
-        || !level.clone_p99_ms.is_finite()
-    {
+    if !level.clone_p50_ms.is_finite() || !level.clone_p95_ms.is_finite() || !level.clone_p99_ms.is_finite() {
         return Err(reject("clone latency must be finite"));
     }
     Ok(())
