@@ -387,6 +387,52 @@ contains no prompt, diff, finding text, API key, or source content.
 These are usage records, not price claims; provider pricing and cache billing
 are outside this event schema.
 
+### 3.13 Forge-transport benchmark results (forgemark)
+
+Source: `benchmarks/forgemark_evidence.sh`, which runs (or ingests the
+result document of) [`forgemark`](https://github.com/entireio/forgemark),
+the external smart-HTTP forge throughput benchmark. One event per
+measured concurrency level. §3.9 measures caretaker; this measures the
+forge underneath it, so a throughput regression can be attributed to the
+right layer instead of guessed at.
+
+The event carries the forge origin, the strategy, the concurrency level,
+the measured window, ops/s, latency percentiles, and the ok / CAS /
+error counts. It never carries a credential: forgemark authenticates out
+of band, and the projection **rejects** (not redacts) any result document
+whose target is not a bare `scheme://host[:port]` origin.
+
+```jsonc
+{
+  "kind": "forge_bench",
+  "ts": "2026-10-05T06:31:44.366Z",
+  "commit": "81f240dc330c0b28721e6152fb6d8961efe11d60",
+  "run_id": "fmdlwovyx1gxc9",
+  "strategy": "branch",
+  "target": "https://github.com",
+  "concurrency": 4,
+  "repos": 1,
+  "window_sec": 30,
+  "ops_per_sec": 1.9333333333333333,
+  "p50_ms": 1190.143496,
+  "p95_ms": 1261.419892,
+  "p99_ms": 1301.902669,
+  "max_ms": 1301.902669,
+  "attempts": 99,
+  "ok": 58,
+  "cas_failures": 0,
+  "errors": 41,
+  "commit_files": "1-10 x 2048B",
+  "top_errors": [{ "message": "push: command error on <ref> failed", "count": 35 }]
+}
+```
+
+The numbers above are a real run against github.com from a workstation
+~1.2 s round-trip away; they measure the network path as much as the
+forge, and `docs/forgemark-integration.md` says so explicitly. A
+forge-transport figure is only a ceiling when the generator runs next to
+the forge.
+
 ## 4. Access-control matrix (the heart of the spec)
 
 Every control framework asks "who can do what". Here is the canonical

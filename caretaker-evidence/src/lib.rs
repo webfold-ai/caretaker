@@ -56,6 +56,10 @@ use tracing::{error, instrument};
 /// Where evidence events land.
 pub mod verify;
 
+/// Reader/projection for external [forgemark](https://github.com/entireio/forgemark)
+/// benchmark result documents → [`ForgeBenchResult`] events.
+pub mod forgemark;
+
 pub trait EventSink: Send + Sync {
     /// Called once per event. Sinks that fail internally log via
     /// `tracing::error!`; the daemon never blocks on sink failures.
@@ -423,6 +427,13 @@ pub enum EvidenceEvent {
     /// the kvlog blob store; the audit only needs the pointer + intent).
     ArtifactPublished(ArtifactPublishedEvent),
 
+    /// §3.13: external forge-transport benchmark result (forgemark).
+    /// One event per measured concurrency level. Records the forge's
+    /// ceiling so a caretaker-side regression can be attributed to the
+    /// daemon or to the forge underneath it. Never carries a
+    /// credential: forgemark authenticates out of band.
+    ForgeBench(ForgeBenchResult),
+
     /// §3.12: OpenSSF Scorecard compliance action. Records what the
     /// profile ensured on which repo (file writes + ruleset upsert +
     /// measured score) — asset digests only, never file contents.
@@ -600,6 +611,149 @@ pub struct BenchResult {
     pub measurement_time_s: f64,
 }
 
+/// §3.13: one measured concurrency level of an external forgemark run.
+///
+/// The counterpart to [`BenchResult`], which measures caretaker. This
+/// one measures the forge transport underneath it, so a
+/// webhook-throughput regression can be attributed to the right layer.
+/// Produced by [`crate::forgemark::events_from_json`], which validates
+/// every field and rejects a target that carries credentials.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgeBenchResult {
+    pub ts: DateTime<Utc>,
+    /// caretaker commit the run was taken against; the forge number is
+    /// only meaningful next to the code that was running.
+    pub commit: String,
+    /// forgemark run id (`run_id` in the result document).
+    pub run_id: String,
+    /// `branch` | `repo` | `clone` | `session`.
+    pub strategy: String,
+    /// Bare origin of the forge, e.g. `https://github.com`. Never
+    /// carries userinfo, query, or fragment — the projection rejects
+    /// targets that do.
+    pub target: String,
+    /// Operator label for a multi-target (format-2) run, when given.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub target_label: Option<String>,
+    /// Concurrent agents in this level.
+    pub concurrency: u32,
+    /// Repos the level spread across (`repo` strategy).
+    pub repos: u32,
+    /// Measured window in seconds.
+    pub window_sec: f64,
+    /// Successful primary ops / second — the headline number.
+    pub ops_per_sec: f64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub max_ms: f64,
+    /// Attempts in the window (`pushes`; the clone strategy's op count).
+    pub attempts: u64,
+    pub ok: u64,
+    pub cas_failures: u64,
+    pub errors: u64,
+    /// Read side, for `clone` / `session` runs; all zero on push runs.
+    pub clone_ok: u64,
+    pub clone_errors: u64,
+    pub clone_p50_ms: f64,
+    pub clone_p95_ms: f64,
+    pub clone_p99_ms: f64,
+    /// Commit shape the run pushed, e.g. `"1-10 x 2048B"`.
+    pub commit_files: String,
+    /// The distinct normalised errors, most frequent first, capped at
+    /// [`ForgeBenchResult::MAX_RECORDED_ERRORS`]. Messages carrying a
+    /// credential-shaped URL are dropped, never truncated-and-kept.
+    pub top_errors: Vec<ForgeBenchErrorGroup>,
+}
+
+/// Normalised error message + occurrence count, from one forgemark level.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgeBenchErrorGroup {
+    pub message: String,
+    pub count: u64,
+}
+
+impl ForgeBenchResult {
+    /// How many distinct error messages one level records.
+    pub const MAX_RECORDED_ERRORS: usize = 5;
+
+    /// Project one validated forgemark level onto an event.
+    pub fn from_level(
+        ts: DateTime<Utc>,
+        commit: &str,
+        run_id: &str,
+        strategy: &str,
+        target: &str,
+        target_label: &str,
+        level: &crate::forgemark::LevelResult,
+    ) -> Self {
+        let mut groups: Vec<crate::forgemark::ErrGroup> = level.error_messages.clone();
+        groups.retain(|g| safe_error_message(&g.message));
+        groups.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.message.cmp(&b.message)));
+        groups.truncate(Self::MAX_RECORDED_ERRORS);
+
+        Self {
+            ts,
+            commit: commit.to_owned(),
+            run_id: run_id.to_owned(),
+            strategy: if level.strategy.is_empty() {
+                strategy.to_owned()
+            } else {
+                level.strategy.clone()
+            },
+            target: target.to_owned(),
+            target_label: (!target_label.is_empty()).then(|| target_label.to_owned()),
+            // `concurrency < 1` is rejected by the caller; the clamp is
+            // belt-and-braces for direct construction from this crate.
+            concurrency: u32::try_from(level.concurrency).unwrap_or(u32::MAX),
+            repos: level.repos,
+            window_sec: level.window_sec,
+            ops_per_sec: level.ops_per_sec,
+            p50_ms: level.p50_ms,
+            p95_ms: level.p95_ms,
+            p99_ms: level.p99_ms,
+            max_ms: level.max_ms,
+            attempts: level.pushes,
+            ok: level.ok,
+            cas_failures: level.cas_failures,
+            errors: level.other_errors,
+            clone_ok: level.clone_ok,
+            clone_errors: level.clone_errors,
+            clone_p50_ms: level.clone_p50_ms,
+            clone_p95_ms: level.clone_p95_ms,
+            clone_p99_ms: level.clone_p99_ms,
+            commit_files: level.commit_files.clone(),
+            top_errors: groups
+                .into_iter()
+                .map(|g| ForgeBenchErrorGroup {
+                    message: g.message,
+                    count: g.count,
+                })
+                .collect(),
+        }
+    }
+
+    /// Wrap for the evidence sink.
+    pub fn into_event(self) -> EvidenceEvent {
+        EvidenceEvent::ForgeBench(self)
+    }
+}
+
+/// A forged-or-tampered result document could put a credential into an
+/// error string. Anything URL-shaped with userinfo is dropped outright;
+/// everything else is recorded as-is, so the operator can see the shape
+/// of the failure the forge returned.
+fn safe_error_message(message: &str) -> bool {
+    let m = message.trim();
+    if m.is_empty() {
+        return false;
+    }
+    let url_with_userinfo = m
+        .match_indices("://")
+        .any(|(i, _)| m[i + 3..].contains('@'));
+    !url_with_userinfo
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReconcileTickResult {
     pub ts: DateTime<Utc>,
@@ -686,6 +840,7 @@ impl EvidenceEvent {
             EvidenceEvent::BenchResult(_) => "bench",
             EvidenceEvent::ReconcileTick(_) => "reconcile_tick",
             EvidenceEvent::ArtifactPublished(_) => "artifact_published",
+            EvidenceEvent::ForgeBench(_) => "forge_bench",
             EvidenceEvent::OssfCompliance(_) => "ossf_compliance",
         }
     }
