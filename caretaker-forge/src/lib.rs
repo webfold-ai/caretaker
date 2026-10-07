@@ -30,6 +30,28 @@ pub use error::ForgeError;
 /// Maximum compressed source archive size accepted from a forge.
 pub const MAX_REPOSITORY_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
 
+/// Minimum length, in bytes, of a configured webhook secret.
+///
+/// A webhook secret is the ONLY thing standing between the public internet
+/// and the forge's event stream: whoever holds it can forge any delivery.
+/// HMAC-SHA256 offers no protection against a low-entropy key, so a secret
+/// shorter than this is refused outright rather than verified against.
+///
+/// 16 bytes is the floor GitHub itself documents for webhook secrets. Note
+/// that `caretaker-emit` uses a stricter 32-byte floor for its own signing
+/// path; the two are intentionally not equal, because a forge's webhook
+/// secret is operator-chosen and an existing deployment must not be broken
+/// by a caretaked-side policy bump. Raise this only with a migration note.
+pub const MIN_WEBHOOK_SECRET_BYTES: usize = 16;
+
+/// Whether `secret` is long enough to be used as a webhook signing key.
+///
+/// Callers MUST fail closed when this returns `false` — an unset, empty, or
+/// short secret is never "no enforcement", it is a refusal to verify.
+pub fn webhook_secret_is_usable(secret: &str) -> bool {
+    secret.len() >= MIN_WEBHOOK_SECRET_BYTES
+}
+
 /// Read a forge response body with a hard memory bound.
 pub async fn read_bounded_archive(mut response: reqwest::Response) -> Result<bytes::Bytes, ForgeError> {
     if response

@@ -196,10 +196,12 @@ impl GitHubAdapter {
     }
 
     fn verify_signature(&self, signature_header: &str, body: &[u8]) -> Result<(), ForgeError> {
-        if self.inner.webhook_secret.is_empty() {
-            return Err(ForgeError::WebhookSignature(
-                "no webhook secret configured; refusing all deliveries".to_owned(),
-            ));
+        if !caretaker_forge::webhook_secret_is_usable(&self.inner.webhook_secret) {
+            return Err(ForgeError::WebhookSignature(format!(
+                "webhook secret must be at least {} bytes (got {}); refusing all deliveries",
+                caretaker_forge::MIN_WEBHOOK_SECRET_BYTES,
+                self.inner.webhook_secret.len()
+            )));
         }
         // Format: "sha256=<hex>". Strip the prefix.
         let sig_hex = signature_header
@@ -1603,19 +1605,31 @@ mod tests {
 
     #[test]
     fn verify_signature_accepts_matching_string() {
+        // Fixture is >= MIN_WEBHOOK_SECRET_BYTES: a shorter one is now
+        // refused before the comparison is ever reached.
+        let secret = "shared-secret-0123456789";
         let adapter = GitHubAdapter::new(
             TenantId::generate(),
             "https://api.github.com",
             "ghp_xxx",
-            "shared-secret",
+            secret,
         );
         // Compute the expected signature for "test body"
         let body = b"test body";
-        let expected = format!(
-            "sha256={}",
-            GitHubAdapter::hmac_sha256_hex(b"shared-secret", body)
-        );
+        let expected = format!("sha256={}", GitHubAdapter::hmac_sha256_hex(secret.as_bytes(), body));
         assert!(adapter.verify_signature(&expected, body).is_ok());
+    }
+
+    #[test]
+    fn verify_signature_rejects_secret_under_the_minimum_length() {
+        let short = "a".repeat(caretaker_forge::MIN_WEBHOOK_SECRET_BYTES - 1);
+        let adapter =
+            GitHubAdapter::new(TenantId::generate(), "https://api.github.com", "ghp_xxx", &short);
+        let body = b"test body";
+        // Correctly signed for that short key — still refused.
+        let expected =
+            format!("sha256={}", GitHubAdapter::hmac_sha256_hex(short.as_bytes(), body));
+        assert!(adapter.verify_signature(&expected, body).is_err());
     }
 
     #[test]
@@ -1624,7 +1638,7 @@ mod tests {
             TenantId::generate(),
             "https://api.github.com",
             "ghp_xxx",
-            "shared-secret",
+            "shared-secret-0123456789",
         );
         assert!(adapter.verify_signature("sha256=deadbeef", b"body").is_err());
     }

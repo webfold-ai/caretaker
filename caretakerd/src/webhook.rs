@@ -466,18 +466,46 @@ mod hmac_negative {
     // --- negative 4/5: clock skew and short secret (KNOWN GAPS) -----------
 
     #[tokio::test]
-    async fn short_secret_is_accepted_today_known_gap() {
-        // DOCUMENTED GAP, not an endorsement. `verify_signature` guards
-        // only `webhook_secret.is_empty()`; there is no minimum-length
-        // check, so a 1-byte secret is a live configuration. Replay and
-        // rate-limit guards are the only defence left. This test pins the
-        // CURRENT behaviour so that landing a minimum-length guard turns
-        // it red and the change is deliberate rather than silent.
+    async fn a_short_secret_is_refused() {
+        // A 1-byte secret is not a key, it is a guess. verify_signature
+        // fails closed before comparing anything.
         let h = Harness::start("x").await;
         let r = h
             .post("delivery-short-secret-1", PING_BODY, &sign("x", PING_BODY))
             .await;
-        assert_eq!(r.status(), 200, "documents the absent min-length guard");
+        assert_eq!(r.status(), 401, "a 1-byte secret must be refused");
+        assert_eq!(h.state.deliveries(), 0);
+    }
+
+    #[tokio::test]
+    async fn secret_length_boundary_is_exact() {
+        use caretaker_forge::MIN_WEBHOOK_SECRET_BYTES;
+
+        // One byte under the floor: refused.
+        let too_short = "a".repeat(MIN_WEBHOOK_SECRET_BYTES - 1);
+        let h = Harness::start(&too_short).await;
+        let r = h
+            .post(
+                "delivery-boundary-short",
+                PING_BODY,
+                &sign(&too_short, PING_BODY),
+            )
+            .await;
+        assert_eq!(r.status(), 401, "{MIN_WEBHOOK_SECRET_BYTES}-1 bytes must be refused");
+        assert_eq!(h.state.deliveries(), 0);
+
+        // Exactly at the floor: accepted.
+        let exactly = "a".repeat(MIN_WEBHOOK_SECRET_BYTES);
+        let h2 = Harness::start(&exactly).await;
+        let r2 = h2
+            .post(
+                "delivery-boundary-exact",
+                PING_BODY,
+                &sign(&exactly, PING_BODY),
+            )
+            .await;
+        assert_eq!(r2.status(), 200, "{MIN_WEBHOOK_SECRET_BYTES} bytes must be accepted");
+        assert_eq!(h2.state.deliveries(), 1);
     }
 
     #[tokio::test]
