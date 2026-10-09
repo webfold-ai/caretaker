@@ -259,13 +259,14 @@ impl QaRepository {
         change_id: &ChangeId,
         default_branch: &BranchName,
         at: DateTime<Utc>,
+        merge_sha: Option<&GitSha>,
     ) -> Result<Vec<BaselineRecord>, QaRepoError> {
         let mut promoted = Vec::new();
         for b in self.baselines_for_change(change_id)? {
             if b.status != BaselineStatus::Accepted || &b.branch == default_branch {
                 continue;
             }
-            let p = b.promote_to(default_branch, at)?;
+            let p = b.promote_to(default_branch, at, merge_sha.cloned())?;
             match self.store.upsert_promoted_baseline(baseline_to_row(&p))? {
                 UpdateOutcome::Applied | UpdateOutcome::AlreadyDecided { .. } => promoted.push(p),
                 UpdateOutcome::NotFound => {}
@@ -317,6 +318,46 @@ impl QaRepository {
             failed_attempts: u32::try_from(r.failed_attempts).unwrap_or(0),
             last_error: r.last_error,
         }))
+    }
+
+    /// The baselines a pull request is compared against: per target, the
+    /// newest *accepted* default-branch baseline that was already in effect at
+    /// the PR's merge-base. `in_effect_at_merge_base(sha)` answers whether the
+    /// default-branch commit `sha` (a baseline's `promoted_sha`) is an
+    /// ancestor of, or equal to, the merge-base; seed baselines without a
+    /// commit are always in effect.
+    #[instrument(skip(self, in_effect_at_merge_base), err)]
+    pub fn baselines_as_of<F>(
+        &self,
+        repository_id: &RepositoryId,
+        default_branch: &BranchName,
+        in_effect_at_merge_base: F,
+    ) -> Result<Vec<BaselineRecord>, QaRepoError>
+    where
+        F: Fn(&GitSha) -> bool,
+    {
+        let mut best: std::collections::BTreeMap<String, BaselineRecord> = std::collections::BTreeMap::new();
+        for b in self.list_baselines(
+            Some(repository_id),
+            Some(default_branch),
+            None,
+            Some(BaselineStatus::Accepted),
+        )? {
+            if b.promoted_sha
+                .as_ref()
+                .is_some_and(|sha| !in_effect_at_merge_base(sha))
+            {
+                continue;
+            }
+            let key = b.target.canonical();
+            let newer = best.get(&key).is_none_or(|cur| {
+                (b.decided_at, b.created_at, &b.id) > (cur.decided_at, cur.created_at, &cur.id)
+            });
+            if newer {
+                best.insert(key, b);
+            }
+        }
+        Ok(best.into_values().collect())
     }
 
     /// Retention hook: purge old runs, keeping the newest per
@@ -570,6 +611,7 @@ fn baseline_to_row(b: &BaselineRecord) -> QaBaselineRow {
         source_run: b.source_run.as_ref().map(ToString::to_string),
         change_id: b.change_id.as_ref().map(ToString::to_string),
         promoted_from: b.promoted_from.as_ref().map(ToString::to_string),
+        promoted_sha: b.promoted_sha.as_ref().map(ToString::to_string),
         created_at: b.created_at,
     }
 }
@@ -651,6 +693,7 @@ fn baseline_from_row(r: &QaBaselineRow) -> Result<BaselineRecord, QaRepoError> {
             .map(str::parse)
             .transpose()
             .map_err(|e| corrupt("promoted_from", e))?,
+        promoted_sha: r.promoted_sha.clone().map(GitSha::new),
         created_at: r.created_at,
     })
 }
@@ -736,6 +779,7 @@ mod tests {
             source_run: Some(run.id.clone()),
             change_id: run.change_id.clone(),
             promoted_from: None,
+            promoted_sha: None,
             created_at: ts(10),
         }
     }
@@ -971,7 +1015,10 @@ mod tests {
         let (q, r, c, change) = setup();
         let main = BranchName::new("main");
         // Nothing accepted yet: nothing promoted.
-        assert!(q.promote_accepted(&change, &main, ts(15)).unwrap().is_empty());
+        assert!(q
+            .promote_accepted(&change, &main, ts(15), Some(&GitSha::new("m3rge01")))
+            .unwrap()
+            .is_empty());
         q.decide_baseline(
             &c.id,
             BaselineDecision::Accept,
@@ -980,7 +1027,9 @@ mod tests {
             None,
         )
         .unwrap();
-        let promoted = q.promote_accepted(&change, &main, ts(15)).unwrap();
+        let promoted = q
+            .promote_accepted(&change, &main, ts(15), Some(&GitSha::new("m3rge01")))
+            .unwrap();
         assert_eq!(promoted.len(), 1);
         assert_eq!(promoted[0].branch, main);
         assert_eq!(promoted[0].promoted_from.as_ref(), Some(&c.id));
@@ -992,7 +1041,9 @@ mod tests {
         assert_eq!(now.content, c.content);
         assert_eq!(now.decided_by, promoted[0].decided_by);
         // ...and re-running the promotion changes nothing.
-        let again = q.promote_accepted(&change, &main, ts(16)).unwrap();
+        let again = q
+            .promote_accepted(&change, &main, ts(16), Some(&GitSha::new("m3rge01")))
+            .unwrap();
         assert_eq!(again.len(), 1);
         assert_eq!(
             q.list_baselines(Some(&r.repository_id), Some(&main), None, None)
@@ -1000,6 +1051,53 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn pr_baselines_are_those_in_effect_at_the_merge_base() {
+        let (q, r, c, change) = setup();
+        let main = BranchName::new("main");
+        q.decide_baseline(
+            &c.id,
+            BaselineDecision::Accept,
+            HumanId::new("alice").unwrap(),
+            ts(12),
+            None,
+        )
+        .unwrap();
+        // The accepted baseline merges at commit "aaa1111"...
+        q.promote_accepted(&change, &main, ts(13), Some(&GitSha::new("aaa1111")))
+            .unwrap();
+        // ...and a later PR's baseline for the same target merges at "bbb2222".
+        let t = c.target.clone();
+        let later = {
+            let mut b = c.clone();
+            b.branch = main.clone();
+            b.content = hash('c');
+            b.id = BaselineRecord::stable_id(&r.repository_id, &main, &t, &b.content);
+            b.status = BaselineStatus::Accepted;
+            b.decided_by = Some(HumanId::new("bob").unwrap());
+            b.decided_at = Some(ts(14));
+            b.promoted_sha = Some(GitSha::new("bbb2222"));
+            b.created_at = ts(14);
+            b
+        };
+        q.store.upsert_promoted_baseline(baseline_to_row(&later)).unwrap();
+
+        // A PR whose merge-base predates bbb2222 still compares against the earlier baseline.
+        let old = q
+            .baselines_as_of(&r.repository_id, &main, |sha| sha.as_str() == "aaa1111")
+            .unwrap();
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].content, c.content);
+        // A PR cut after both sees the newest.
+        let new = q.baselines_as_of(&r.repository_id, &main, |_| true).unwrap();
+        assert_eq!(new[0].content, hash('c'));
+        // Before either: nothing (no baseline yet => "new" targets).
+        assert!(q
+            .baselines_as_of(&r.repository_id, &main, |_| false)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

@@ -43,6 +43,20 @@ pub enum UnreviewedMode {
     Pending,
 }
 
+/// What to do when the producer compared against a different baseline than
+/// the one in effect at the change's merge-base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriftMode {
+    /// The target's result is an error (fails closed). Default.
+    #[default]
+    Error,
+    /// Only a warning.
+    Warn,
+    /// Not checked.
+    Ignore,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct VisualGate {
@@ -51,6 +65,11 @@ pub struct VisualGate {
     /// A target without a baseline gates the change until a human accepts it.
     pub fail_on_missing_baseline: bool,
     pub unreviewed: UnreviewedMode,
+    /// A pull request is compared against the baseline in effect at its
+    /// merge-base on the default branch (not the moving tip). When the
+    /// producer reports a different baseline hash than caretaker's record for
+    /// that merge-base, the comparison is not trustworthy.
+    pub baseline_drift: DriftMode,
 }
 
 impl Default for VisualGate {
@@ -59,6 +78,7 @@ impl Default for VisualGate {
             fail_on_change: true,
             fail_on_missing_baseline: true,
             unreviewed: UnreviewedMode::Fail,
+            baseline_drift: DriftMode::Error,
         }
     }
 }
@@ -327,6 +347,8 @@ impl SuppressionEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BaselineDecisions {
     map: BTreeMap<(String, String), BaselineStatus>,
+    /// target -> BLAKE3 of the baseline in effect at the merge-base.
+    expected: BTreeMap<String, String>,
 }
 
 impl BaselineDecisions {
@@ -337,6 +359,16 @@ impl BaselineDecisions {
     pub fn insert(&mut self, target: &TargetKey, content_blake3: &str, status: BaselineStatus) {
         self.map
             .insert((target.canonical(), content_blake3.to_owned()), status);
+    }
+
+    /// Record the baseline that was in effect at the merge-base for `target`.
+    pub fn set_expected_baseline(&mut self, target: &TargetKey, content_blake3: &str) {
+        self.expected
+            .insert(target.canonical(), content_blake3.to_owned());
+    }
+
+    pub fn expected_baseline(&self, target: &TargetKey) -> Option<&str> {
+        self.expected.get(&target.canonical()).map(String::as_str)
     }
 
     pub fn get(&self, target: &TargetKey, content_blake3: &str) -> Option<BaselineStatus> {
@@ -464,7 +496,19 @@ fn evaluate_visual(
         seen.push(r.target.canonical());
         eval.summary.targets += 1;
         let mut decision = None;
+        let drift = baseline_drift(r, decisions, policy.visual.baseline_drift);
+        if let Some(msg) = &drift {
+            if policy.visual.baseline_drift == DriftMode::Warn {
+                eval.warnings.push(msg.clone());
+            }
+        }
+        let drifted = drift.is_some() && policy.visual.baseline_drift == DriftMode::Error;
         let outcome = match r.status {
+            _ if drifted => {
+                errors += 1;
+                eval.reasons.push(drift.clone().unwrap_or_default());
+                VisualOutcome::Error
+            }
             VisualStatus::Passed => VisualOutcome::Ok,
             VisualStatus::Error => {
                 errors += 1;
@@ -547,6 +591,28 @@ fn evaluate_visual(
             "{undecided} changed/new target(s) need a human baseline decision"
         ));
     }
+}
+
+/// Compare the baseline the producer used with the one caretaker records as
+/// in effect at the merge-base. `None` = consistent (or nothing to compare).
+fn baseline_drift(r: &VisualCheckResult, decisions: &BaselineDecisions, mode: DriftMode) -> Option<String> {
+    if mode == DriftMode::Ignore || r.status == VisualStatus::Error {
+        return None;
+    }
+    let expected = decisions.expected_baseline(&r.target)?;
+    let used = r.baseline_blake3.as_ref().map(|h| h.as_str());
+    (used != Some(expected)).then(|| {
+        format!(
+            "{}: compared against baseline {} but the baseline in effect at the merge-base is {}",
+            r.target.label(),
+            used.map_or("none", short_hash),
+            short_hash(expected)
+        )
+    })
+}
+
+fn short_hash(h: &str) -> &str {
+    h.get(..12).unwrap_or(h)
 }
 
 fn day_active(expires: NaiveDate, today: NaiveDate) -> bool {
@@ -882,6 +948,47 @@ mod tests {
         let e = eval_visual(&r, &p, &dec);
         assert_eq!(e.verdict, QaVerdict::Failed);
         assert_eq!(e.summary.rejected, 1);
+    }
+
+    #[test]
+    fn comparison_against_the_wrong_baseline_is_not_trusted() {
+        // The producer compared against hash '0' (default branch tip) but the baseline in
+        // effect at the merge-base is 'e'.
+        let r = report(vec![vis("home", VisualStatus::Passed, Some('1'))]);
+        let mut dec = BaselineDecisions::new();
+        dec.set_expected_baseline(&target("home"), hash('e').as_str());
+        let e = eval_visual(&r, &QaGatePolicy::default(), &dec);
+        assert_eq!(e.verdict, QaVerdict::Errored);
+        assert!(e.reasons.iter().any(|m| m.contains("merge-base")));
+
+        let mut p = QaGatePolicy::default();
+        p.visual.baseline_drift = DriftMode::Warn;
+        let e = eval_visual(&r, &p, &dec);
+        assert_eq!(e.verdict, QaVerdict::Passed);
+        assert!(e.warnings.iter().any(|m| m.contains("merge-base")));
+
+        p.visual.baseline_drift = DriftMode::Ignore;
+        assert!(eval_visual(&r, &p, &dec).warnings.is_empty());
+
+        // Matching baseline: fine. A producer that saw no baseline although one exists: drift.
+        let mut ok = BaselineDecisions::new();
+        ok.set_expected_baseline(&target("home"), hash('0').as_str());
+        assert_eq!(
+            eval_visual(&r, &QaGatePolicy::default(), &ok).verdict,
+            QaVerdict::Passed
+        );
+        let mut none = r.clone();
+        none.visual[0].baseline_blake3 = None;
+        none.visual[0].status = VisualStatus::New;
+        assert_eq!(
+            eval_visual(&none, &QaGatePolicy::default(), &ok).verdict,
+            QaVerdict::Errored
+        );
+        // No record at all (first run on a repository): nothing to enforce.
+        assert_eq!(
+            eval_visual(&r, &QaGatePolicy::default(), &BaselineDecisions::new()).verdict,
+            QaVerdict::Passed
+        );
     }
 
     #[test]

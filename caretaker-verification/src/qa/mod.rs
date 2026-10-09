@@ -9,6 +9,7 @@
 pub mod check;
 pub mod gate;
 pub mod ingest;
+pub mod merge_base;
 pub mod producer;
 
 pub use check::{
@@ -17,7 +18,7 @@ pub use check::{
     QaChecksFile, QaError,
 };
 pub use gate::{
-    evaluate, A11yGate, BaselineDecisions, GateError, QaEvaluation, QaGatePolicy, SecurityGate,
+    evaluate, A11yGate, BaselineDecisions, DriftMode, GateError, QaEvaluation, QaGatePolicy, SecurityGate,
     SuppressionEntry, SuppressionSet, UnreviewedMode, VisualGate, VisualGateEntry, VisualOutcome,
 };
 pub use ingest::{parse_report, IngestError, IngestOptions, ManifestIndex, ReportFormat};

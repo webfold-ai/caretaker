@@ -407,6 +407,7 @@ pub fn outcome_from_report(
                     source_run: Some(run.id.clone()),
                     change_id: run.change_id.clone(),
                     promoted_from: None,
+                    promoted_sha: None,
                     created_at: ctx.now,
                 });
             }

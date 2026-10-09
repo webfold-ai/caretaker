@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS qa_baselines (
     source_run          TEXT REFERENCES qa_runs(id) ON DELETE SET NULL,
     change_id           TEXT REFERENCES changes(id) ON DELETE SET NULL,
     promoted_from       TEXT,
+    promoted_sha        TEXT,
     created_at          TIMESTAMPTZ NOT NULL,
     UNIQUE (repository_id, branch, target_key, content_blake3),
     -- accepted/rejected requires a human decider and a decision time;

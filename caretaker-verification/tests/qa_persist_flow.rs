@@ -175,7 +175,9 @@ async fn ingest_persist_human_accept_reevaluate_promote() {
 
     // 5. merge: the accepted baseline is promoted to the default branch.
     let main = BranchName::new("main");
-    let promoted = store.promote_accepted(&change, &main, now).unwrap();
+    let promoted = store
+        .promote_accepted(&change, &main, now, Some(&GitSha::new("aaa1111")))
+        .unwrap();
     assert_eq!(promoted.len(), 1);
     let current = store
         .current_baseline(&repo, &main, &cand.target)
@@ -183,4 +185,21 @@ async fn ingest_persist_human_accept_reevaluate_promote() {
         .unwrap();
     assert_eq!(current.content, cand.content);
     assert_eq!(current.decided_by, Some(HumanId::new("alice").unwrap()));
+
+    // 6. a later PR is compared against the baseline in effect at *its* merge-base: with the
+    // promoted commit in effect the expected hash is the accepted one; a producer that used
+    // the pre-redesign baseline is flagged as drifted (Errored), not trusted.
+    let in_effect = store.baselines_as_of(&repo, &main, |_| true).unwrap();
+    assert_eq!(in_effect.len(), 1);
+    let mut later = BaselineDecisions::new();
+    later.set_expected_baseline(&in_effect[0].target, in_effect[0].content.as_str());
+    let drifted = run_qa_check(&cfg(QaKind::VisualRegression), &fx.ctx(&later))
+        .await
+        .unwrap();
+    assert_eq!(drifted.run.verdict, QaVerdict::Errored);
+    assert!(drifted
+        .evaluation
+        .reasons
+        .iter()
+        .any(|r| r.contains("merge-base")));
 }

@@ -118,6 +118,7 @@ pub struct QaBaselineRow {
     pub source_run: Option<String>,
     pub change_id: Option<String>,
     pub promoted_from: Option<String>,
+    pub promoted_sha: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -727,7 +728,7 @@ body = EXCLUDED.body";
     /// $10 locale, $11 content_blake3, $12 width, $13 height, $14 snapshot_id,
     /// $15 status, $16 proposed_by, $17 proposed_at, $18 decided_by,
     /// $19 decided_at, $20 reason, $21 replaces_blake3, $22 source_run,
-    /// $23 change_id, $24 promoted_from, $25 created_at.
+    /// $23 change_id, $24 promoted_from, $25 promoted_sha, $26 created_at.
     ///
     /// `DO NOTHING`: a candidate never overwrites an existing row, so a replayed
     /// report cannot reset a decision.
@@ -735,9 +736,9 @@ body = EXCLUDED.body";
 INSERT INTO qa_baselines (id, repository_id, branch, target_key, name, viewport_name, \
 viewport_width, viewport_height, theme, locale, content_blake3, width, height, snapshot_id, status, \
 proposed_by, proposed_at, decided_by, decided_at, reason, replaces_blake3, source_run, change_id, \
-promoted_from, created_at) \
+promoted_from, promoted_sha, created_at) \
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, \
-$20, $21, $22, $23, $24, $25) \
+$20, $21, $22, $23, $24, $25, $26) \
 ON CONFLICT DO NOTHING";
 
     /// Same parameters as [`INSERT_BASELINE`]. Promotion onto the default
@@ -747,12 +748,13 @@ ON CONFLICT DO NOTHING";
 INSERT INTO qa_baselines (id, repository_id, branch, target_key, name, viewport_name, \
 viewport_width, viewport_height, theme, locale, content_blake3, width, height, snapshot_id, status, \
 proposed_by, proposed_at, decided_by, decided_at, reason, replaces_blake3, source_run, change_id, \
-promoted_from, created_at) \
+promoted_from, promoted_sha, created_at) \
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, \
-$20, $21, $22, $23, $24, $25) \
+$20, $21, $22, $23, $24, $25, $26) \
 ON CONFLICT (id) DO UPDATE SET \
 status = EXCLUDED.status, decided_by = EXCLUDED.decided_by, decided_at = EXCLUDED.decided_at, \
-reason = COALESCE(EXCLUDED.reason, qa_baselines.reason), promoted_from = EXCLUDED.promoted_from \
+reason = COALESCE(EXCLUDED.reason, qa_baselines.reason), promoted_from = EXCLUDED.promoted_from, \
+promoted_sha = EXCLUDED.promoted_sha \
 WHERE qa_baselines.status IN ('pending', 'proposed')";
 
     /// $1 id, $2 proposed_by, $3 proposed_at, $4 reason. Affects 0 rows when
@@ -906,6 +908,7 @@ mod tests {
             source_run: None,
             change_id: Some("chg_1".into()),
             promoted_from: None,
+            promoted_sha: None,
             created_at: ts(1),
         }
     }

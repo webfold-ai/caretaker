@@ -61,14 +61,14 @@ END $$;
 
 -- ---- baselines: candidate, proposal, human decision ------------------------------------------
 -- id repo branch target name vp_name vw vh theme locale content w h snap status
--- proposed_by proposed_at decided_by decided_at reason replaces source_run change promoted_from created
+-- proposed_by proposed_at decided_by decided_at reason replaces source_run change promoted_from promoted_sha created
 EXECUTE insert_baseline('bsl_1', 'repo_1', 'feat/x', E'home\x1f1280x720\x1flight\x1fen-US', 'home', 'desktop',
   1280, 720, 'light', 'en-US', repeat('b', 64), 1280, 720, 'snap_1', 'pending',
-  NULL, NULL, NULL, NULL, NULL, repeat('a', 64), 'qarun_1', 'chg_1', NULL, '2026-10-09T10:00:00Z');
+  NULL, NULL, NULL, NULL, NULL, repeat('a', 64), 'qarun_1', 'chg_1', NULL, NULL, '2026-10-09T10:00:00Z');
 -- replay of the same candidate is a no-op
 EXECUTE insert_baseline('bsl_1', 'repo_1', 'feat/x', E'home\x1f1280x720\x1flight\x1fen-US', 'home', 'desktop',
   1280, 720, 'light', 'en-US', repeat('b', 64), 1280, 720, 'snap_1', 'pending',
-  NULL, NULL, NULL, NULL, NULL, repeat('a', 64), 'qarun_1', 'chg_1', NULL, '2026-10-09T10:05:00Z');
+  NULL, NULL, NULL, NULL, NULL, repeat('a', 64), 'qarun_1', 'chg_1', NULL, NULL, '2026-10-09T10:05:00Z');
 DO $$ BEGIN
   ASSERT (SELECT count(*) FROM qa_baselines) = 1, 'insert_baseline idempotent';
   ASSERT (SELECT created_at FROM qa_baselines) = '2026-10-09T10:00:00Z', 'replay did not rewrite the row';
@@ -121,7 +121,7 @@ END $$;
 -- a replayed candidate cannot reset the decision
 EXECUTE insert_baseline('bsl_1', 'repo_1', 'feat/x', E'home\x1f1280x720\x1flight\x1fen-US', 'home', 'desktop',
   1280, 720, 'light', 'en-US', repeat('b', 64), 1280, 720, 'snap_1', 'pending',
-  NULL, NULL, NULL, NULL, NULL, repeat('a', 64), 'qarun_1', 'chg_1', NULL, '2026-10-09T12:00:00Z');
+  NULL, NULL, NULL, NULL, NULL, repeat('a', 64), 'qarun_1', 'chg_1', NULL, NULL, '2026-10-09T12:00:00Z');
 DO $$ BEGIN
   ASSERT (SELECT status FROM qa_baselines WHERE id = 'bsl_1') = 'accepted', 'replay did not reset the decision';
 END $$;
@@ -130,7 +130,7 @@ END $$;
 DO $$ BEGIN
   BEGIN
     EXECUTE $q$EXECUTE insert_baseline('bsl_p', 'repo_1', 'feat/x', 'k3', 'n', '', 1, 1, 't', 'l', repeat('c', 64), 1, 1,
-      'snap_3', 'proposed', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now())$q$;
+      'snap_3', 'proposed', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, now())$q$;
     RAISE EXCEPTION 'proposed without proposer was accepted';
   EXCEPTION WHEN check_violation THEN NULL;
   END;
@@ -140,14 +140,15 @@ END $$;
 EXECUTE promote_baseline('bsl_main', 'repo_1', 'main', E'home\x1f1280x720\x1flight\x1fen-US', 'home', 'desktop',
   1280, 720, 'light', 'en-US', repeat('b', 64), 1280, 720, 'snap_1', 'accepted',
   'agent-proposer', '2026-10-09T10:10:00Z', 'human_alice', '2026-10-09T10:20:00Z', 'intended redesign', repeat('a', 64),
-  'qarun_1', 'chg_1', 'bsl_1', '2026-10-09T13:00:00Z');
+  'qarun_1', 'chg_1', 'bsl_1', 'deadbeef1', '2026-10-09T13:00:00Z');
 EXECUTE promote_baseline('bsl_main', 'repo_1', 'main', E'home\x1f1280x720\x1flight\x1fen-US', 'home', 'desktop',
   1280, 720, 'light', 'en-US', repeat('b', 64), 1280, 720, 'snap_1', 'accepted',
   'agent-proposer', '2026-10-09T10:10:00Z', 'human_alice', '2026-10-09T10:20:00Z', 'intended redesign', repeat('a', 64),
-  'qarun_1', 'chg_1', 'bsl_1', '2026-10-09T14:00:00Z');
+  'qarun_1', 'chg_1', 'bsl_1', 'deadbeef1', '2026-10-09T14:00:00Z');
 DO $$ BEGIN
   ASSERT (SELECT count(*) FROM qa_baselines WHERE branch = 'main') = 1, 'promotion is idempotent';
   ASSERT (SELECT promoted_from FROM qa_baselines WHERE id = 'bsl_main') = 'bsl_1', 'promotion provenance';
+  ASSERT (SELECT promoted_sha FROM qa_baselines WHERE id = 'bsl_main') = 'deadbeef1', 'merge commit recorded';
   ASSERT (SELECT created_at FROM qa_baselines WHERE id = 'bsl_main') = '2026-10-09T13:00:00Z', 'replay did not rewrite';
 END $$;
 
@@ -195,7 +196,7 @@ EXECUTE upsert_run('qarun_old3', 'repo_1', NULL, 'accessibility_audit', 'feat/y'
 EXECUTE upsert_finding('qafind_old', 'qarun_old1', 'accessibility_audit', 'r', 'minor', NULL, NULL, NULL, 'm', 'fp',
   false, NULL, NULL, '{}');
 EXECUTE insert_baseline('bsl_old', 'repo_1', 'feat/y', 'k9', 'n', '', 1, 1, 't', 'l', repeat('d', 64), 1, 1, 'snap_9',
-  'pending', NULL, NULL, NULL, NULL, NULL, NULL, 'qarun_old1', NULL, NULL, '2025-01-01T00:00:00Z');
+  'pending', NULL, NULL, NULL, NULL, NULL, NULL, 'qarun_old1', NULL, NULL, NULL, '2025-01-01T00:00:00Z');
 EXECUTE purge_runs('2026-01-01T00:00:00Z');
 DO $$ BEGIN
   ASSERT (SELECT count(*) FROM qa_runs WHERE id = 'qarun_old1') = 0, 'older run on the same branch/kind purged';

@@ -1227,6 +1227,13 @@ pub struct BaselineRecord {
     /// default branch when the change merged.
     #[serde(default)]
     pub promoted_from: Option<BaselineId>,
+    /// The default-branch commit (the merge commit) at which this baseline
+    /// took effect. A pull request is compared against the newest accepted
+    /// default-branch baseline whose `promoted_sha` is an ancestor of (or
+    /// equal to) the PR's merge-base; `None` marks a seed baseline that
+    /// predates commit tracking and is always eligible.
+    #[serde(default)]
+    pub promoted_sha: Option<GitSha>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -1306,6 +1313,7 @@ impl BaselineRecord {
         &self,
         default_branch: &BranchName,
         at: DateTime<Utc>,
+        merge_sha: Option<GitSha>,
     ) -> Result<BaselineRecord, BaselineError> {
         if self.status != BaselineStatus::Accepted {
             return Err(BaselineError::NotAccepted {
@@ -1317,6 +1325,7 @@ impl BaselineRecord {
         promoted.id = Self::stable_id(&self.repository_id, default_branch, &self.target, &self.content);
         promoted.branch = default_branch.clone();
         promoted.promoted_from = Some(self.id.clone());
+        promoted.promoted_sha = merge_sha;
         promoted.created_at = at;
         Ok(promoted)
     }
@@ -1367,6 +1376,7 @@ mod tests {
             source_run: None,
             change_id: None,
             promoted_from: None,
+            promoted_sha: None,
             created_at: Utc::now(),
         }
     }
@@ -1575,7 +1585,7 @@ mod tests {
         let mut b = candidate();
         let main = BranchName::new("main");
         assert!(matches!(
-            b.promote_to(&main, Utc::now()),
+            b.promote_to(&main, Utc::now(), None),
             Err(BaselineError::NotAccepted { .. })
         ));
         b.decide(
@@ -1585,13 +1595,13 @@ mod tests {
             None,
         )
         .unwrap();
-        let promoted = b.promote_to(&main, Utc::now()).unwrap();
+        let promoted = b.promote_to(&main, Utc::now(), None).unwrap();
         assert_eq!(promoted.branch, main);
         assert_eq!(promoted.promoted_from.as_ref(), Some(&b.id));
         assert_eq!(promoted.decided_by, b.decided_by);
         assert_ne!(promoted.id, b.id);
         // Promotion is idempotent: same inputs, same id.
-        assert_eq!(promoted.id, b.promote_to(&main, Utc::now()).unwrap().id);
+        assert_eq!(promoted.id, b.promote_to(&main, Utc::now(), None).unwrap().id);
     }
 
     #[test]

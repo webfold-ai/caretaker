@@ -135,6 +135,10 @@ impl CedarStubAuthorizer {
                     "agent proposes patches but cannot merge",
                 ),
                 (Action::Comment, "agent posts comments"),
+                (
+                    Action::ProposeBaseline,
+                    "agent proposes a baseline update; a human must decide",
+                ),
             ]),
         );
         Self {
