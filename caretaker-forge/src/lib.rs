@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use caretaker_domain::{BranchName, ChangeId, GitSha, ProviderKind, RepositoryId, RepositoryRef, TenantId};
 
 pub mod error;
+pub mod qa;
 
 pub use error::ForgeError;
 

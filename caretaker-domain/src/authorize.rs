@@ -75,6 +75,19 @@ pub enum Action {
     Rebase,
     /// Re-open a closed change.
     Reopen,
+    /// Propose that a visual baseline be accepted (`baseline.propose`).
+    /// Any principal may propose; a proposal never changes a baseline's
+    /// accepted state.
+    #[serde(rename = "baseline.propose")]
+    ProposeBaseline,
+    /// Accept a visual baseline (`baseline.accept`). **Human-only**: no
+    /// service principal or agent is ever allowed, see
+    /// `caretaker-policy::baseline`.
+    #[serde(rename = "baseline.accept")]
+    AcceptBaseline,
+    /// Reject a visual baseline (`baseline.reject`). **Human-only**.
+    #[serde(rename = "baseline.reject")]
+    RejectBaseline,
 }
 
 impl Action {
@@ -88,6 +101,9 @@ impl Action {
             Action::BuildCandidate => "build-candidate",
             Action::Rebase => "rebase",
             Action::Reopen => "reopen",
+            Action::ProposeBaseline => "baseline.propose",
+            Action::AcceptBaseline => "baseline.accept",
+            Action::RejectBaseline => "baseline.reject",
         }
     }
 }
@@ -352,6 +368,35 @@ mod tests {
     fn action_as_str_is_stable() {
         assert_eq!(Action::Merge.as_str(), "merge");
         assert_eq!(Action::BuildCandidate.as_str(), "build-candidate");
+    }
+
+    #[test]
+    fn baseline_actions_have_stable_audit_names() {
+        assert_eq!(Action::AcceptBaseline.as_str(), "baseline.accept");
+        assert_eq!(Action::RejectBaseline.as_str(), "baseline.reject");
+        assert_eq!(Action::ProposeBaseline.as_str(), "baseline.propose");
+        let wire = serde_json::to_string(&Action::AcceptBaseline).unwrap();
+        assert_eq!(wire, "\"baseline.accept\"");
+        assert_eq!(
+            serde_json::from_str::<Action>(&wire).unwrap(),
+            Action::AcceptBaseline
+        );
+    }
+
+    #[test]
+    fn deny_all_blocks_baseline_acceptance_for_every_service_principal() {
+        let auth = DenyAllAuthorizer::new();
+        for principal in [
+            Principal::ForgeStatusWriter,
+            Principal::MergeQueueController,
+            Principal::PolicyEvaluator,
+            Principal::SecurityResponseController,
+            Principal::AgentProposer,
+        ] {
+            for action in [Action::AcceptBaseline, Action::RejectBaseline] {
+                assert!(!is_allowed(&auth, principal, action, &resource()));
+            }
+        }
     }
 
     #[test]

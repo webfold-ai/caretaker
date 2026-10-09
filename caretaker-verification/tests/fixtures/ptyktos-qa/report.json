@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "started_at": "2026-10-09T03:18:10.805157069Z",
+  "duration_ms": 206,
+  "branch": "feat/x",
+  "backend": "webfold",
+  "on_missing_baseline": "fail",
+  "summary": {
+    "total": 2,
+    "passed": 1,
+    "failed": 1,
+    "new": 0,
+    "accepted": 0,
+    "errors": 0
+  },
+  "items": [
+    {
+      "id": "59e81d6df5c1a2897a5da8b9",
+      "name": "site/a",
+      "viewport": {
+        "name": "small",
+        "width": 300,
+        "height": 200
+      },
+      "theme": "light",
+      "locale": "en-US",
+      "url": "file:///work/site/a.html",
+      "status": "failed",
+      "error": null,
+      "diff": {
+        "total_pixels": 60000,
+        "diff_pixels": 8400,
+        "diff_percentage": 14.0,
+        "antialiasing_pixels_ignored": 0,
+        "passed": false,
+        "duration_micros": 52426,
+        "baseline_blake3": "970ac8befbb09579d79c1d87fd8a5eaee2397a8f1baeab6e9d7d9ed4835262ac",
+        "current_blake3": "91606211132d227a48e9acce7b5d2b07e168f3c059145ae88c10f5e411655b7b",
+        "ignored_pixels": 0,
+        "regions": [
+          {
+            "x": 0,
+            "y": 0,
+            "w": 140,
+            "h": 60,
+            "pixels": 8400,
+            "ssim": 0.8525818462237045
+          }
+        ],
+        "baseline_size": [
+          300,
+          200
+        ],
+        "current_size": [
+          300,
+          200
+        ],
+        "canvas_size": [
+          300,
+          200
+        ],
+        "ssim": 0.9782889316969448,
+        "ciede2000_mean": 6.385054386252472,
+        "ciede2000_max": 47.44503139093656
+      },
+      "baseline_blake3": "bece2620881ea575d503395c29c6199ef25b5cfc8b048751c079a682f6261fd0",
+      "current_blake3": "680a2cd459224abbf545482827c8b0ca8266197aa4e2f9f55474c8f0a945ffc7",
+      "baseline_branch": "main",
+      "files": {
+        "baseline": "baseline/59e81d6df5c1a2897a5da8b9.png",
+        "current": "current/59e81d6df5c1a2897a5da8b9.png",
+        "diff": "diff/59e81d6df5c1a2897a5da8b9.png"
+      },
+      "steps": [
+        {
+          "name": "load",
+          "screenshot": "current/59e81d6df5c1a2897a5da8b9.png"
+        }
+      ],
+      "a11y": {
+        "total_checks": 13,
+        "passed_checks": 12,
+        "violations": [
+          {
+            "rule": "WCAG-1.1.1",
+            "severity": "Critical",
+            "description": "Image missing 'alt' text attribute",
+            "snippet": "<img src=\"x.png\">",
+            "selector": "img"
+          }
+        ],
+        "duration_micros": 20664,
+        "score": 92.30769
+      },
+      "console": [],
+      "network": [],
+      "warnings": [
+        "locale not applied: the webfold backend does not emulate locales"
+      ],
+      "backend": "webfold",
+      "capture_ms": 70
+    },
+    {
+      "id": "5c400f4e1328fe59e671c2b9",
+      "name": "site/b",
+      "viewport": {
+        "name": "small",
+        "width": 300,
+        "height": 200
+      },
+      "theme": "light",
+      "locale": "en-US",
+      "url": "file:///work/site/b.html",
+      "status": "passed",
+      "error": null,
+      "diff": {
+        "total_pixels": 60000,
+        "diff_pixels": 0,
+        "diff_percentage": 0.0,
+        "antialiasing_pixels_ignored": 0,
+        "passed": true,
+        "duration_micros": 34237,
+        "baseline_blake3": "fa7bad7baa9b05170247313e9446137a7528dbee7e042258dded5b75925224e6",
+        "current_blake3": "fa7bad7baa9b05170247313e9446137a7528dbee7e042258dded5b75925224e6",
+        "ignored_pixels": 0,
+        "regions": [],
+        "baseline_size": [
+          300,
+          200
+        ],
+        "current_size": [
+          300,
+          200
+        ],
+        "canvas_size": [
+          300,
+          200
+        ],
+        "ssim": 1.0,
+        "ciede2000_mean": 0.0,
+        "ciede2000_max": 0.0
+      },
+      "baseline_blake3": "248b00ec7b1ec5519339896200a711e5522593c8c23defa813b5debb5b56d641",
+      "current_blake3": "248b00ec7b1ec5519339896200a711e5522593c8c23defa813b5debb5b56d641",
+      "baseline_branch": "main",
+      "files": {
+        "baseline": "baseline/5c400f4e1328fe59e671c2b9.png",
+        "current": "current/5c400f4e1328fe59e671c2b9.png",
+        "diff": null
+      },
+      "steps": [
+        {
+          "name": "load",
+          "screenshot": "current/5c400f4e1328fe59e671c2b9.png"
+        }
+      ],
+      "a11y": {
+        "total_checks": 13,
+        "passed_checks": 13,
+        "violations": [],
+        "duration_micros": 20528,
+        "score": 100.0
+      },
+      "console": [],
+      "network": [],
+      "warnings": [
+        "locale not applied: the webfold backend does not emulate locales"
+      ],
+      "backend": "webfold",
+      "capture_ms": 76
+    }
+  ]
+}

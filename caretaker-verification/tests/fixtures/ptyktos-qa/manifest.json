@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "root_blake3": "977b8489746cbae0b3ad6d0d3f8108eb495291a731da481ba493c124fe21bf32",
+  "entries": [
+    {
+      "path": "baseline/59e81d6df5c1a2897a5da8b9.png",
+      "bytes": 1997,
+      "blake3": "bece2620881ea575d503395c29c6199ef25b5cfc8b048751c079a682f6261fd0"
+    },
+    {
+      "path": "baseline/5c400f4e1328fe59e671c2b9.png",
+      "bytes": 1779,
+      "blake3": "248b00ec7b1ec5519339896200a711e5522593c8c23defa813b5debb5b56d641"
+    },
+    {
+      "path": "certificate.json",
+      "bytes": 887,
+      "blake3": "9481b34439905e3fe380d384646697cddeac903ef4f0058b0e53eb852d35bc72"
+    },
+    {
+      "path": "current/59e81d6df5c1a2897a5da8b9.png",
+      "bytes": 1998,
+      "blake3": "680a2cd459224abbf545482827c8b0ca8266197aa4e2f9f55474c8f0a945ffc7"
+    },
+    {
+      "path": "current/5c400f4e1328fe59e671c2b9.png",
+      "bytes": 1779,
+      "blake3": "248b00ec7b1ec5519339896200a711e5522593c8c23defa813b5debb5b56d641"
+    },
+    {
+      "path": "diff/59e81d6df5c1a2897a5da8b9.png",
+      "bytes": 2266,
+      "blake3": "00c6a3a28ceaeafd60ecfaa25ebdb5f00bcf63824850fd884d9eaa5a7efca0a6"
+    },
+    {
+      "path": "junit.xml",
+      "bytes": 523,
+      "blake3": "93082cbfa123e5287144a25744ac99ccb1ace0a5b775d88b42722914709c2f7f"
+    },
+    {
+      "path": "report.html",
+      "bytes": 33875,
+      "blake3": "f737bf4f266e5cdc49ec62031861613dd3490e9d851788993848144d211df45b"
+    },
+    {
+      "path": "report.json",
+      "bytes": 4810,
+      "blake3": "b99b0fd8121076ebd0058d4945797ad2312b0f929a048f4bb86005e76435b311"
+    }
+  ]
+}

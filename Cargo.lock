@@ -629,15 +629,19 @@ dependencies = [
  "caretaker-forge",
  "caretaker-inventory",
  "caretaker-planner",
+ "caretaker-policy",
  "caretaker-review",
  "chrono",
+ "hex",
  "parking_lot",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tower",
  "tower-http",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -712,6 +716,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+ "tokio",
  "tracing",
  "url",
 ]
@@ -860,6 +865,7 @@ version = "0.1.0"
 dependencies = [
  "caretaker-cargo",
  "caretaker-domain",
+ "caretaker-evidence",
  "caretaker-inventory",
  "chrono",
  "hex",
@@ -928,8 +934,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "thiserror 1.0.69",
+ "tokio",
+ "toml",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -959,17 +969,21 @@ name = "caretakerctl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "caretaker",
+ "caretaker-dashboard",
  "caretaker-domain",
  "caretaker-evidence",
  "caretaker-forge-github",
  "caretaker-ossf",
+ "caretaker-policy",
  "caretaker-verification",
  "chrono",
  "clap",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

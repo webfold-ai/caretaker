@@ -63,7 +63,7 @@ impl ScheduledJob {
                 endpoint: format!("caretaker-{}-{}", kind.as_str(), repository_id.as_str()),
                 cron: kind.cron().to_owned(),
                 timezone: "UTC".to_owned(),
-                idempotency_key: format!("caretaker:{}:{}:v1", repository_id, kind.as_str()),
+                idempotency_key: format!("caretaker:{repository_id}:{}:v1", kind.as_str()),
             })
             .collect()
     }

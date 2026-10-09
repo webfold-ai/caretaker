@@ -1452,4 +1452,25 @@ mod tests {
         let json = serde_json::to_string(&caretaker_forge::ReviewVerdict::Approved).unwrap();
         assert_eq!(json, "\"approved\"");
     }
+
+    #[test]
+    fn qa_verdict_states_map_to_gitlab_commit_states() {
+        use caretaker_domain::QaVerdict;
+        for (v, expected) in [
+            (QaVerdict::Passed, "success"),
+            (QaVerdict::Failed, "failed"),
+            (QaVerdict::AwaitingReview, "pending"),
+            (QaVerdict::Errored, "failed"),
+        ] {
+            let s = NativeStatus {
+                state: v.native_state().to_owned(),
+                description: String::new(),
+                context: caretaker_domain::QaKind::WebSecurityScan
+                    .status_context()
+                    .to_owned(),
+                target_url: None,
+            };
+            assert_eq!(native_status_to_gitlab_state(&s), expected, "{v:?}");
+        }
+    }
 }

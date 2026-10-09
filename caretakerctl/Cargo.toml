@@ -29,3 +29,9 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 url = { workspace = true }
 chrono = { workspace = true }
+
+[dev-dependencies]
+caretaker-dashboard = { path = "../caretaker-dashboard" }
+caretaker-policy = { path = "../caretaker-policy" }
+axum = { workspace = true }
+tempfile = "3"

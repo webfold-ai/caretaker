@@ -79,6 +79,13 @@ pub enum EvidenceKind {
     ManualApproval,
     /// A deployment / post-merge verification.
     DeploymentVerification,
+    /// Visual-regression comparison against reviewed baselines
+    /// (`QaKind::VisualRegression`).
+    VisualRegression,
+    /// WCAG accessibility audit (`QaKind::AccessibilityAudit`).
+    AccessibilityAudit,
+    /// Passive web-security scan (`QaKind::WebSecurityScan`).
+    WebSecurityScan,
 }
 
 /// The status of an evidence run. `Failed` ≠ `InfrastructureError`.

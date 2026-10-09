@@ -429,6 +429,59 @@ Repos **can** override:
 - **OpenTelemetry traces.** Every command publishes spans; every verification
   emits structured logs with timings.
 
+## QA checks: data flow, principals, human-only decisions
+
+`caretaker` is the lifecycle owner for three QA checks - visual regression,
+accessibility (WCAG) audits and passive web-security scans. Producers
+(`ptyktos-qa`, `webfold`, `sangsec-scan --web`) are **not linked**; their
+versioned JSON is consumed (`docs/qa-checks.md`).
+
+```text
+CI report file ----------------\
+                                +--> caretaker-verification::qa
+configured producer (allowlist)-/       ingest -> QaRunReport (schema-versioned)
+                                         gate   -> QaVerdict (policy + suppressions
+                                                   + known baseline decisions)
+                                              |
+              +-------------------------------+---------------------------+
+              v                               v                           v
+ caretaker-domain::QaRepository   caretaker-forge::QaStatusPublisher   dashboard / caretakerctl
+ -> caretaker-evidence (SQL)      forge-status-writer only             pending diffs, findings,
+ qa_runs / qa_visual_results /    commit status per kind,              accept / reject (human)
+ qa_baselines / qa_findings /     reconciled on a schedule
+ qa_publications
+```
+
+Principals, using the existing separation (no new omnipotent token):
+
+| Action | Who | Where enforced |
+|---|---|---|
+| Publish the QA status | `forge-status-writer` only | `QaStatusPublisher` calls the `Authorizer` before the adapter |
+| Propose a baseline update | `agent-proposer` only; recorded as `proposed` with the proposer | `BaselinePolicy`, `CedarStubAuthorizer` allowlist |
+| **Accept / reject a baseline** | **an authenticated human only** | `BaselinePolicy` (`policies/baseline.cedar`), `BaselineService`, `BaselineRecord::decided_by: HumanId`, DB `CHECK` + trigger |
+| Promote accepted baselines when a change merges | the merge path; copies human decisions, decides nothing | `BaselineService::promote_on_merge` |
+
+What is human-only: `baseline.accept` and `baseline.reject`. An agent's
+proposal never changes what a pull request is compared against and never turns
+a failing check green; only a human decision for the exact candidate screenshot
+does. A producer's own "accepted" status (`--update-baselines`) is not a human
+decision either.
+
+Baseline selection: a pull request is compared against the baseline in effect at
+its **merge-base** with the default branch, not the moving tip. Promoted
+baselines record the default-branch commit they took effect at;
+`QaRepository::baselines_as_of` picks the newest accepted one that is an
+ancestor of the merge-base, and the gate treats a producer comparison against a
+different baseline as an error (`visual.baseline_drift`).
+
+Reconciliation: statuses are never published from webhooks alone.
+`QaStatusPublisher::reconcile` compares the latest stored run with what was last
+published per (repository, head, kind) and republishes anything missing (a
+required check with no run is published `pending`), stale, failed, or older
+than `max_age`. It is a library function; the daemon's reconciliation loop does
+not call it yet because the daemon has no change/head enumeration or SQL-backed
+store to drive it.
+
 ## What `caretaker` does *not* own
 
 | Concern                | Owns                                 | Reuses |
@@ -451,4 +504,5 @@ Repos **can** override:
 - `docs/capability-map.md` — Renovate / Dependabot parity matrix + fleet differentiators.
 - `docs/plan-format.md` — the planner contract.
 - `docs/security-policy.md` — merge authority and Cedar principals.
+- `docs/qa-checks.md` — QA report schemas, run modes, policy keys and limits.
 - `docs/roadmap.md` — what lands in phase 2 / phase 3.

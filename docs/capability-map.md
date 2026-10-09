@@ -207,3 +207,34 @@ evidence loop, not enable autonomous exploit/reproduction campaigns by default.
 Is Agentic/Ora's public-surface checks are separate, read-only API/site
 readiness evidence. They do not replace code security review or produce a
 security certification.
+
+## QA checks (visual regression, accessibility, web security)
+
+caretaker owns the **lifecycle** of these checks (run or ingest, gate, record,
+publish as a required forge check, baseline review). It does not render pages
+or detect vulnerabilities: producers do (`ptyktos-qa`, `webfold`,
+`sangsec-scan --web`) and caretaker consumes their versioned JSON. See
+`docs/qa-checks.md`.
+
+| Capability | Argos / Lost Pixel | caretaker |
+|---|---:|---:|
+| Baseline review with accept / reject per screenshot | ● | ● (human-only; `baseline.accept` / `baseline.reject` denied to every service principal and agent) |
+| Content-addressed baselines keyed by name + viewport + theme + locale, per branch | ● | ● (BLAKE3; persisted in `qa_baselines`) |
+| PR compared against the default-branch baseline at the merge-base | — | ★ (`promoted_sha` + `baselines_as_of`; drift between producer and record is an error) |
+| Accepted baselines promoted when the change merges | ● | ● (copies human decisions only) |
+| Required forge check with a link to the report | ● | ● (commit status per kind via `forge-status-writer`; GitHub, GitLab, Gitea/Forgejo) |
+| Scheduled re-publication of missing / stale statuses | — | ★ (`QaStatusPublisher::reconcile`; library only, not yet driven by the daemon loop) |
+| Agent may propose, never decide | — | ★ (`proposed` status with the proposing principal; a human still decides) |
+| Optional governance gate before a decision (TeloS) | — | ● (`BaselineGate` trait; no telos dependency; unavailable gate denies) |
+| WCAG findings with SC id / level / severity / selector gating a change | — | ● (threshold by severity and level; advisory findings opt in) |
+| Passive web-security findings gating a change (`--fail-on`) | — | ● (JSON and SARIF 2.1.0 from `sangsec-scan --web`) |
+| Suppressions that must carry a reason and an expiry | — | ★ (expired entries stop applying and are reported) |
+| Run a configured producer safely | — | ★ (no shell, operator executable allowlist, argument-prefix allowlist, cleared environment, timeout, output caps) |
+| Ingest a report CI already produced | ● | ● |
+| Pending diffs, side-by-side metadata, findings via API and CLI | ● | ● (hashes and links, never image bytes; accept / reject need a human token) |
+| Natural-language / LLM-driven end-to-end test authoring (Hercules) | — | — (out of scope; caretaker would ingest its JUnit-style results at most) |
+| Hosted screenshot storage and image diff UI | ● | — (images stay in the producer's store / CI artifact; caretaker links to them) |
+
+The Argos / Lost Pixel column summarises their public documentation and was not
+re-measured here. caretaker cells describe what is implemented and tested in
+this repository; items marked "library only" are not wired into the daemon.

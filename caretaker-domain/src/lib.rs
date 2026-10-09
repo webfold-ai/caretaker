@@ -21,6 +21,9 @@ pub mod forge_kind;
 pub mod identifier;
 pub mod lifecycle;
 pub mod policy;
+pub mod qa;
+pub mod qa_api;
+pub mod qa_store;
 pub mod queue;
 pub mod redact;
 pub mod review;
@@ -44,11 +47,19 @@ pub use evidence::{
 };
 pub use forge_kind::ProviderKind;
 pub use identifier::{
-    BranchName, CampaignId, ChangeId, EventId, EvidenceId, GitSha, PatchId, PlanId, RepositoryId,
-    ReviewFindingId, ReviewRunId, TenantId,
+    BaselineId, BranchName, CampaignId, ChangeId, EventId, EvidenceId, GitSha, HumanId, PatchId, PlanId,
+    QaFindingId, QaRunId, RepositoryId, ReviewFindingId, ReviewRunId, SnapshotId, TenantId,
 };
 pub use lifecycle::{EvaluationState, LifecycleState};
 pub use policy::{Exception, ExceptionExpiry, PolicyDecision, PolicyState, PolicySummary};
+pub use qa::{
+    A11yConfidence, A11yFinding, A11yLevel, A11ySeverity, BaselineDecision, BaselineError, BaselineRecord,
+    BaselineStatus, Blake3Hash, ChangedRegionSummary, DecisionActor, ImageSize, QaFileRef, QaKind,
+    QaPublication, QaRun, QaRunReport, QaSchemaError, QaSummary, QaVerdict, QaVisualRecord, RegionBox,
+    RuleId, SchemaVersion, SecurityFinding, SecuritySeverity, SuccessCriterion, Suppression, TargetKey,
+    TargetName, ViewportSpec, VisualCheckResult, VisualStatus,
+};
+pub use qa_store::{CandidateWrite, QaRepoError, QaRepository};
 pub use queue::{MergeMethod, QueueState};
 pub use review::{
     ApprovalGrant, ApprovalKind, FindingDisposition, FindingOrigin, FindingSeverity,

@@ -54,6 +54,7 @@ use thiserror::Error;
 use tracing::{error, instrument};
 
 /// Where evidence events land.
+pub mod qa_store;
 pub mod verify;
 
 pub trait EventSink: Send + Sync {
