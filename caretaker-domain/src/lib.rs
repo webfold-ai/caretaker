@@ -22,6 +22,7 @@ pub mod identifier;
 pub mod lifecycle;
 pub mod policy;
 pub mod qa;
+pub mod qa_store;
 pub mod queue;
 pub mod redact;
 pub mod review;
@@ -57,6 +58,7 @@ pub use qa::{
     SecurityFinding, SecuritySeverity, SuccessCriterion, Suppression, TargetKey, TargetName, ViewportSpec,
     VisualCheckResult, VisualStatus,
 };
+pub use qa_store::{CandidateWrite, QaRepoError, QaRepository};
 pub use queue::{MergeMethod, QueueState};
 pub use review::{
     ApprovalGrant, ApprovalKind, FindingDisposition, FindingOrigin, FindingSeverity,
