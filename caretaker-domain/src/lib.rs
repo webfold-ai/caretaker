@@ -22,6 +22,7 @@ pub mod identifier;
 pub mod lifecycle;
 pub mod policy;
 pub mod qa;
+pub mod qa_api;
 pub mod qa_store;
 pub mod queue;
 pub mod redact;

@@ -8,12 +8,17 @@
 //! - `inventory plan <repo-id>` — latest plan for a repository.
 //! - `policy validate` — validate the embedded policy bundle.
 //! - `policy digest` — print the embedded policy bundle digest.
+//! - `qa show|diffs|findings <change-id>` — QA runs, pending visual diffs, findings.
+//! - `qa accept|reject <baseline-id>` — human-only baseline decisions (token from env).
+//! - `qa check` — run the configured QA checks locally, standalone.
 //! - `verify` — run a verification profile against a local checkout,
 //!   standalone (no daemon, no database, no forge credentials). Meant
 //!   to be dropped into a repo's own CI as a step, not a replacement
 //!   for it: run it alongside the repo's existing `cargo fmt`/`clippy`/
 //!   `test` steps (which still print full compiler output on failure)
 //!   to get a caretaker-native, digest-backed evidence record on top.
+
+mod qa_cmd;
 
 use std::path::PathBuf;
 use std::process::Command as StdCommand;
@@ -25,11 +30,11 @@ use url::Url;
 
 use caretaker_domain::{
     digest::Digest,
+    evaluation::EvaluationSubject,
     evidence::EvidenceStatus,
     identifier::{GitSha, PatchId, RepositoryId},
-    evaluation::EvaluationSubject,
 };
-use caretaker_verification::{Verifier, VerificationProfile};
+use caretaker_verification::{VerificationProfile, Verifier};
 
 #[derive(Debug, Parser)]
 #[command(name = "caretakerctl", about = "caretaker operator CLI", version)]
@@ -64,6 +69,12 @@ enum Cmd {
     Ossf {
         #[command(subcommand)]
         cmd: OssfCmd,
+    },
+    /// QA checks: pending visual diffs, findings, human-only baseline
+    /// accept/reject, and a standalone local check run.
+    Qa {
+        #[command(subcommand)]
+        cmd: qa_cmd::QaCmd,
     },
     /// Run a verification profile against a local checkout — standalone,
     /// no daemon required. Exits non-zero if any step fails.
@@ -241,7 +252,8 @@ fn main() -> Result<()> {
     let client = reqwest::Client::new();
     match args.cmd {
         Cmd::Info => print_info(),
-Cmd::Inventory { cmd } => rt.block_on(inventory(&client, &args.url, cmd)),
+        Cmd::Inventory { cmd } => rt.block_on(inventory(&client, &args.url, cmd)),
+        Cmd::Qa { cmd } => rt.block_on(qa_cmd::run(&client, &args.url, cmd)),
         Cmd::Policy { cmd } => rt.block_on(policy(cmd)),
         Cmd::Evidence { cmd } => evidence(cmd),
         Cmd::Ossf { cmd } => ossf(rt, cmd),

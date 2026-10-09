@@ -15,6 +15,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod qa;
+
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -40,6 +42,9 @@ pub struct DashboardState {
     /// the daemon's reconciliation sweep. `caretaker_ossf::RepoCompliance`
     /// as JSON to keep the dashboard crate independent of the ossf crate.
     pub compliance: Arc<parking_lot::RwLock<BTreeMap<String, serde_json::Value>>>,
+    /// The QA endpoints (pending visual diffs, findings, human-only baseline
+    /// decisions). `None` leaves them unmounted.
+    pub qa: Option<qa::QaApi>,
 }
 
 impl DashboardState {
@@ -47,10 +52,17 @@ impl DashboardState {
         Self {
             repositories: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
             last_plan_for_repo: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
-review_queue: Arc::new(parking_lot::RwLock::new(ReviewQueue::default())),
+            review_queue: Arc::new(parking_lot::RwLock::new(ReviewQueue::default())),
             compliance: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
             policy_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            qa: None,
         }
+    }
+
+    /// Mount the QA endpoints.
+    pub fn with_qa(mut self, api: qa::QaApi) -> Self {
+        self.qa = Some(api);
+        self
     }
 
     pub fn upsert_repository(&self, record: RepositoryRecord) {
@@ -85,18 +97,23 @@ review_queue: Arc::new(parking_lot::RwLock::new(ReviewQueue::default())),
 
 /// The router. Bind to a `TcpListener` from `caretakerd`.
 pub fn router(state: DashboardState) -> Router {
+    let qa_routes = state.qa.clone().map(qa::router);
     let state = Arc::new(state);
-    Router::new()
+    let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/api/v1/inventory", get(list_inventory))
         .route("/api/v1/repositories/:id", get(get_repository))
         .route("/api/v1/repositories/:id/plan", get(get_last_plan))
-.route("/api/v1/reviews/queue", get(get_review_queue))
+        .route("/api/v1/reviews/queue", get(get_review_queue))
         .route("/api/v1/reviews/results", get(get_review_results))
         .route("/api/v1/reviews/changes/:id", get(get_review_change))
         .route("/api/v1/compliance", get(list_compliance))
-        .with_state(state)
+        .with_state(state);
+    match qa_routes {
+        Some(qa) => app.merge(qa),
+        None => app,
+    }
 }
 
 async fn healthz() -> impl IntoResponse {
