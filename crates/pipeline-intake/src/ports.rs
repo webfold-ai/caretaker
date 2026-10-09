@@ -1,0 +1,136 @@
+//! The service's edges. Everything that touches the outside world is behind one of these
+//! traits so the driver and the HTTP surface can be tested end to end against fakes, and so a
+//! missing backend is a named gap (an `Err` saying so) rather than a silent no-op.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use runner_protocol::{JobResult, JobSpec};
+use saga_pipeline::edge::EdgeRequest;
+use saga_pipeline::runner::RunnerLease;
+
+/// Submit jobs to lore-runner and wait for their results.
+#[async_trait]
+pub trait JobPort: Send + Sync {
+    async fn submit(&self, spec: &JobSpec) -> Result<(), String>;
+    /// Wait for the (signature-verified) result of the job with this id.
+    async fn await_result(&self, job_id: &str, timeout: Duration) -> Result<JobResult, String>;
+}
+
+/// The edge's reply to a control request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdgeResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+/// Send requests to `edge-lb`'s control API.
+#[async_trait]
+pub trait EdgePort: Send + Sync {
+    async fn send(&self, req: &EdgeRequest) -> Result<EdgeResponse, String>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Environment {
+    Preview,
+    Staging,
+    Production,
+}
+
+/// A request to run `image` somewhere reachable and say where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeployRequest {
+    pub project: String,
+    pub slug: String,
+    pub environment: Environment,
+    /// The hostname this deployment will be served on (the edge alias).
+    pub hostname: String,
+    /// `repo@sha256:...`: always a digest, never a tag.
+    pub image: String,
+}
+
+/// Run an image and return the `http://host:port` the edge should route to.
+///
+/// This is the seam to the workload runtime (`deploy-api` / Proxmox / a container host). There
+/// is deliberately no default implementation that pretends: [`NoDeployer`] fails, and
+/// [`StaticDeployer`] only returns targets an operator wrote down.
+#[async_trait]
+pub trait Deployer: Send + Sync {
+    async fn deploy(&self, req: &DeployRequest) -> Result<String, String>;
+}
+
+/// Provision and release ephemeral CI runners (the cirun half). No backend exists yet.
+#[async_trait]
+pub trait RunnerPort: Send + Sync {
+    async fn provision(&self, lease: &RunnerLease) -> Result<(), String>;
+    async fn release(&self, job_id: u64) -> Result<(), String>;
+}
+
+/// A deployer that always says no.
+pub struct NoDeployer;
+
+#[async_trait]
+impl Deployer for NoDeployer {
+    async fn deploy(&self, req: &DeployRequest) -> Result<String, String> {
+        Err(format!(
+            "no workload deployer is configured; cannot run {} for {}",
+            req.image, req.hostname
+        ))
+    }
+}
+
+/// A runner backend that always says no.
+pub struct NoRunners;
+
+#[async_trait]
+impl RunnerPort for NoRunners {
+    async fn provision(&self, lease: &RunnerLease) -> Result<(), String> {
+        Err(format!(
+            "no runner backend is configured; job {} gets no runner",
+            lease.job_id
+        ))
+    }
+    async fn release(&self, _job_id: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A deployer for operators who run the workload themselves: it maps `(project, environment)`
+/// to a fixed target they started out of band. It never starts anything.
+pub struct StaticDeployer {
+    targets: std::collections::BTreeMap<(String, String), String>,
+}
+
+fn env_key(e: Environment) -> &'static str {
+    match e {
+        Environment::Preview => "preview",
+        Environment::Staging => "staging",
+        Environment::Production => "production",
+    }
+}
+
+impl StaticDeployer {
+    /// `entries` are `("owner/repo", "preview"|"staging"|"production", "http://host:port")`.
+    #[must_use]
+    pub fn new(entries: impl IntoIterator<Item = (String, String, String)>) -> Self {
+        Self {
+            targets: entries.into_iter().map(|(p, e, t)| ((p, e), t)).collect(),
+        }
+    }
+}
+
+#[async_trait]
+impl Deployer for StaticDeployer {
+    async fn deploy(&self, req: &DeployRequest) -> Result<String, String> {
+        self.targets
+            .get(&(req.project.clone(), env_key(req.environment).to_string()))
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "no {} target configured for {}",
+                    env_key(req.environment),
+                    req.project
+                )
+            })
+    }
+}

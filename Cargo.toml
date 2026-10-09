@@ -28,6 +28,7 @@ members = [
     "crates/artifact-client",
     "crates/log-stream",
     "crates/attestation",
+    "crates/pipeline-intake",
     "bins/lore-runner",
 ]
 
@@ -40,6 +41,11 @@ repository = "https://github.com/Tasmanian-Cloud/lore-runner"
 publish = false
 
 [workspace.dependencies]
+# The pure pipeline decisions (intake, jobs, run machine, alias). Lives in the saga repo; a
+# sibling checkout, same pattern hosting-runtime uses for saga's crates.
+saga-pipeline = { path = "../saga/crates/saga-pipeline" }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
@@ -54,6 +60,7 @@ runner-protocol = { path = "crates/runner-protocol" }
 runner-core = { path = "crates/runner-core" }
 lease-client-sangdb = { path = "crates/lease-client-sangdb" }
 executor-oci = { path = "crates/executor-oci" }
+pipeline-intake = { path = "crates/pipeline-intake" }
 executor-microvm = { path = "crates/executor-microvm" }
 executor-buildkit = { path = "crates/executor-buildkit" }
 executor-agent = { path = "crates/executor-agent" }
