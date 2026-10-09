@@ -387,7 +387,9 @@ impl TargetKey {
 // ---------------------------------------------------------------------------
 
 /// The three QA check kinds caretaker owns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum QaKind {
     VisualRegression,
@@ -579,6 +581,13 @@ pub struct QaFileRef {
     pub blake3: Option<Blake3Hash>,
 }
 
+/// Pixel dimensions of a captured image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageSize {
+    pub width: u32,
+    pub height: u32,
+}
+
 /// One visual target's result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VisualCheckResult {
@@ -593,6 +602,10 @@ pub struct VisualCheckResult {
     /// Branch the compared baseline came from (may be the fallback branch).
     #[serde(default)]
     pub baseline_branch: Option<BranchName>,
+    /// Dimensions of the new screenshot (full-page captures can differ from
+    /// the viewport).
+    #[serde(default)]
+    pub current_size: Option<ImageSize>,
     #[serde(default)]
     pub changed: Option<ChangedRegionSummary>,
     #[serde(default)]

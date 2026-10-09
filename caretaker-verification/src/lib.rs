@@ -21,6 +21,9 @@
 //! - SBOM (CycloneDX / SPDX)
 
 #![forbid(unsafe_code)]
+#![recursion_limit = "256"]
+
+pub mod qa;
 
 use std::path::Path;
 
@@ -52,6 +55,9 @@ pub enum VerificationError {
 
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+
+    #[error("qa: {0}")]
+    Qa(#[from] qa::QaError),
 }
 
 pub type VerificationResult<T> = std::result::Result<T, VerificationError>;
@@ -91,6 +97,19 @@ impl VerificationProfile {
         p
     }
 
+    /// The three QA checks (visual regression, accessibility, web security).
+    /// Executed through [`Verifier::run_qa`], not `run_profile`.
+    pub fn qa_checks() -> Self {
+        Self {
+            id: ProfileId::new("qa-checks".to_owned()),
+            description: "visual regression + accessibility + passive web security".to_owned(),
+            commands: caretaker_domain::QaKind::ALL
+                .into_iter()
+                .map(|check| ProfileCommand::Qa { check })
+                .collect(),
+        }
+    }
+
     pub fn rust_library_release() -> Self {
         let mut p = Self::rust_standard();
         p.id = ProfileId::new("rust-library-release".to_owned());
@@ -113,6 +132,13 @@ pub enum ProfileCommand {
     CargoAudit,
     CargoDeny(String),
     CargoSemverChecks(String),
+    /// A QA check (visual regression, accessibility, web security). Run by
+    /// [`Verifier::run_qa`], which needs a [`qa::check::QaCheckContext`];
+    /// `run_profile` reports it as an infrastructure error rather than
+    /// silently skipping a required gate.
+    Qa {
+        check: caretaker_domain::QaKind,
+    },
     #[serde(other)]
     Other,
 }
@@ -250,6 +276,36 @@ impl Driver for CargoDenyDriver {
     }
 }
 
+/// Evidence recorded when a profile asks for a QA check but the caller used
+/// `run_profile` (which has no QA context). Never a silent skip.
+fn qa_requires_runtime_evidence(subject: &EvaluationSubject, check: caretaker_domain::QaKind) -> Evidence {
+    let kind = match check {
+        caretaker_domain::QaKind::VisualRegression => EvidenceKind::VisualRegression,
+        caretaker_domain::QaKind::AccessibilityAudit => EvidenceKind::AccessibilityAudit,
+        caretaker_domain::QaKind::WebSecurityScan => EvidenceKind::WebSecurityScan,
+    };
+    Evidence {
+        id: EvidenceId::generate(),
+        subject: subject.clone(),
+        producer: ProducerIdentity {
+            name: kind_name(kind).to_owned(),
+            version: None,
+            config_digest: None,
+        },
+        profile_id: ProfileId::new("caretaker-default".to_owned()),
+        kind,
+        status: EvidenceStatus::InfrastructureError,
+        conclusion: None,
+        started_at: Utc::now(),
+        completed_at: Some(Utc::now()),
+        artifacts: Vec::new(),
+        summary: format!("{check} requires a QA context; run it with Verifier::run_qa"),
+        details_url: None,
+        attestation: None,
+        labels: Default::default(),
+    }
+}
+
 /// Wrap a `CommandOutput` into an `Evidence` row.
 fn wrap_to_evidence(
     subject: &EvaluationSubject,
@@ -318,6 +374,9 @@ fn kind_name(kind: EvidenceKind) -> &'static str {
         EvidenceKind::PolicyEvaluation => "policy-evaluation",
         EvidenceKind::ManualApproval => "manual-approval",
         EvidenceKind::DeploymentVerification => "deployment-verification",
+        EvidenceKind::VisualRegression => "qa-visual-regression",
+        EvidenceKind::AccessibilityAudit => "qa-accessibility-audit",
+        EvidenceKind::WebSecurityScan => "qa-web-security-scan",
     }
 }
 
@@ -344,6 +403,22 @@ impl Verifier {
         &self.runner
     }
 
+    /// Run the configured QA checks. Each check fails closed: a producer
+    /// that cannot run, a missing or unsupported report, or a timeout yields
+    /// an `Errored` outcome (published as an `error` status), never a pass.
+    #[instrument(skip(self, checks, ctx), fields(checks = checks.len()))]
+    pub async fn run_qa(
+        &self,
+        checks: &[qa::QaCheckConfig],
+        ctx: &qa::QaCheckContext<'_>,
+    ) -> Vec<qa::QaCheckOutcome> {
+        let mut outcomes = Vec::with_capacity(checks.len());
+        for cfg in checks {
+            outcomes.push(qa::run_qa_check_failing_closed(cfg, ctx).await);
+        }
+        outcomes
+    }
+
     /// Run a profile against an `EvaluationSubject` in `workdir`. The
     /// resulting evidence rows are returned in profile order.
     #[instrument(skip(self, profile), fields(profile_id = %profile.id.0))]
@@ -363,6 +438,10 @@ impl Verifier {
                 ProfileCommand::CargoAudit => Box::new(CargoAuditDriver),
                 ProfileCommand::CargoDeny(_) => Box::new(CargoDenyDriver),
                 ProfileCommand::Cargo(_) => Box::new(CargoCheckDriver), // safe-ish fallback
+                ProfileCommand::Qa { check } => {
+                    out.push(qa_requires_runtime_evidence(subject, *check));
+                    break;
+                }
                 ProfileCommand::CargoSemverChecks(_) | ProfileCommand::Other => continue,
             };
             let ev = driver.execute(subject, &self.runner, workdir).await?;
@@ -400,6 +479,31 @@ mod tests {
     }
 
     use caretaker_domain::ProfileId;
+
+    #[test]
+    fn qa_profile_lists_the_three_checks_and_run_profile_never_skips_them() {
+        let p = VerificationProfile::qa_checks();
+        assert_eq!(p.commands.len(), 3);
+        let verifier = Verifier::default();
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let ev = rt
+            .block_on(verifier.run_profile(&make_subject(), &p, Path::new(".")))
+            .unwrap();
+        // Fail fast with an explicit infrastructure error, not an empty (passing) result.
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].status, EvidenceStatus::InfrastructureError);
+        assert_eq!(ev[0].kind, EvidenceKind::VisualRegression);
+    }
+
+    #[test]
+    fn qa_profile_command_serde_round_trips() {
+        let c = ProfileCommand::Qa {
+            check: caretaker_domain::QaKind::WebSecurityScan,
+        };
+        let j = serde_json::to_string(&c).unwrap();
+        assert_eq!(j, r#"{"kind":"qa","check":"web_security_scan"}"#);
+        assert_eq!(serde_json::from_str::<ProfileCommand>(&j).unwrap(), c);
+    }
 
     #[test]
     fn rust_fast_profile_has_three_commands() {
