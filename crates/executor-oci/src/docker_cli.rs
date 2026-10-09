@@ -98,7 +98,7 @@ fn create_args(spec: &JobSpec, workspace: Option<&std::path::Path>) -> Vec<Strin
         // no-egress, which is strictly *more* restrictive than requested, never less. A job that
         // only compiles because it needs one allowlisted registry will fail here until real
         // enforcement lands; that's a named gap, not silent overreach.
-        NetworkPolicy::Allowlist(_) => {
+        NetworkPolicy::Allowlist { .. } => {
             args.push("--network".to_string());
             args.push("none".to_string());
         }
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn allowlist_network_also_maps_to_network_none_until_enforcement_exists() {
         let args = create_args(&spec(
-            NetworkPolicy::Allowlist(vec!["registry.example.com".to_string()]),
+            NetworkPolicy::Allowlist { hosts: vec!["registry.example.com".to_string()] },
             ResourceLimits::default(),
         ), None);
         let idx = args.iter().position(|a| a == "--network").expect("--network present");

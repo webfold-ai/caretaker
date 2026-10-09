@@ -52,7 +52,10 @@ pub enum NetworkPolicy {
     None,
     /// Egress permitted only to these hosts. What "enforce" means is an executor concern (an
     /// egress proxy, firewall rules, DNS allow-list); this crate only carries the declared list.
-    Allowlist(Vec<String>),
+    ///
+    /// A struct variant, not a newtype: serde cannot serialise an internally tagged newtype
+    /// variant that wraps a sequence, so `Allowlist(Vec<String>)` could never be put on the wire.
+    Allowlist { hosts: Vec<String> },
     /// No restriction. Requires the job to be [`TrustClass::Trusted`] — see
     /// [`JobSpec::validate`].
     Unrestricted,
@@ -305,6 +308,23 @@ mod tests {
             s.workdir = Some(bad.to_string());
             assert!(matches!(s.validate(), Err(JobSpecError::BadWorkdir(_))), "workdir {bad}");
         }
+    }
+
+    #[test]
+    fn every_network_policy_round_trips_through_json() {
+        for p in [
+            NetworkPolicy::None,
+            NetworkPolicy::Allowlist { hosts: vec!["registry.npmjs.org".to_string()] },
+            NetworkPolicy::Unrestricted,
+        ] {
+            let json = serde_json::to_string(&p).expect("every policy must serialise");
+            let back: NetworkPolicy = serde_json::from_str(&json).expect("and deserialise");
+            assert_eq!(back, p, "{json}");
+        }
+        assert_eq!(
+            serde_json::to_string(&NetworkPolicy::Allowlist { hosts: vec!["a".to_string()] }).expect("json"),
+            r#"{"kind":"allowlist","hosts":["a"]}"#
+        );
     }
 
     #[test]

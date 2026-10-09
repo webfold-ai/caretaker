@@ -483,7 +483,7 @@ mod tests {
         j.network = NetworkPolicy::Unrestricted;
         let p = BuildPlan::new(&j, Path::new("/c"), Path::new("/m")).unwrap();
         assert!(!p.args.iter().any(|a| a.starts_with("--network")));
-        j.network = NetworkPolicy::Allowlist(vec!["registry.npmjs.org".to_string()]);
+        j.network = NetworkPolicy::Allowlist { hosts: vec!["registry.npmjs.org".to_string()] };
         let p = BuildPlan::new(&j, Path::new("/c"), Path::new("/m")).unwrap();
         assert!(has(&p, "--network=none"), "allowlist is not enforceable, so it runs closed");
     }
