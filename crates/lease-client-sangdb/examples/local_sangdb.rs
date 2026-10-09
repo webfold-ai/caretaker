@@ -45,6 +45,7 @@ async fn submit_one_job(addr: &str) {
         network: NetworkPolicy::None,
         resources: ResourceLimits::default(),
         timeout_secs: Some(30),
+        source: None,
     };
     client.submit_job(&spec).await.expect("submit_job");
 }

@@ -448,6 +448,7 @@ mod tests {
             network: NetworkPolicy::None,
             resources: ResourceLimits::default(),
             timeout_secs: Some(30),
+            source: None,
         }
     }
 
@@ -456,7 +457,7 @@ mod tests {
     }
 
     fn succeeded(job_id: JobId, lease_id: LeaseId) -> JobResult {
-        JobResult { job_id, lease_id, outcome: JobOutcome::Succeeded, started_at: chrono::Utc::now(), finished_at: chrono::Utc::now() }
+        JobResult { job_id, lease_id, outcome: JobOutcome::Succeeded, started_at: chrono::Utc::now(), finished_at: chrono::Utc::now(), output: None }
     }
 
     fn failed(job_id: JobId, lease_id: LeaseId) -> JobResult {
@@ -466,6 +467,7 @@ mod tests {
             outcome: JobOutcome::Failed { exit_code: 1 },
             started_at: chrono::Utc::now(),
             finished_at: chrono::Utc::now(),
+            output: None,
         }
     }
 

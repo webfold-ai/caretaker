@@ -46,6 +46,24 @@ impl JobOutcome {
     }
 }
 
+/// One thing a job produced, addressed by content digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputArtifact {
+    /// `"oci-image"`, `"sbom"`, `"provenance"`, ... A string for the same reason executor kinds
+    /// are: this crate does not own the closed set of things jobs will produce.
+    pub kind: String,
+    /// Where it can be fetched (e.g. `registry.example/app@sha256:...`).
+    pub uri: String,
+    /// `sha256:<64 hex>`.
+    pub digest: String,
+}
+
+/// What a job produced beyond its exit status. Empty for ordinary command jobs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobOutput {
+    pub artifacts: Vec<OutputArtifact>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobResult {
     pub job_id: JobId,
@@ -53,6 +71,10 @@ pub struct JobResult {
     pub outcome: JobOutcome,
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
+    /// Artifacts produced (build jobs). `None` for command jobs and for results written before
+    /// this field existed.
+    #[serde(default)]
+    pub output: Option<JobOutput>,
 }
 
 #[cfg(test)]

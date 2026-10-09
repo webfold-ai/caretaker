@@ -70,6 +70,42 @@ pub struct ResourceLimits {
     pub cpuset_cpus: Option<(usize, usize)>,
 }
 
+/// Where a job's source comes from: a repository pinned to an immutable commit. A branch or tag
+/// is never accepted here -- the control plane resolves it first -- so a job's inputs cannot
+/// change between lease and execution (reproducibility: the same pin builds the same thing).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceSpec {
+    /// `https://` remote. Other schemes (`ssh`, `git`, `file`) are refused.
+    pub repo_url: String,
+    /// 40 lowercase hex characters.
+    pub commit: String,
+    /// Directory inside the repository the job's workdir is rooted at; empty for the root.
+    #[serde(default)]
+    pub subdir: String,
+}
+
+impl SourceSpec {
+    pub fn validate(&self) -> Result<(), JobSpecError> {
+        let c = &self.commit;
+        if c.len() != 40 || !c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(JobSpecError::BadSource(format!("commit must be 40 lowercase hex, got {c:?}")));
+        }
+        if !self.repo_url.starts_with("https://") || self.repo_url.contains(char::is_whitespace) {
+            return Err(JobSpecError::BadSource(format!("repo_url must be an https:// URL, got {:?}", self.repo_url)));
+        }
+        if !is_safe_relative_path(&self.subdir) {
+            return Err(JobSpecError::BadSource(format!("subdir must be relative with no `..`, got {:?}", self.subdir)));
+        }
+        Ok(())
+    }
+}
+
+/// A relative path with no `..` segment and no leading `/` (the empty path is the root).
+#[must_use]
+pub fn is_safe_relative_path(p: &str) -> bool {
+    !p.starts_with('/') && !p.contains('\0') && p.split('/').all(|seg| seg != "..")
+}
+
 /// The typed job graph this workspace's native protocol actually speaks. A GitHub/GitLab YAML
 /// importer (deliberately not built here — see the crate doc) translates `.gitlab-ci.yml`/
 /// workflow YAML into one or more of these; this type never grows GitHub Actions-specific fields
@@ -94,6 +130,10 @@ pub struct JobSpec {
     pub resources: ResourceLimits,
     /// Seconds. `None` means no timeout — an executor may still impose its own ceiling.
     pub timeout_secs: Option<u64>,
+    /// The source the job runs against. `None` keeps the old behaviour: the command runs in the
+    /// image with nothing mounted.
+    #[serde(default)]
+    pub source: Option<SourceSpec>,
 }
 
 /// What went wrong constructing or validating a [`JobSpec`].
@@ -107,6 +147,10 @@ pub enum JobSpecError {
     EmptyExecutor,
     #[error("untrusted jobs cannot request NetworkPolicy::Unrestricted")]
     UnrestrictedNetworkOnUntrustedJob,
+    #[error("invalid job source: {0}")]
+    BadSource(String),
+    #[error("workdir must be relative with no `..` (got {0:?})")]
+    BadWorkdir(String),
 }
 
 impl JobSpec {
@@ -135,6 +179,14 @@ impl JobSpec {
         {
             return Err(JobSpecError::UnrestrictedNetworkOnUntrustedJob);
         }
+        if let Some(w) = &self.workdir {
+            if !is_safe_relative_path(w) {
+                return Err(JobSpecError::BadWorkdir(w.clone()));
+            }
+        }
+        if let Some(src) = &self.source {
+            src.validate()?;
+        }
         Ok(())
     }
 }
@@ -155,6 +207,7 @@ mod tests {
             network,
             resources: ResourceLimits::default(),
             timeout_secs: Some(60),
+            source: None,
         }
     }
 
@@ -202,6 +255,65 @@ mod tests {
         let mut s = spec(TrustClass::Trusted, NetworkPolicy::None);
         s.executor = String::new();
         assert!(matches!(s.validate(), Err(JobSpecError::EmptyExecutor)));
+    }
+
+    fn pinned_source() -> SourceSpec {
+        SourceSpec {
+            repo_url: "https://github.com/acme/site.git".to_string(),
+            commit: "a".repeat(40),
+            subdir: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_pinned_https_source_validates() {
+        let mut s = spec(TrustClass::Untrusted, NetworkPolicy::None);
+        s.source = Some(pinned_source());
+        s.validate().expect("pinned https source must validate");
+    }
+
+    #[test]
+    fn a_branch_name_is_not_a_source_pin() {
+        let mut s = spec(TrustClass::Trusted, NetworkPolicy::None);
+        let mut src = pinned_source();
+        src.commit = "main".to_string();
+        s.source = Some(src);
+        assert!(matches!(s.validate(), Err(JobSpecError::BadSource(_))));
+    }
+
+    #[test]
+    fn non_https_remotes_are_refused() {
+        for url in ["git@github.com:acme/site.git", "file:///etc", "ssh://x/y", "http://x/y", "https://x/y z"] {
+            let mut s = spec(TrustClass::Trusted, NetworkPolicy::None);
+            let mut src = pinned_source();
+            src.repo_url = url.to_string();
+            s.source = Some(src);
+            assert!(matches!(s.validate(), Err(JobSpecError::BadSource(_))), "{url}");
+        }
+    }
+
+    #[test]
+    fn path_escapes_in_subdir_and_workdir_are_refused() {
+        for bad in ["/etc", "../x", "a/../../b"] {
+            let mut s = spec(TrustClass::Trusted, NetworkPolicy::None);
+            let mut src = pinned_source();
+            src.subdir = bad.to_string();
+            s.source = Some(src);
+            assert!(matches!(s.validate(), Err(JobSpecError::BadSource(_))), "subdir {bad}");
+
+            let mut s = spec(TrustClass::Trusted, NetworkPolicy::None);
+            s.workdir = Some(bad.to_string());
+            assert!(matches!(s.validate(), Err(JobSpecError::BadWorkdir(_))), "workdir {bad}");
+        }
+    }
+
+    #[test]
+    fn a_spec_without_a_source_field_still_deserialises() {
+        let json = r#"{"job_id":"01890a5d-ac96-7ab2-80e8-0d2b5a8e4c11","executor":"oci","image":"alpine:3.20",
+            "command":["true"],"env":[],"workdir":null,"trust_class":"trusted","network":{"kind":"none"},
+            "resources":{},"timeout_secs":null}"#;
+        let s: JobSpec = serde_json::from_str(json).expect("old specs must keep working");
+        assert!(s.source.is_none());
     }
 
     #[test]
