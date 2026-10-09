@@ -13,8 +13,8 @@ use thiserror::Error;
 use tracing::instrument;
 
 use caretaker_evidence::qa_store::{
-    BaselineFilter, InMemoryQaRowStore, InsertOutcome, QaBaselineRow, QaFindingRow, QaRetention, QaRowStore,
-    QaRunRow, QaStoreError, QaVisualRow, RetentionReport, UpdateOutcome,
+    BaselineFilter, InMemoryQaRowStore, InsertOutcome, QaBaselineRow, QaFindingRow, QaPublicationRow,
+    QaRetention, QaRowStore, QaRunRow, QaStoreError, QaVisualRow, RetentionReport, UpdateOutcome,
 };
 
 use crate::authorize::Principal;
@@ -23,8 +23,8 @@ use crate::identifier::{
     BaselineId, BranchName, ChangeId, GitSha, HumanId, QaFindingId, QaRunId, RepositoryId,
 };
 use crate::qa::{
-    A11yFinding, BaselineDecision, BaselineError, BaselineRecord, BaselineStatus, Blake3Hash, QaKind, QaRun,
-    QaSummary, QaVerdict, QaVisualRecord, SchemaVersion, SecurityFinding, TargetKey,
+    A11yFinding, BaselineDecision, BaselineError, BaselineRecord, BaselineStatus, Blake3Hash, QaKind,
+    QaPublication, QaRun, QaSummary, QaVerdict, QaVisualRecord, SchemaVersion, SecurityFinding, TargetKey,
 };
 
 /// Errors from the typed repository.
@@ -272,6 +272,51 @@ impl QaRepository {
             }
         }
         Ok(promoted)
+    }
+
+    /// Record what was published to the forge for (repository, head, kind).
+    #[instrument(skip(self, p), fields(repository = %p.repository_id, kind = %p.kind), err)]
+    pub fn record_publication(&self, p: &QaPublication) -> Result<(), QaRepoError> {
+        self.store.upsert_publication(QaPublicationRow {
+            repository_id: p.repository_id.to_string(),
+            head_sha: p.head_sha.to_string(),
+            kind: p.kind.as_str().to_owned(),
+            run_id: p.run_id.to_string(),
+            verdict: p.verdict.as_str().to_owned(),
+            description: p.description.clone(),
+            target_url: p.target_url.clone(),
+            published_at: p.published_at,
+            failed_attempts: i32::try_from(p.failed_attempts).unwrap_or(i32::MAX),
+            last_error: p.last_error.clone(),
+        })?;
+        Ok(())
+    }
+
+    #[instrument(skip(self), err)]
+    pub fn get_publication(
+        &self,
+        repository_id: &RepositoryId,
+        head_sha: &GitSha,
+        kind: QaKind,
+    ) -> Result<Option<QaPublication>, QaRepoError> {
+        let Some(r) = self
+            .store
+            .get_publication(repository_id.as_str(), head_sha.as_str(), kind.as_str())?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(QaPublication {
+            repository_id: r.repository_id.parse().map_err(|e| corrupt("repository id", e))?,
+            head_sha: GitSha::new(r.head_sha),
+            kind: QaKind::parse(&r.kind).ok_or_else(|| corrupt("kind", &r.kind))?,
+            run_id: r.run_id.parse().map_err(|e| corrupt("run id", e))?,
+            verdict: QaVerdict::parse(&r.verdict).ok_or_else(|| corrupt("verdict", &r.verdict))?,
+            description: r.description,
+            target_url: r.target_url,
+            published_at: r.published_at,
+            failed_attempts: u32::try_from(r.failed_attempts).unwrap_or(0),
+            last_error: r.last_error,
+        }))
     }
 
     /// Retention hook: purge old runs, keeping the newest per

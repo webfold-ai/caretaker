@@ -53,10 +53,10 @@ pub use lifecycle::{EvaluationState, LifecycleState};
 pub use policy::{Exception, ExceptionExpiry, PolicyDecision, PolicyState, PolicySummary};
 pub use qa::{
     A11yConfidence, A11yFinding, A11yLevel, A11ySeverity, BaselineDecision, BaselineError, BaselineRecord,
-    BaselineStatus, Blake3Hash, ChangedRegionSummary, DecisionActor, ImageSize, QaFileRef, QaKind, QaRun,
-    QaRunReport, QaSchemaError, QaSummary, QaVerdict, QaVisualRecord, RegionBox, RuleId, SchemaVersion,
-    SecurityFinding, SecuritySeverity, SuccessCriterion, Suppression, TargetKey, TargetName, ViewportSpec,
-    VisualCheckResult, VisualStatus,
+    BaselineStatus, Blake3Hash, ChangedRegionSummary, DecisionActor, ImageSize, QaFileRef, QaKind,
+    QaPublication, QaRun, QaRunReport, QaSchemaError, QaSummary, QaVerdict, QaVisualRecord, RegionBox,
+    RuleId, SchemaVersion, SecurityFinding, SecuritySeverity, SuccessCriterion, Suppression, TargetKey,
+    TargetName, ViewportSpec, VisualCheckResult, VisualStatus,
 };
 pub use qa_store::{CandidateWrite, QaRepoError, QaRepository};
 pub use queue::{MergeMethod, QueueState};

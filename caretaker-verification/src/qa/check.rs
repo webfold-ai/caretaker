@@ -295,7 +295,10 @@ pub fn errored_outcome(cfg: &QaCheckConfig, err: &QaError, ctx: &QaCheckContext<
     let evaluation = QaEvaluation {
         kind: cfg.kind,
         verdict: QaVerdict::Errored,
-        summary: Default::default(),
+        summary: caretaker_domain::QaSummary {
+            headline: Some(message.chars().take(100).collect()),
+            ..Default::default()
+        },
         reasons: vec![message.clone()],
         warnings: Vec::new(),
         visual: Vec::new(),

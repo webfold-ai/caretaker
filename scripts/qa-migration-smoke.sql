@@ -209,3 +209,20 @@ EXECUTE purge_runs('2026-01-01T00:00:00Z');
 DO $$ BEGIN
   ASSERT (SELECT count(*) FROM qa_runs) = 3, 'purge is idempotent';
 END $$;
+
+-- ---- publications: one row per (repo, head, kind), upserted ----------------------------------
+EXECUTE upsert_publication('repo_1', 'abcdef0', 'visual_regression', 'qarun_1', 'failed', 'd', NULL, '2026-10-09T10:00:00Z', 0, NULL);
+EXECUTE upsert_publication('repo_1', 'abcdef0', 'visual_regression', 'qarun_1', 'passed', 'd2', 'https://ci/r', '2026-10-09T11:00:00Z', 2, 'HTTP 502');
+\o /dev/null
+EXECUTE select_publication('repo_1', 'abcdef0', 'visual_regression');
+\o
+DO $$ BEGIN
+  ASSERT (SELECT count(*) FROM qa_publications) = 1, 'publication upsert is idempotent';
+  ASSERT (SELECT verdict FROM qa_publications) = 'passed', 'publication updated';
+  ASSERT (SELECT failed_attempts FROM qa_publications) = 2, 'attempts recorded';
+  BEGIN
+    EXECUTE $q$EXECUTE upsert_publication('repo_1', 'abcdef0', 'visual_regression', 'r', 'passed', 'd', NULL, now(), -1, NULL)$q$;
+    RAISE EXCEPTION 'negative attempts accepted';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+END $$;

@@ -939,6 +939,87 @@ pub struct QaSummary {
     pub security_suppressed: u32,
     /// Findings at or above the configured gating severity.
     pub gating_findings: u32,
+    /// Why the run errored (first reason, truncated). Only set for
+    /// `QaVerdict::Errored`.
+    #[serde(default)]
+    pub headline: Option<String>,
+}
+
+/// Maximum length of a forge status description (the GitHub limit).
+pub const MAX_STATUS_DESCRIPTION: usize = 140;
+
+/// Concise, count-only description of a run for a forge status. Never
+/// contains finding text, selectors, URLs or other producer-controlled
+/// content except the (already truncated) error headline.
+pub fn describe_run(kind: QaKind, verdict: QaVerdict, s: &QaSummary) -> String {
+    let text = match (kind, verdict) {
+        (_, QaVerdict::Errored) => format!(
+            "QA check could not run: {}",
+            s.headline.as_deref().unwrap_or("see report")
+        ),
+        (QaKind::VisualRegression, QaVerdict::Passed) => {
+            format!("Visual regression: {} target(s) match their baselines", s.targets)
+        }
+        (QaKind::VisualRegression, QaVerdict::AwaitingReview) => {
+            format!(
+                "Visual regression: {} change(s) awaiting human review",
+                s.awaiting_review
+            )
+        }
+        (QaKind::VisualRegression, QaVerdict::Failed) => format!(
+            "Visual regression: {} unreviewed, {} rejected, {} error(s) of {} target(s)",
+            s.awaiting_review, s.rejected, s.visual_errors, s.targets
+        ),
+        (QaKind::AccessibilityAudit, QaVerdict::Passed) => format!(
+            "Accessibility: no gating findings ({} total, {} suppressed)",
+            s.a11y_findings, s.a11y_suppressed
+        ),
+        (QaKind::AccessibilityAudit, _) => format!(
+            "Accessibility: {} gating finding(s) of {}",
+            s.gating_findings, s.a11y_findings
+        ),
+        (QaKind::WebSecurityScan, QaVerdict::Passed) => format!(
+            "Web security: no gating findings ({} total, {} suppressed)",
+            s.security_findings, s.security_suppressed
+        ),
+        (QaKind::WebSecurityScan, _) => format!(
+            "Web security: {} gating finding(s) of {}",
+            s.gating_findings, s.security_findings
+        ),
+    };
+    if text.chars().count() <= MAX_STATUS_DESCRIPTION {
+        text
+    } else {
+        let mut out: String = text.chars().take(MAX_STATUS_DESCRIPTION - 1).collect();
+        out.push('…');
+        out
+    }
+}
+
+impl QaRun {
+    /// The forge status description for this run.
+    pub fn status_description(&self) -> String {
+        describe_run(self.kind, self.verdict, &self.summary)
+    }
+}
+
+/// What caretaker last published to the forge for one (repository, head,
+/// check kind). Reconciliation compares this with the latest run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QaPublication {
+    pub repository_id: RepositoryId,
+    pub head_sha: GitSha,
+    pub kind: QaKind,
+    pub run_id: QaRunId,
+    pub verdict: QaVerdict,
+    pub description: String,
+    #[serde(default)]
+    pub target_url: Option<String>,
+    pub published_at: DateTime<Utc>,
+    /// Consecutive publish attempts since the last success (0 = healthy).
+    pub failed_attempts: u32,
+    #[serde(default)]
+    pub last_error: Option<String>,
 }
 
 /// One persisted QA evaluation for a change at a specific head.

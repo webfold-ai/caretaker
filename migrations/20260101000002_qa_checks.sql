@@ -169,3 +169,23 @@ CREATE INDEX IF NOT EXISTS idx_qa_findings_run
     ON qa_findings (run_id, kind);
 CREATE INDEX IF NOT EXISTS idx_qa_findings_rule
     ON qa_findings (rule, severity);
+
+-- What caretaker last published to the forge, per (repository, head, check
+-- kind). The scheduled reconciliation compares this with the latest run and
+-- republishes anything missing, stale or failed. Only the forge-status-writer
+-- principal publishes (enforced in code by the authorizer, not here).
+CREATE TABLE IF NOT EXISTS qa_publications (
+    repository_id       TEXT NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+    head_sha            TEXT NOT NULL,
+    kind                TEXT NOT NULL
+        CHECK (kind IN ('visual_regression', 'accessibility_audit', 'web_security_scan')),
+    run_id              TEXT NOT NULL,
+    verdict             TEXT NOT NULL
+        CHECK (verdict IN ('passed', 'failed', 'awaiting_review', 'errored')),
+    description         TEXT NOT NULL,
+    target_url          TEXT,
+    published_at        TIMESTAMPTZ NOT NULL,
+    failed_attempts     INTEGER NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
+    last_error          TEXT,
+    PRIMARY KEY (repository_id, head_sha, kind)
+);

@@ -391,54 +391,10 @@ pub struct QaEvaluation {
 }
 
 impl QaEvaluation {
-    /// A concise one-line description for a forge status (<= 140 chars, the
-    /// GitHub limit). Contains counts only, never finding text.
+    /// A concise one-line description for a forge status (<= 140 chars).
+    /// Counts only, never finding text.
     pub fn status_description(&self) -> String {
-        let s = &self.summary;
-        let text = match (self.kind, self.verdict) {
-            (_, QaVerdict::Errored) => format!(
-                "QA check could not run: {}",
-                self.reasons.first().map_or("see report", String::as_str)
-            ),
-            (QaKind::VisualRegression, QaVerdict::Passed) => {
-                format!("Visual regression: {} target(s) match their baselines", s.targets)
-            }
-            (QaKind::VisualRegression, QaVerdict::AwaitingReview) => format!(
-                "Visual regression: {} change(s) awaiting human review",
-                s.awaiting_review
-            ),
-            (QaKind::VisualRegression, _) => format!(
-                "Visual regression: {} unreviewed, {} rejected, {} error(s) of {} target(s)",
-                s.awaiting_review, s.rejected, s.visual_errors, s.targets
-            ),
-            (QaKind::AccessibilityAudit, QaVerdict::Passed) => format!(
-                "Accessibility: no gating findings ({} total, {} suppressed)",
-                s.a11y_findings, s.a11y_suppressed
-            ),
-            (QaKind::AccessibilityAudit, _) => format!(
-                "Accessibility: {} gating finding(s) of {}",
-                s.gating_findings, s.a11y_findings
-            ),
-            (QaKind::WebSecurityScan, QaVerdict::Passed) => format!(
-                "Web security: no gating findings ({} total, {} suppressed)",
-                s.security_findings, s.security_suppressed
-            ),
-            (QaKind::WebSecurityScan, _) => format!(
-                "Web security: {} gating finding(s) of {}",
-                s.gating_findings, s.security_findings
-            ),
-        };
-        truncate_chars(&text, 140)
-    }
-}
-
-fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_owned()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
+        caretaker_domain::qa::describe_run(self.kind, self.verdict, &self.summary)
     }
 }
 
@@ -469,6 +425,9 @@ pub fn evaluate(
         QaKind::VisualRegression => evaluate_visual(&mut eval, report, policy, decisions),
         QaKind::AccessibilityAudit => evaluate_a11y(&mut eval, report, policy, suppressions, today),
         QaKind::WebSecurityScan => evaluate_security(&mut eval, report, policy, suppressions, today),
+    }
+    if eval.verdict == QaVerdict::Errored {
+        eval.summary.headline = eval.reasons.first().map(|r| r.chars().take(100).collect());
     }
     eval
 }

@@ -139,6 +139,20 @@ pub struct QaFindingRow {
     pub body: Value,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct QaPublicationRow {
+    pub repository_id: String,
+    pub head_sha: String,
+    pub kind: String,
+    pub run_id: String,
+    pub verdict: String,
+    pub description: String,
+    pub target_url: Option<String>,
+    pub published_at: DateTime<Utc>,
+    pub failed_attempts: i32,
+    pub last_error: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Operations
 // ---------------------------------------------------------------------------
@@ -283,6 +297,17 @@ pub trait QaRowStore: Send + Sync {
 
     fn findings_for_run(&self, run_id: &str) -> QaStoreResult<Vec<QaFindingRow>>;
 
+    /// Record what was last published for (repository, head, kind), or a
+    /// failed attempt (`failed_attempts > 0`, `last_error` set).
+    fn upsert_publication(&self, row: QaPublicationRow) -> QaStoreResult<()>;
+
+    fn get_publication(
+        &self,
+        repository_id: &str,
+        head_sha: &str,
+        kind: &str,
+    ) -> QaStoreResult<Option<QaPublicationRow>>;
+
     /// Retention hook: purge runs (and, by cascade, their results and
     /// findings) older than the policy, always keeping the newest run per
     /// repository/branch/kind.
@@ -299,6 +324,7 @@ struct Inner {
     visual: BTreeMap<(String, String), QaVisualRow>,
     baselines: BTreeMap<String, QaBaselineRow>,
     findings: BTreeMap<String, QaFindingRow>,
+    publications: BTreeMap<(String, String, String), QaPublicationRow>,
 }
 
 /// In-memory [`QaRowStore`]. Mirrors the SQL semantics, including the
@@ -588,6 +614,31 @@ impl QaRowStore for InMemoryQaRowStore {
             .collect())
     }
 
+    fn upsert_publication(&self, row: QaPublicationRow) -> QaStoreResult<()> {
+        if row.failed_attempts < 0 {
+            return Err(QaStoreError::Backend(
+                "check constraint on qa_publications.failed_attempts violated".to_owned(),
+            ));
+        }
+        let key = (row.repository_id.clone(), row.head_sha.clone(), row.kind.clone());
+        self.inner.lock().publications.insert(key, row);
+        Ok(())
+    }
+
+    fn get_publication(
+        &self,
+        repository_id: &str,
+        head_sha: &str,
+        kind: &str,
+    ) -> QaStoreResult<Option<QaPublicationRow>> {
+        Ok(self
+            .inner
+            .lock()
+            .publications
+            .get(&(repository_id.to_owned(), head_sha.to_owned(), kind.to_owned()))
+            .cloned())
+    }
+
     #[instrument(skip(self), err)]
     fn purge_runs(&self, policy: &QaRetention, now: DateTime<Utc>) -> QaStoreResult<RetentionReport> {
         let cutoff = policy.cutoff(now);
@@ -749,6 +800,22 @@ ORDER BY completed_at DESC, id DESC LIMIT 1";
 
     pub const SELECT_FINDINGS_FOR_RUN: &str = "SELECT * FROM qa_findings WHERE run_id = $1 ORDER BY id";
 
+    /// $1 repository_id, $2 head_sha, $3 kind, $4 run_id, $5 verdict,
+    /// $6 description, $7 target_url, $8 published_at, $9 failed_attempts,
+    /// $10 last_error.
+    pub const UPSERT_PUBLICATION: &str = "\
+INSERT INTO qa_publications (repository_id, head_sha, kind, run_id, verdict, description, target_url, \
+published_at, failed_attempts, last_error) \
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+ON CONFLICT (repository_id, head_sha, kind) DO UPDATE SET \
+run_id = EXCLUDED.run_id, verdict = EXCLUDED.verdict, description = EXCLUDED.description, \
+target_url = EXCLUDED.target_url, published_at = EXCLUDED.published_at, \
+failed_attempts = EXCLUDED.failed_attempts, last_error = EXCLUDED.last_error";
+
+    /// $1 repository_id, $2 head_sha, $3 kind.
+    pub const SELECT_PUBLICATION: &str =
+        "SELECT * FROM qa_publications WHERE repository_id = $1 AND head_sha = $2 AND kind = $3";
+
     /// $1 cutoff. Deletes runs completed before the cutoff, keeping the
     /// newest run per repository/branch/kind. Results and findings go by
     /// `ON DELETE CASCADE`; baselines keep their row (`source_run` is set to
@@ -776,6 +843,8 @@ AND n.kind = r.kind AND (n.completed_at, n.id) > (r.completed_at, r.id))";
         ("select_runs_for_change", SELECT_RUNS_FOR_CHANGE),
         ("select_visual_for_run", SELECT_VISUAL_FOR_RUN),
         ("select_findings_for_run", SELECT_FINDINGS_FOR_RUN),
+        ("upsert_publication", UPSERT_PUBLICATION),
+        ("select_publication", SELECT_PUBLICATION),
         ("purge_runs", PURGE_RUNS),
     ];
 }
@@ -1047,6 +1116,39 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn publications_upsert_by_repo_head_kind() {
+        let s = InMemoryQaRowStore::new();
+        let row = QaPublicationRow {
+            repository_id: "repo_1".into(),
+            head_sha: "abcdef0".into(),
+            kind: "visual_regression".into(),
+            run_id: "qarun_1".into(),
+            verdict: "failed".into(),
+            description: "d".into(),
+            target_url: None,
+            published_at: ts(1),
+            failed_attempts: 0,
+            last_error: None,
+        };
+        s.upsert_publication(row.clone()).unwrap();
+        let mut newer = row.clone();
+        newer.verdict = "passed".into();
+        s.upsert_publication(newer).unwrap();
+        let got = s
+            .get_publication("repo_1", "abcdef0", "visual_regression")
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.verdict, "passed");
+        assert!(s
+            .get_publication("repo_1", "abcdef0", "web_security_scan")
+            .unwrap()
+            .is_none());
+        let mut bad = row;
+        bad.failed_attempts = -1;
+        assert!(s.upsert_publication(bad).is_err());
     }
 
     #[test]
