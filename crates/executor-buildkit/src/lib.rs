@@ -539,6 +539,37 @@ mod tests {
         assert_eq!(repo_without_tag("site"), "site");
     }
 
+    /// The job `saga-pipeline::jobs::plan_build_job` emits, verbatim (mirrored in that crate's
+    /// `the_build_job_matches_the_lore_runner_contract`). If this stops deserialising, or stops
+    /// planning, the two repos have drifted.
+    #[test]
+    fn a_saga_pipeline_job_deserialises_and_plans() {
+        let json = r#"{
+            "job_id": "01890a5d-ac96-7ab2-80e8-0d2b5a8e4c11",
+            "executor": "buildkit",
+            "image": "registry.example/site:aaaaaaaaaaaa",
+            "command": ["build"],
+            "env": [["BUILD_PUSH", "1"]],
+            "workdir": null,
+            "trust_class": "trusted",
+            "network": {"kind": "allowlist", "hosts": ["registry.npmjs.org"]},
+            "resources": {},
+            "timeout_secs": 1800,
+            "source": {
+                "repo_url": "https://github.com/acme/site.git",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "subdir": "apps/web"
+            }
+        }"#;
+        let spec: JobSpec = serde_json::from_str(json).expect("saga's job must deserialise");
+        spec.validate().expect("and validate");
+        let p = BuildPlan::new(&spec, Path::new("/ctx"), Path::new("/meta.json")).expect("and plan");
+        assert!(p.options.push);
+        assert!(has(&p, "--push") && has(&p, "--sbom=true") && has(&p, "--provenance=mode=max"));
+        assert!(has(&p, "--network=none"), "an allowlist runs closed until it can be enforced");
+        assert_eq!(p.destination, "registry.example/site:aaaaaaaaaaaa");
+    }
+
     #[test]
     fn kind_is_buildkit() {
         assert_eq!(BuildkitExecutor::new().kind(), "buildkit");
