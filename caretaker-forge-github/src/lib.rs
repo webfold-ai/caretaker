@@ -1718,7 +1718,9 @@ mod tests {
             let s = NativeStatus {
                 state: v.native_state().to_owned(),
                 description: String::new(),
-                context: caretaker_domain::QaKind::VisualRegression.status_context().to_owned(),
+                context: caretaker_domain::QaKind::VisualRegression
+                    .status_context()
+                    .to_owned(),
                 target_url: None,
             };
             assert_eq!(native_status_to_github_state(&s), expected, "{v:?}");
