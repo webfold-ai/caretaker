@@ -599,13 +599,21 @@ impl Driver {
     pub async fn teardown_preview(&self, hostname: &str) -> Result<bool, String> {
         let req = edge::retire(hostname).map_err(|e| e.to_string())?;
         let r = self.edge.send(&req).await?;
-        match r.status {
-            200 => Ok(true),
-            404 => Ok(false),
-            s => Err(format!(
-                "edge refused to retire {hostname} ({s}): {}",
-                r.body
-            )),
-        }
+        let was_live = match r.status {
+            200 => true,
+            404 => false,
+            s => {
+                return Err(format!(
+                    "edge refused to retire {hostname} ({s}): {}",
+                    r.body
+                ))
+            }
+        };
+        // Traffic is already cut; now stop what was running for it. A failure here leaves an
+        // orphan workload, which is reported rather than hidden.
+        self.deployer.retire(hostname).await.map_err(|e| {
+            format!("{hostname} is out of service but its workload was not removed: {e}")
+        })?;
+        Ok(was_live)
     }
 }

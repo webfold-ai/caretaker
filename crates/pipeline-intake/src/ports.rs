@@ -57,6 +57,12 @@ pub struct DeployRequest {
 #[async_trait]
 pub trait Deployer: Send + Sync {
     async fn deploy(&self, req: &DeployRequest) -> Result<String, String>;
+
+    /// Stop and remove everything deployed for `hostname` (a torn-down preview). Idempotent.
+    /// Backends that start nothing (static targets) have nothing to do.
+    async fn retire(&self, _hostname: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Provision and release ephemeral CI runners (the cirun half). No backend exists yet.

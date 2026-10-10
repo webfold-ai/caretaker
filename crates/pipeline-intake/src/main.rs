@@ -10,6 +10,7 @@
 //! | `INTAKE_LANES` | `oci` | no — comma list of lanes the runner pool offers (`oci`,`youki`,`kata`,`firecracker`,…) |
 //! | `INTAKE_API_TOKEN` / `_FILE` | — | no — bearer token for the approve/reject/rollback API; unset ⇒ those endpoints answer 503 |
 //! | `INTAKE_EDGE_URL`, `INTAKE_EDGE_SECRET` / `_FILE` | — | no — `edge-lb` control API; unset ⇒ every edge call fails loudly |
+//! | `INTAKE_DOCKER_ADVERTISE_HOST` | — | no — set ⇒ deploy by running the pinned image on **this host's Docker** (hardened, loopback-bound), reachable by the edge at this address. Also `INTAKE_DOCKER_BIND` (default `127.0.0.1`), `INTAKE_DOCKER_PORT` (container port, default 8080), `INTAKE_DOCKER_MEMORY` (`512m`), `INTAKE_DOCKER_CPUS` (`1.0`) |
 //! | `INTAKE_STATIC_TARGETS_FILE` | — | no — JSON `[["owner/repo","preview|staging|production","http://host:port"],…]` of out-of-band workload targets; unset ⇒ deploys fail loudly |
 //! | `LORE_SANGDB_ADDR` / `LORE_TASK_QUEUE` / `LORE_SIGNING_KEY` | `127.0.0.1:6390` / `tq` / — | the last is **required** and must match the runners' |
 //! | `INTAKE_MAX_CPU` / `_MEM_GB` / `_DISK_GB` | 16 / 64 / 200 | no — pool ceilings for runner labels |
@@ -18,6 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pipeline_intake::docker_deployer::{DockerDeployer, DockerDeployerConfig, SystemDocker};
 use pipeline_intake::driver::{Driver, DriverConfig};
 use pipeline_intake::edge_http::{HttpEdge, NoEdge};
 use pipeline_intake::ports::{Deployer, EdgePort, NoDeployer, NoRunners, StaticDeployer};
@@ -99,20 +101,41 @@ fn build() -> Result<(String, AppState), String> {
         _ => return Err("INTAKE_EDGE_URL and INTAKE_EDGE_SECRET must be set together".to_string()),
     };
 
-    let deployer: Arc<dyn Deployer> = match std::env::var("INTAKE_STATIC_TARGETS_FILE")
-        .ok()
-        .filter(|p| !p.is_empty())
+    let deployer: Arc<dyn Deployer> = if let Some(host) =
+        std::env::var("INTAKE_DOCKER_ADVERTISE_HOST")
+            .ok()
+            .filter(|h| !h.is_empty())
     {
-        Some(path) => {
-            let entries: Vec<(String, String, String)> = serde_json::from_str(
-                &std::fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?,
-            )
-            .map_err(|e| format!("parse {path}: {e}"))?;
-            Arc::new(StaticDeployer::new(entries))
+        let mut cfg = DockerDeployerConfig::new(host);
+        if let Ok(b) = std::env::var("INTAKE_DOCKER_BIND") {
+            cfg.bind_addr = b;
         }
-        None => {
-            warn!("INTAKE_STATIC_TARGETS_FILE unset and no workload deployer exists: deploy stages will fail");
-            Arc::new(NoDeployer)
+        cfg.container_port = u16::try_from(env_u32("INTAKE_DOCKER_PORT", 8080))
+            .map_err(|_| "INTAKE_DOCKER_PORT is out of range".to_string())?;
+        if let Ok(m) = std::env::var("INTAKE_DOCKER_MEMORY") {
+            cfg.memory = m;
+        }
+        if let Ok(c) = std::env::var("INTAKE_DOCKER_CPUS") {
+            cfg.cpus = c;
+        }
+        info!(advertise = %cfg.advertise_host, bind = %cfg.bind_addr, "deploying onto this host's Docker");
+        Arc::new(DockerDeployer::new(cfg, Arc::new(SystemDocker)))
+    } else {
+        match std::env::var("INTAKE_STATIC_TARGETS_FILE")
+            .ok()
+            .filter(|p| !p.is_empty())
+        {
+            Some(path) => {
+                let entries: Vec<(String, String, String)> = serde_json::from_str(
+                    &std::fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?,
+                )
+                .map_err(|e| format!("parse {path}: {e}"))?;
+                Arc::new(StaticDeployer::new(entries))
+            }
+            None => {
+                warn!("no workload deployer configured (INTAKE_DOCKER_ADVERTISE_HOST / INTAKE_STATIC_TARGETS_FILE): deploy stages will fail");
+                Arc::new(NoDeployer)
+            }
         }
     };
 

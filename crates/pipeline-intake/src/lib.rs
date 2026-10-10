@@ -13,10 +13,12 @@
 //! ```
 //!
 //! Every outside system is a port in [`ports`] so the whole flow runs against fakes in tests.
-//! The one port with no real implementation is [`ports::Deployer`], the seam to wherever
-//! workloads actually run; [`ports::StaticDeployer`] serves operator-provided targets and
-//! [`ports::NoDeployer`] fails loudly.
+//! [`ports::Deployer`] is the seam to wherever workloads run: [`docker_deployer::DockerDeployer`]
+//! runs the pinned image on a Docker host, [`ports::StaticDeployer`] serves operator-provided
+//! targets, and [`ports::NoDeployer`] fails loudly. There is no deployer for Proxmox, Kata or
+//! microVM hosts yet.
 
+pub mod docker_deployer;
 pub mod driver;
 pub mod edge_http;
 pub mod ports;

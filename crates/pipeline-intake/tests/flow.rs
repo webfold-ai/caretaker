@@ -266,6 +266,7 @@ impl EdgePort for FakeEdge {
 
 struct FakeDeployer {
     requests: Mutex<Vec<DeployRequest>>,
+    retired: Mutex<Vec<String>>,
     fails: bool,
 }
 
@@ -277,6 +278,11 @@ impl Deployer for FakeDeployer {
             return Err("no capacity".to_string());
         }
         Ok("http://10.0.0.9:8080".to_string())
+    }
+
+    async fn retire(&self, hostname: &str) -> Result<(), String> {
+        self.retired.lock().unwrap().push(hostname.to_string());
+        Ok(())
     }
 }
 
@@ -324,6 +330,7 @@ fn env_with(
     let edge = Arc::new(FakeEdge::new(edge_ready));
     let deployer = Arc::new(FakeDeployer {
         requests: Mutex::new(Vec::new()),
+        retired: Mutex::new(Vec::new()),
         fails: deployer_fails,
     });
     let mut cfg = DriverConfig::new(
@@ -784,6 +791,11 @@ async fn closing_a_pr_takes_its_preview_out_of_service_and_a_repeat_is_harmless(
         (200, Some("torn_down"), Some(host.as_str()))
     );
     assert_eq!(e.edge.live_unit(&host), None);
+    assert_eq!(
+        e.deployer.retired.lock().unwrap().clone(),
+        vec![host.clone()],
+        "the workload is removed after traffic is cut"
+    );
 
     let (s, v) = webhook(&e.app, "pull_request", "d3", &closed).await;
     assert_eq!((s, v["status"].as_str()), (200, Some("nothing_live")));
