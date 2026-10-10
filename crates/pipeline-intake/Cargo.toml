@@ -1,0 +1,46 @@
+[package]
+name = "pipeline-intake"
+description = "GitHub webhook -> build job -> staged release on the edge. Verifies the delivery, submits the build to lore-runner, waits for its result, runs the test, deploys, has the edge probe the unit, waits for approval, and promotes. Previews and teardown included."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pipeline_intake"
+
+[features]
+default = ["sangdb"]
+# The production job port: submit to and await results from sangdb (needs the private sangdb
+# git dependency). Off for hermetic tests.
+sangdb = ["dep:lease-client-sangdb"]
+
+[[bin]]
+name = "pipeline-intake"
+path = "src/main.rs"
+required-features = ["sangdb"]
+
+[dependencies]
+saga-pipeline = { workspace = true }
+runner-protocol = { workspace = true }
+lease-client-sangdb = { workspace = true, optional = true }
+axum = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+serde_json = { workspace = true }
+serde = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
