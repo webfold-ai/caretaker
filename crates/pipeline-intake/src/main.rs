@@ -12,6 +12,7 @@
 //! | `INTAKE_EDGE_URL`, `INTAKE_EDGE_SECRET` / `_FILE` | — | no — `edge-lb` control API; unset ⇒ every edge call fails loudly |
 //! | `INTAKE_DOCKER_ADVERTISE_HOST` | — | no — set ⇒ deploy by running the pinned image on **this host's Docker** (hardened, loopback-bound), reachable by the edge at this address. Also `INTAKE_DOCKER_BIND` (default `127.0.0.1`), `INTAKE_DOCKER_PORT` (container port, default 8080), `INTAKE_DOCKER_MEMORY` (`512m`), `INTAKE_DOCKER_CPUS` (`1.0`) |
 //! | `INTAKE_STATIC_TARGETS_FILE` | — | no — JSON `[["owner/repo","preview|staging|production","http://host:port"],…]` of out-of-band workload targets; unset ⇒ deploys fail loudly |
+//! | `INTAKE_EXECUTOR_QUEUES` | — | no — `executor=queue,…` (e.g. `buildkit=tq-build`). Jobs for an executor go to that task queue; only point runners that can run it at that queue, so a runner without `docker buildx` never claims a build. Unlisted executors use `LORE_TASK_QUEUE` |
 //! | `LORE_SANGDB_ADDR` / `LORE_TASK_QUEUE` / `LORE_SIGNING_KEY` | `127.0.0.1:6390` / `tq` / — | the last is **required** and must match the runners' |
 //! | `INTAKE_MAX_CPU` / `_MEM_GB` / `_DISK_GB` | 16 / 64 / 200 | no — pool ceilings for runner labels |
 
@@ -22,7 +23,7 @@ use std::time::Duration;
 use pipeline_intake::docker_deployer::{DockerDeployer, DockerDeployerConfig, SystemDocker};
 use pipeline_intake::driver::{Driver, DriverConfig};
 use pipeline_intake::edge_http::{HttpEdge, NoEdge};
-use pipeline_intake::ports::{Deployer, EdgePort, NoDeployer, NoRunners, StaticDeployer};
+use pipeline_intake::ports::{Deployer, EdgePort, NoDeployer, NoRunners, QueueMap, StaticDeployer};
 use pipeline_intake::sangdb::SangdbJobs;
 use pipeline_intake::server::{router, AppState};
 use saga_pipeline::intake::{IntakeConfig, ProjectConfig};
@@ -139,10 +140,15 @@ fn build() -> Result<(String, AppState), String> {
         }
     };
 
+    let queues = QueueMap::parse(
+        &std::env::var("INTAKE_EXECUTOR_QUEUES").unwrap_or_default(),
+        &std::env::var("LORE_TASK_QUEUE").unwrap_or_else(|_| "tq".to_string()),
+    )?;
+    info!(queues = ?queues.all_queues(), "job queues");
     let jobs = Arc::new(SangdbJobs::new(
-        std::env::var("LORE_SANGDB_ADDR").unwrap_or_else(|_| "127.0.0.1:6390".to_string()),
-        std::env::var("LORE_TASK_QUEUE").unwrap_or_else(|_| "tq".to_string()),
-        signing_key.into_bytes(),
+        &std::env::var("LORE_SANGDB_ADDR").unwrap_or_else(|_| "127.0.0.1:6390".to_string()),
+        queues,
+        signing_key.as_bytes(),
     ));
 
     let driver = Arc::new(Driver::new(

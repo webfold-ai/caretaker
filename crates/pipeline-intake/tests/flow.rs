@@ -2,7 +2,7 @@
 //! fakes standing in for the job queue, the edge and the workload deployer.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -47,7 +47,9 @@ struct FakeJobs {
     submitted: Mutex<Vec<JobSpec>>,
     build: Build,
     tests_pass: bool,
-    submit_fails: bool,
+    submit_fails: AtomicBool,
+    /// Make `submit` slow, so concurrent deliveries overlap.
+    submit_delay: Duration,
     /// When set, `await_result` for the build blocks until notified.
     gate: Option<Arc<Notify>>,
 }
@@ -58,7 +60,8 @@ impl FakeJobs {
             submitted: Mutex::new(Vec::new()),
             build,
             tests_pass: true,
-            submit_fails: false,
+            submit_fails: AtomicBool::new(false),
+            submit_delay: Duration::ZERO,
             gate: None,
         }
     }
@@ -83,7 +86,10 @@ fn artifact(kind: &str, digest: &str, uri: &str) -> OutputArtifact {
 #[async_trait]
 impl JobPort for FakeJobs {
     async fn submit(&self, spec: &JobSpec) -> Result<(), String> {
-        if self.submit_fails {
+        if !self.submit_delay.is_zero() {
+            tokio::time::sleep(self.submit_delay).await;
+        }
+        if self.submit_fails.load(Ordering::SeqCst) {
             return Err("sangdb unreachable".to_string());
         }
         self.submitted.lock().unwrap().push(spec.clone());
@@ -145,6 +151,8 @@ struct FakeEdge {
     live: Mutex<BTreeMap<String, (String, String)>>,
     ready: AtomicBool,
     probes: AtomicUsize,
+    /// When non-zero, every probe answers with this status (a broken edge).
+    probe_status: AtomicU16,
 }
 
 impl FakeEdge {
@@ -155,6 +163,7 @@ impl FakeEdge {
             live: Mutex::new(BTreeMap::new()),
             ready: AtomicBool::new(ready),
             probes: AtomicUsize::new(0),
+            probe_status: AtomicU16::new(0),
         }
     }
     fn paths(&self) -> Vec<String> {
@@ -212,6 +221,13 @@ impl EdgePort for FakeEdge {
             }
             (Method::Post, p) if p.ends_with("/probe") => {
                 self.probes.fetch_add(1, Ordering::SeqCst);
+                let forced = self.probe_status.load(Ordering::SeqCst);
+                if forced != 0 {
+                    return Ok(EdgeResponse {
+                        status: forced,
+                        body: "edge exploded".to_string(),
+                    });
+                }
                 let host = p
                     .trim_start_matches("/control/releases/")
                     .trim_end_matches("/probe")
@@ -861,7 +877,7 @@ async fn the_run_api_is_closed_when_no_token_is_configured() {
 #[tokio::test]
 async fn a_submit_failure_is_a_502_and_leaves_no_run_behind() {
     let mut jobs = FakeJobs::new(Build::FullEvidence);
-    jobs.submit_fails = true;
+    jobs.submit_fails = AtomicBool::new(true);
     let e = env_with(
         jobs,
         true,
@@ -917,5 +933,253 @@ async fn rollback_flips_the_production_hostname_back_through_the_edge() {
         .await
         .0,
         404
+    );
+}
+
+// ── regressions from review ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_delivery_that_failed_transiently_is_processed_again_when_redelivered() {
+    let jobs = FakeJobs::new(Build::FullEvidence);
+    jobs.submit_fails.store(true, Ordering::SeqCst);
+    let e = env_with(
+        jobs,
+        true,
+        false,
+        PublishPolicy::PRODUCTION,
+        &[],
+        Some(TOKEN),
+    );
+
+    let (s, _) = webhook(&e.app, "push", "d1", &push("feat/x", 'c')).await;
+    assert_eq!(s, 502, "the queue is down");
+    e.jobs.submit_fails.store(false, Ordering::SeqCst);
+
+    // GitHub redelivers the same delivery id: it must run, not be swallowed as a duplicate.
+    let (s, v) = webhook(&e.app, "push", "d1", &push("feat/x", 'c')).await;
+    assert_eq!(
+        (s, v["status"].as_str()),
+        (202, Some("build_submitted")),
+        "{v}"
+    );
+    wait_for(&e.app, v["run_id"].as_str().unwrap(), "succeeded").await;
+
+    // Once it has been accepted, a further redelivery is a duplicate.
+    let (s, v) = webhook(&e.app, "push", "d1", &push("feat/x", 'c')).await;
+    assert_eq!((s, v["status"].as_str()), (200, Some("duplicate_delivery")));
+}
+
+#[tokio::test]
+async fn concurrent_deliveries_for_one_commit_submit_exactly_one_build() {
+    let mut jobs = FakeJobs::new(Build::FullEvidence);
+    jobs.submit_delay = Duration::from_millis(150);
+    let e = env_with(
+        jobs,
+        true,
+        false,
+        PublishPolicy::PRODUCTION,
+        &[],
+        Some(TOKEN),
+    );
+
+    let body = push("feat/x", 'c');
+    let (a, b) = tokio::join!(
+        webhook(&e.app, "push", "d1", &body),
+        webhook(&e.app, "push", "d2", &body)
+    );
+    let mut statuses = vec![
+        a.1["status"].as_str().unwrap().to_string(),
+        b.1["status"].as_str().unwrap().to_string(),
+    ];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        vec!["already_building", "build_submitted"],
+        "{a:?} {b:?}"
+    );
+    assert_eq!(
+        e.jobs.executors(),
+        vec!["buildkit"],
+        "one build job, not two"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_submission_does_not_leave_the_commit_reserved() {
+    let jobs = FakeJobs::new(Build::FullEvidence);
+    jobs.submit_fails.store(true, Ordering::SeqCst);
+    let e = env_with(
+        jobs,
+        true,
+        false,
+        PublishPolicy::PRODUCTION,
+        &[],
+        Some(TOKEN),
+    );
+    assert_eq!(
+        webhook(&e.app, "push", "d1", &push("feat/x", 'c')).await.0,
+        502
+    );
+    assert_eq!(e.state.building_len(), 0, "the reservation was released");
+    e.jobs.submit_fails.store(false, Ordering::SeqCst);
+    // A different delivery of the same commit is not told it is already building.
+    let (s, v) = webhook(&e.app, "push", "d2", &push("feat/x", 'c')).await;
+    assert_eq!(
+        (s, v["status"].as_str()),
+        (202, Some("build_submitted")),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn closing_a_pr_while_it_is_still_building_cancels_the_run_and_nothing_is_ever_deployed() {
+    let gate = Arc::new(Notify::new());
+    let mut jobs = FakeJobs::new(Build::FullEvidence);
+    jobs.gate = Some(gate.clone());
+    let e = env_with(
+        jobs,
+        true,
+        false,
+        PublishPolicy::PRODUCTION,
+        &[],
+        Some(TOKEN),
+    );
+
+    let (_, v) = webhook(&e.app, "push", "d1", &push("feat/login", 'a')).await;
+    let run = v["run_id"].as_str().unwrap().to_string();
+    let host = v["hostname"].as_str().unwrap().to_string();
+    tokio::time::sleep(Duration::from_millis(30)).await; // the driver is waiting on the build
+
+    let closed = json!({
+        "action": "closed", "number": 3,
+        "pull_request": {"head": {"sha": "d".repeat(40), "ref": "feat/login", "repo": repo("acme/site")}},
+        "repository": repo("acme/site"), "sender": {"login": "alice"},
+    });
+    let (s, v) = webhook(&e.app, "pull_request", "d2", &closed).await;
+    assert_eq!(s, 200, "{v}");
+
+    // The build finishes after the PR was closed.
+    gate.notify_waiters();
+    gate.notify_one();
+    wait_for(&e.app, &run, "cancelled").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert!(
+        e.deployer.requests.lock().unwrap().is_empty(),
+        "no workload was started for a closed PR"
+    );
+    assert_eq!(e.edge.live_unit(&host), None, "and nothing is served");
+    assert!(
+        !e.edge.paths().iter().any(|p| p == "POST /control/releases"),
+        "the edge was never asked to stage: {:?}",
+        e.edge.paths()
+    );
+}
+
+#[tokio::test]
+async fn a_newer_commit_supersedes_an_older_run_for_the_same_hostname() {
+    let gate = Arc::new(Notify::new());
+    let mut jobs = FakeJobs::new(Build::FullEvidence);
+    jobs.gate = Some(gate.clone());
+    let e = env_with(
+        jobs,
+        true,
+        false,
+        PublishPolicy::PRODUCTION,
+        &[],
+        Some(TOKEN),
+    );
+
+    let (_, first) = webhook(&e.app, "push", "d1", &push("feat/x", 'a')).await;
+    let (s, second) = webhook(&e.app, "push", "d2", &push("feat/x", 'b')).await;
+    assert_eq!(s, 202, "{second}");
+    assert_eq!(first["hostname"], second["hostname"]);
+    let (run_a, run_b) = (
+        first["run_id"].as_str().unwrap(),
+        second["run_id"].as_str().unwrap(),
+    );
+
+    // The older run is cancelled the moment the newer one is admitted.
+    let (_, a) = api(&e.app, "GET", &format!("/runs/{run_a}"), None, None, None).await;
+    assert_eq!(a["status"]["state"], "cancelled", "{a:#}");
+    assert!(a["log"].to_string().contains("superseded"), "{a:#}");
+
+    // Let both drivers reach the gate before opening it.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    gate.notify_waiters();
+    wait_for(&e.app, run_b, "succeeded").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        e.deployer.requests.lock().unwrap().len(),
+        1,
+        "only the newest commit was deployed"
+    );
+    assert!(e
+        .edge
+        .live_unit(second["hostname"].as_str().unwrap())
+        .is_some());
+}
+
+#[tokio::test]
+async fn a_staged_unit_is_dropped_on_every_failed_probe_not_only_when_it_never_became_ready() {
+    let e = happy();
+    e.edge.probe_status.store(500, Ordering::SeqCst);
+    let (_, v) = webhook(&e.app, "push", "d1", &push("feat/x", 'c')).await;
+    let st = wait_for(&e.app, v["run_id"].as_str().unwrap(), "failed").await;
+    assert!(
+        st["status"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("probe failed"),
+        "{st}"
+    );
+    let paths = e.edge.paths();
+    assert!(
+        paths.last().unwrap().starts_with("DELETE "),
+        "the staged unit was cancelled: {paths:?}"
+    );
+}
+
+#[tokio::test]
+async fn re_releasing_a_digest_that_is_already_live_leaves_no_staged_copy_behind() {
+    let e = happy();
+    let (_, first) = webhook(&e.app, "push", "d1", &push("main", 'b')).await;
+    wait_for(
+        &e.app,
+        first["run_id"].as_str().unwrap(),
+        "awaiting_approval",
+    )
+    .await;
+    // The next commit builds to the same digest (the fake build is content-identical).
+    let (_, second) = webhook(&e.app, "push", "d2", &push("main", 'c')).await;
+    wait_for(
+        &e.app,
+        second["run_id"].as_str().unwrap(),
+        "awaiting_approval",
+    )
+    .await;
+    let paths = e.edge.paths();
+    let last_stage = paths
+        .iter()
+        .rposition(|p| p == "POST /control/releases")
+        .unwrap();
+    assert!(
+        paths[last_stage..].iter().any(|p| p.starts_with("DELETE ")),
+        "the 'already live' copy was cancelled, not left pending: {paths:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_in_flight_build_map_does_not_grow_with_finished_runs() {
+    let e = happy();
+    let (_, v) = webhook(&e.app, "push", "d1", &push("feat/x", 'a')).await;
+    wait_for(&e.app, v["run_id"].as_str().unwrap(), "succeeded").await;
+    assert_eq!(e.state.building_len(), 1);
+    let (_, v) = webhook(&e.app, "push", "d2", &push("feat/x", 'b')).await;
+    wait_for(&e.app, v["run_id"].as_str().unwrap(), "succeeded").await;
+    assert_eq!(
+        e.state.building_len(),
+        1,
+        "the finished run's entry was pruned"
     );
 }

@@ -104,6 +104,10 @@ pub struct Driver {
     pub edge: Arc<dyn EdgePort>,
     pub deployer: Arc<dyn Deployer>,
     pub store: RunStore,
+    /// One lock per hostname. Everything that changes what a hostname serves (a release, a
+    /// promote, a teardown) holds it, so a stale run can never land after a newer one or after a
+    /// teardown.
+    locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 fn new_job_id() -> String {
@@ -131,6 +135,7 @@ impl Driver {
             edge,
             deployer,
             store: RunStore::new(),
+            locks: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -150,6 +155,7 @@ impl Driver {
         let run = PipelineRun::new(req.kind, &req.actor, req.approvals_required)
             .with_policy(req.publish_policy);
         let staging_hostname = self.staging_hostname(&req);
+        let hostname = req.hostname.clone();
         self.store.insert(RunRecord {
             id: job_id.clone(),
             req,
@@ -163,10 +169,39 @@ impl Driver {
             Some(Stage::Build),
             format!("build submitted to lane {}", lane.wire_name()),
         );
+        // Newest commit wins: an older run for the same hostname, whatever stage it is in, must
+        // not land after this one. (Its in-flight stages notice before touching the edge.)
+        let superseded = self.store.cancel_where(
+            |r| r.req.hostname == hostname && r.id != job_id,
+            &format!("superseded by run {job_id}"),
+        );
+        if !superseded.is_empty() {
+            tracing::info!(%hostname, ?superseded, "older runs for this hostname were superseded");
+        }
         Ok(Started {
             run_id: job_id,
             lane,
         })
+    }
+
+    /// Take the lock for `hostname`. Locks nobody holds are dropped from the map on the way in, so
+    /// it does not grow with every preview ever created.
+    async fn lock_hostname(&self, hostname: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let m = {
+            let mut g = self
+                .locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            g.retain(|_, m| Arc::strong_count(m) > 1);
+            g.entry(hostname.to_string()).or_default().clone()
+        };
+        m.lock_owned().await
+    }
+
+    /// The run was cancelled (superseded, its preview closed) or is gone: it must not touch the
+    /// edge or start a workload any more.
+    fn halted(&self, id: &str) -> bool {
+        self.store.get(id).is_none_or(|r| r.run.is_finished())
     }
 
     fn fail(&self, id: &str, stage: Stage, why: impl Into<String>) {
@@ -236,7 +271,11 @@ impl Driver {
     }
 
     async fn stage_build(&self, id: &str, lane: Lane) -> bool {
-        let result = match self.jobs.await_result(id, self.cfg.build_wait).await {
+        let awaited = self.jobs.await_result(id, self.cfg.build_wait).await;
+        if self.halted(id) {
+            return false;
+        }
+        let result = match awaited {
             Ok(r) => r,
             Err(e) => {
                 self.fail(id, Stage::Build, format!("no build result: {e}"));
@@ -303,6 +342,9 @@ impl Driver {
         let Some(rec) = self.store.get(id) else {
             return false;
         };
+        if self.halted(id) {
+            return false;
+        }
         if rec.req.test_command.is_empty() {
             return self.complete(id, Stage::Test, "no test command configured");
         }
@@ -356,6 +398,9 @@ impl Driver {
         let Some(rec) = self.store.get(id) else {
             return false;
         };
+        if self.halted(id) {
+            return false;
+        }
         let (Some(image), Some(digest)) = (rec.image.clone(), rec.run.digest().map(str::to_string))
         else {
             self.fail(id, stage, "no pinned image to deploy");
@@ -376,10 +421,12 @@ impl Driver {
             }
         };
         match self
-            .release(hostname, &digest, &target, &rec.req.health_path)
+            .release_for_run(id, hostname, &digest, &target, &rec.req.health_path)
             .await
         {
-            Ok(()) => self.complete(id, stage, format!("{hostname} is live on {digest}")),
+            Ok(true) => self.complete(id, stage, format!("{hostname} is live on {digest}")),
+            // Cancelled or superseded before it reached the edge: nothing was released.
+            Ok(false) => false,
             Err(e) => {
                 self.fail(id, stage, e);
                 false
@@ -410,6 +457,35 @@ impl Driver {
 
     /// Stage `digest` at `hostname` and have the edge probe it until it is ready (or give up
     /// and drop the staged unit).
+    /// Release `digest` at `hostname` for run `id`, serialised per hostname. `Ok(false)` means
+    /// the run was cancelled or superseded before it got to the edge, so nothing was released.
+    async fn release_for_run(
+        &self,
+        id: &str,
+        hostname: &str,
+        digest: &str,
+        target: &str,
+        health_path: &str,
+    ) -> Result<bool, String> {
+        let _guard = self.lock_hostname(hostname).await;
+        // Checked under the lock: whoever got here first has already finished, so "newest wins"
+        // holds even when two runs race to the same hostname.
+        if self.halted(id) {
+            self.store.log(
+                id,
+                None,
+                "cancelled or superseded before reaching the edge; nothing was released",
+            );
+            return Ok(false);
+        }
+        self.release(hostname, digest, target, health_path)
+            .await
+            .map(|()| true)
+    }
+
+    /// Stage `digest` at `hostname` and have the edge probe it until it is ready. A staged unit
+    /// is dropped from the edge on **every** path that does not end with it live, not only when
+    /// it never became ready.
     async fn release(
         &self,
         hostname: &str,
@@ -422,12 +498,27 @@ impl Driver {
         if r.status != 201 {
             return Err(format!("edge refused to stage ({}): {}", r.status, r.body));
         }
+        let outcome = self.probe_until_live(hostname, health_path).await;
+        // Live means the staged unit became the release and there is nothing to clean up.
+        // Anything else (not ready, an error, or "already live", which leaves the re-staged
+        // copy pending) must not leave a staged unit behind.
+        if !matches!(outcome, Ok(false)) {
+            if let Ok(cancel) = edge::cancel(hostname) {
+                let _ = self.edge.send(&cancel).await;
+            }
+        }
+        outcome.map(|_| ())
+    }
+
+    /// Probe until the edge flips the alias. `Ok(false)` = it went live; `Ok(true)` = the digest
+    /// was already live (a no-op).
+    async fn probe_until_live(&self, hostname: &str, health_path: &str) -> Result<bool, String> {
         let probe = edge::probe(hostname, health_path).map_err(|e| e.to_string())?;
         for attempt in 1..=self.cfg.probe_attempts.max(1) {
             let r = self.edge.send(&probe).await?;
             match r.status {
                 200 => match edge::parse_probe_outcome(&r.body) {
-                    Some(edge::ProbeOutcome::Live) => return Ok(()),
+                    Some(edge::ProbeOutcome::Live) => return Ok(false),
                     Some(edge::ProbeOutcome::NotReady) => {}
                     None => {
                         return Err(format!(
@@ -437,16 +528,12 @@ impl Driver {
                     }
                 },
                 // Re-releasing a digest that is already live is a no-op, not a failure.
-                409 if r.body.contains("already live") => return Ok(()),
+                409 if r.body.contains("already live") => return Ok(true),
                 s => return Err(format!("edge probe failed ({s}): {}", r.body)),
             }
             if attempt < self.cfg.probe_attempts {
                 tokio::time::sleep(self.cfg.probe_interval).await;
             }
-        }
-        // Never leave a staged unit behind that will never go live.
-        if let Ok(cancel) = edge::cancel(hostname) {
-            let _ = self.edge.send(&cancel).await;
         }
         Err(format!(
             "{hostname} was not ready after {} probes of {health_path}",
@@ -561,12 +648,22 @@ impl Driver {
                 return false;
             }
         };
-        if let Err(e) = self
-            .release(&rec.req.hostname, &digest, &target, &rec.req.health_path)
+        match self
+            .release_for_run(
+                id,
+                &rec.req.hostname,
+                &digest,
+                &target,
+                &rec.req.health_path,
+            )
             .await
         {
-            self.fail(id, Stage::Promote, e);
-            return false;
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(e) => {
+                self.fail(id, Stage::Promote, e);
+                return false;
+            }
         }
         match self.verify_serving(&rec.req.hostname, &digest).await {
             Ok(()) => true,
@@ -597,6 +694,16 @@ impl Driver {
 
     /// Take a preview hostname out of service. Idempotent: nothing live is not an error.
     pub async fn teardown_preview(&self, hostname: &str) -> Result<bool, String> {
+        // A run still building this preview must not deploy it after the teardown, so cancel it
+        // first; then take the hostname lock so an in-flight release finishes before we retire.
+        let cancelled = self.store.cancel_where(
+            |r| r.req.hostname == hostname,
+            "its preview was closed; run cancelled",
+        );
+        if !cancelled.is_empty() {
+            tracing::info!(%hostname, ?cancelled, "in-flight runs cancelled by teardown");
+        }
+        let _guard = self.lock_hostname(hostname).await;
         let req = edge::retire(hostname).map_err(|e| e.to_string())?;
         let r = self.edge.send(&req).await?;
         let was_live = match r.status {

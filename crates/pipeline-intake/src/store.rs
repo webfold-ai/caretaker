@@ -94,6 +94,24 @@ impl RunStore {
         });
     }
 
+    /// Cancel every unfinished run matching `pred`, logging `why`. Returns their ids.
+    pub fn cancel_where(&self, pred: impl Fn(&RunRecord) -> bool, why: &str) -> Vec<String> {
+        let mut g = self.lock();
+        let mut ids = Vec::new();
+        for rec in g.runs.values_mut() {
+            if !rec.run.is_finished() && pred(rec) {
+                rec.run.cancel();
+                rec.log.push(LogLine {
+                    at: Utc::now(),
+                    stage: None,
+                    message: why.to_string(),
+                });
+                ids.push(rec.id.clone());
+            }
+        }
+        ids
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.lock().runs.len()

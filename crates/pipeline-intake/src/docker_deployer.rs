@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use sha2::{Digest, Sha256};
 
 use crate::ports::{DeployRequest, Deployer};
 
@@ -45,6 +46,9 @@ impl DockerCli for SystemDocker {
             tokio::process::Command::new("docker")
                 .args(args)
                 .stdin(std::process::Stdio::null())
+                // When the timeout drops this future the CLI process must die with it, not run
+                // on and create a container nobody is tracking.
+                .kill_on_drop(true)
                 .output(),
         )
         .await
@@ -119,16 +123,20 @@ pub fn is_digest_ref(image: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b':'))
 }
 
-/// Container name for a hostname + image digest: stable, so a redeploy finds it.
+/// Container name for a hostname + image digest: stable, so a redeploy finds it, and unique per
+/// hostname. The readable prefix is lossy (punctuation becomes `-`, long names are cut), so two
+/// distinct hostnames could share it; the hash of the **full** hostname keeps them apart, which
+/// matters because a container is reused by name and removed by hostname label.
 fn container_name(hostname: &str, image: &str) -> String {
     let digest = image.rsplit(':').next().unwrap_or("");
     let short: String = digest.chars().take(12).collect();
     let host: String = hostname
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .take(48)
+        .take(40)
         .collect();
-    format!("tc-{host}-{short}")
+    let hash = &hex::encode(Sha256::digest(hostname.as_bytes()))[..10];
+    format!("tc-{host}-{hash}-{short}")
 }
 
 /// The host port from `docker port` output (`0.0.0.0:49153` or `127.0.0.1:49153`, possibly with
@@ -208,6 +216,13 @@ impl DockerDeployer {
             .ok_or_else(|| format!("docker reported no published port for {name}: {out:?}"))
     }
 
+    async fn remove_quietly(&self, name: &str) {
+        let _ = self
+            .docker
+            .run(&["rm".into(), "--force".into(), name.to_string()])
+            .await;
+    }
+
     /// Remove all but the newest `keep` containers for a hostname.
     async fn prune(&self, hostname: &str) {
         let listed = self
@@ -259,12 +274,23 @@ impl Deployer for DockerDeployer {
                 .docker
                 .run(&["rm".into(), "--force".into(), name.clone()])
                 .await;
-            self.docker
-                .run(&args)
-                .await
-                .map_err(|e| format!("docker run failed: {e}"))?;
+            if let Err(e) = self.docker.run(&args).await {
+                // A run that timed out or failed midway may still have created the container;
+                // remove it so a failed deploy leaves nothing running.
+                self.remove_quietly(&name).await;
+                return Err(format!("docker run failed: {e}"));
+            }
         }
-        let port = self.published_port(&name).await?;
+        let port = match self.published_port(&name).await {
+            Ok(p) => p,
+            Err(e) => {
+                // Running but unreachable is worse than not running.
+                if !running {
+                    self.remove_quietly(&name).await;
+                }
+                return Err(e);
+            }
+        };
         self.prune(&req.hostname).await;
         Ok(format!("http://{}:{port}", self.cfg.advertise_host))
     }
@@ -517,11 +543,42 @@ mod tests {
     #[test]
     fn container_names_are_stable_safe_and_digest_scoped() {
         let n = container_name("site--feat-x.tascloud.dev", &req().image);
-        assert_eq!(n, "tc-site--feat-x-tascloud-dev-111111111111");
+        assert!(
+            n.starts_with("tc-site--feat-x-tascloud-dev-") && n.ends_with("-111111111111"),
+            "{n}"
+        );
         assert_eq!(n, container_name("site--feat-x.tascloud.dev", &req().image));
         let long = container_name(&"a.".repeat(100), &req().image);
-        assert!(long.len() <= 3 + 48 + 1 + 12, "{long}");
+        assert!(long.len() <= 3 + 40 + 1 + 10 + 1 + 12, "{long}");
         assert!(long.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    }
+
+    #[test]
+    fn distinct_hostnames_never_share_a_container_name() {
+        // Same lossy prefix (punctuation -> '-', cut at 40 chars), different hostnames.
+        let a = container_name("site.feat.tascloud.dev", &req().image);
+        let b = container_name("site-feat-tascloud.dev", &req().image);
+        assert_ne!(a, b, "dots and dashes must not collide");
+        let long_a = container_name(&format!("{}a.tascloud.dev", "x".repeat(60)), &req().image);
+        let long_b = container_name(&format!("{}b.tascloud.dev", "x".repeat(60)), &req().image);
+        assert_ne!(
+            long_a, long_b,
+            "names cut at the same length must still differ"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_run_removes_whatever_it_half_created() {
+        let mut f = FakeDocker::new();
+        f.fail_run = true;
+        let d = Arc::new(f);
+        deployer(d.clone()).deploy(&req()).await.unwrap_err();
+        let verbs = d.verbs();
+        let run_at = verbs.iter().position(|v| v == "run").unwrap();
+        assert!(
+            verbs[run_at + 1..].iter().any(|v| v == "rm"),
+            "an rm must follow the failed run: {verbs:?}"
+        );
     }
 
     #[test]

@@ -37,6 +37,13 @@ struct Recent {
 }
 
 impl Recent {
+    /// Forget `id` so a redelivery of it is processed again.
+    fn remove(&mut self, id: &str) {
+        if self.set.remove(id) {
+            self.ids.retain(|x| x != id);
+        }
+    }
+
     /// `true` if `id` is new.
     fn insert(&mut self, id: &str) -> bool {
         if !self.set.insert(id.to_string()) {
@@ -58,8 +65,10 @@ struct Inner {
     runners: Arc<dyn RunnerPort>,
     leases: Mutex<LeaseBook>,
     seen: Mutex<Recent>,
-    /// build dedupe key -> run id, for runs still in flight.
-    building: Mutex<HashMap<String, String>>,
+    /// build dedupe key -> run id, for runs still in flight. `None` is a reservation: the build is
+    /// being submitted and has no run id yet. Reserving is atomic with the check, so two
+    /// concurrent deliveries for one commit cannot both submit.
+    building: Mutex<HashMap<String, Option<String>>>,
     api_token: Option<String>,
 }
 
@@ -92,6 +101,16 @@ impl AppState {
     #[must_use]
     pub fn driver(&self) -> &Arc<Driver> {
         &self.inner.driver
+    }
+
+    /// How many build dedupe entries are held (in-flight builds plus reservations).
+    #[must_use]
+    pub fn building_len(&self) -> usize {
+        self.inner
+            .building
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 
     /// Release the runners of finished jobs and of leases past their TTL. Run periodically.
@@ -144,9 +163,41 @@ fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 async fn github_webhook(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Reply {
+    let (reply, seen_id) = process_delivery(&st, &headers, &body).await;
+    // A delivery that failed for a reason that may pass (the queue was down, the edge refused)
+    // must be processable when GitHub redelivers it, so it is not left marked as seen.
+    if reply.0.is_server_error() {
+        if let Some(id) = seen_id {
+            st.inner
+                .seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&id);
+        }
+    }
+    reply
+}
+
+/// Handle one delivery. Also returns the delivery id if this call marked it as seen.
+async fn process_delivery(
+    st: &AppState,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> (Reply, Option<String>) {
+    let mut seen_id = None;
+    let reply = process_delivery_inner(st, headers, body, &mut seen_id).await;
+    (reply, seen_id)
+}
+
+async fn process_delivery_inner(
+    st: &AppState,
+    headers: &HeaderMap,
+    body: &Bytes,
+    seen_id: &mut Option<String>,
+) -> Reply {
     let (Some(event), Some(signature)) = (
-        header(&headers, "x-github-event"),
-        header(&headers, "x-hub-signature-256"),
+        header(headers, "x-github-event"),
+        header(headers, "x-hub-signature-256"),
     ) else {
         return reply(
             400,
@@ -158,14 +209,14 @@ async fn github_webhook(State(st): State<AppState>, headers: HeaderMap, body: By
         Delivery {
             event,
             signature,
-            body: &body,
+            body,
         },
     ) {
         Ok(a) => a,
         Err(e) => return reply(e.http_status(), json!({"error": e.to_string()})),
     };
     // Only an authenticated delivery may mark an id as seen.
-    if let Some(id) = header(&headers, "x-github-delivery") {
+    if let Some(id) = header(headers, "x-github-delivery") {
         if !st
             .inner
             .seen
@@ -175,6 +226,7 @@ async fn github_webhook(State(st): State<AppState>, headers: HeaderMap, body: By
         {
             return reply(200, json!({"status": "duplicate_delivery"}));
         }
+        *seen_id = Some(id.to_string());
     }
 
     match action {
@@ -182,23 +234,30 @@ async fn github_webhook(State(st): State<AppState>, headers: HeaderMap, body: By
 
         Action::StartRun(req) => {
             let key = req.build.dedupe_key();
-            let existing = st
-                .inner
-                .building
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&key)
-                .cloned();
-            if let Some(run_id) = existing {
-                if st
+            // Check-and-reserve under one lock. Entries whose run has finished (or was dropped
+            // from the store) are pruned here, so the map holds only runs in flight.
+            {
+                let mut building = st
                     .inner
-                    .driver
-                    .store
-                    .get(&run_id)
-                    .is_some_and(|r| !r.run.is_finished())
-                {
-                    return reply(200, json!({"status": "already_building", "run_id": run_id}));
+                    .building
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                building.retain(|_, run| match run {
+                    None => true,
+                    Some(id) => st
+                        .inner
+                        .driver
+                        .store
+                        .get(id)
+                        .is_some_and(|r| !r.run.is_finished()),
+                });
+                if let Some(existing) = building.get(&key) {
+                    return reply(
+                        200,
+                        json!({"status": "already_building", "run_id": existing}),
+                    );
                 }
+                building.insert(key.clone(), None);
             }
             let (kind, hostname, project) =
                 (req.kind, req.hostname.clone(), req.build.project.clone());
@@ -208,7 +267,7 @@ async fn github_webhook(State(st): State<AppState>, headers: HeaderMap, body: By
                         .building
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .insert(key, started.run_id.clone());
+                        .insert(key, Some(started.run_id.clone()));
                     info!(run_id = %started.run_id, %project, %hostname, "build submitted");
                     let driver = st.inner.driver.clone();
                     let (run_id, lane) = (started.run_id.clone(), started.lane);
@@ -219,6 +278,13 @@ async fn github_webhook(State(st): State<AppState>, headers: HeaderMap, body: By
                     )
                 }
                 Err(e) => {
+                    // The reservation must not outlive a failed submission, or a retry of this
+                    // commit would be told it is already building.
+                    st.inner
+                        .building
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&key);
                     warn!(%project, error = %e, "could not start run");
                     reply(e.http_status(), json!({"error": e.to_string()}))
                 }

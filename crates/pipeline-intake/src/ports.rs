@@ -140,3 +140,103 @@ impl Deployer for StaticDeployer {
             })
     }
 }
+
+/// Which task queue each executor's jobs go to.
+///
+/// A runner polls exactly one queue and fails a job it cannot execute only *after* claiming it,
+/// so the router must not offer a build to a runner that cannot build. Giving each executor its
+/// own queue (and pointing only capable runners at it) makes the capability a routing fact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueMap {
+    default: String,
+    by_executor: std::collections::BTreeMap<String, String>,
+}
+
+fn is_queue_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+impl QueueMap {
+    /// Everything goes to `default` unless overridden.
+    #[must_use]
+    pub fn new(default: impl Into<String>) -> Self {
+        Self {
+            default: default.into(),
+            by_executor: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// Parse `executor=queue,executor=queue` on top of `default`.
+    pub fn parse(spec: &str, default: &str) -> Result<Self, String> {
+        let mut m = Self::new(default);
+        if !is_queue_name(default) {
+            return Err(format!("{default:?} is not a valid queue name"));
+        }
+        for entry in spec.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+            let (exec, queue) = entry
+                .split_once('=')
+                .ok_or_else(|| format!("{entry:?} must be executor=queue"))?;
+            if !is_queue_name(exec) || !is_queue_name(queue) {
+                return Err(format!("{entry:?} has an invalid executor or queue name"));
+            }
+            m.by_executor.insert(exec.to_string(), queue.to_string());
+        }
+        Ok(m)
+    }
+
+    #[must_use]
+    pub fn queue_for(&self, executor: &str) -> &str {
+        self.by_executor
+            .get(executor)
+            .map_or(&self.default, String::as_str)
+    }
+
+    #[must_use]
+    pub fn default_queue(&self) -> &str {
+        &self.default
+    }
+
+    /// Every distinct queue, default first.
+    #[must_use]
+    pub fn all_queues(&self) -> Vec<String> {
+        let mut v = vec![self.default.clone()];
+        for q in self.by_executor.values() {
+            if !v.contains(q) {
+                v.push(q.clone());
+            }
+        }
+        v
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::QueueMap;
+
+    #[test]
+    fn executors_route_to_their_queue_and_everything_else_to_the_default() {
+        let m = QueueMap::parse("buildkit=tq-build, oci=tq-test", "tq").unwrap();
+        assert_eq!(m.queue_for("buildkit"), "tq-build");
+        assert_eq!(m.queue_for("oci"), "tq-test");
+        assert_eq!(m.queue_for("youki"), "tq");
+        assert_eq!(m.all_queues(), vec!["tq", "tq-build", "tq-test"]);
+    }
+
+    #[test]
+    fn no_overrides_means_one_queue() {
+        let m = QueueMap::parse("", "tq").unwrap();
+        assert_eq!(m.queue_for("buildkit"), "tq");
+        assert_eq!(m.all_queues(), vec!["tq"]);
+    }
+
+    #[test]
+    fn malformed_specs_are_errors() {
+        for bad in ["buildkit", "=q", "b=", "b=q q", "b=q/x", "a=b=c"] {
+            assert!(QueueMap::parse(bad, "tq").is_err(), "{bad:?}");
+        }
+        assert!(QueueMap::parse("", "").is_err());
+    }
+}
