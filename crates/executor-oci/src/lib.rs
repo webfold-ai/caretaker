@@ -28,17 +28,20 @@
 //! Full attribution and exactly what was kept/adapted/dropped from each is in this workspace's
 //! `THIRD-PARTY-NOTICES.md`.
 //!
+//! ## Source
+//!
+//! A job with `JobSpec::source` gets its pinned commit fetched by `runner_core::source` (https
+//! only, hooks off, HEAD verified against the pin) into a fresh directory that is mounted at
+//! `/workspace` and made the working directory. It is the only host path ever mounted. A job
+//! without `source` runs against the image's own filesystem as before.
+//!
 //! ## What's not here yet
 //!
-//! No source-checkout/mount concept — a job's `command` runs against `image`'s own filesystem
-//! with no host directory mounted in. Where a job's source code comes from is a real, separate,
-//! unsolved problem (tied to `artifact-client`, also not yet built) — not something this crate
-//! quietly assumes an answer to. No `Allowlist` network enforcement (no egress proxy exists — see
+//! No `Allowlist` network enforcement (no egress proxy exists — see
 //! above). No cgroup memory/OOM telemetry (rustwide has this; not adapted here, a real gap for
 //! `log-stream`/observability work to pick up later).
 
 mod docker_cli;
-mod identifier;
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -49,6 +52,18 @@ struct ContainerHandle {
     container_id: String,
     timeout: Option<std::time::Duration>,
     command: Vec<String>,
+    /// The checked-out source. Held so the directory lives exactly as long as the container and
+    /// is deleted when `cleanup` drops the handle.
+    _workspace: Option<tempfile::TempDir>,
+}
+
+/// Fetch `job.source` into a fresh directory the container's fixed non-root user can write to.
+async fn checkout_workspace(job: &runner_protocol::JobSpec) -> Result<Option<tempfile::TempDir>, ExecutorError> {
+    let Some(src) = &job.source else { return Ok(None) };
+    runner_core::source::checkout_to_tempdir(src, true)
+        .await
+        .map(Some)
+        .map_err(|e| ExecutorError::PrepareFailed(format!("source checkout: {e}")))
 }
 
 #[derive(Default)]
@@ -73,7 +88,9 @@ impl Executor for OciExecutor {
             .validate()
             .map_err(|e| ExecutorError::InvalidSpec(e.to_string()))?;
 
-        let container_id = docker_cli::create_and_start(&lease.job)
+        let workspace = checkout_workspace(&lease.job).await?;
+
+        let container_id = docker_cli::create_and_start(&lease.job, workspace.as_ref().map(tempfile::TempDir::path))
             .await
             .map_err(|e| ExecutorError::PrepareFailed(e.to_string()))?;
 
@@ -81,6 +98,7 @@ impl Executor for OciExecutor {
             container_id,
             timeout: lease.job.timeout_secs.map(std::time::Duration::from_secs),
             command: lease.job.command.clone(),
+            _workspace: workspace,
         };
         Ok(PreparedJob::new(lease.clone(), handle))
     }
@@ -105,6 +123,7 @@ impl Executor for OciExecutor {
             outcome: job_outcome,
             started_at,
             finished_at: Utc::now(),
+            output: None,
         })
     }
 

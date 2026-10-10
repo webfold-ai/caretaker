@@ -26,6 +26,7 @@ pub fn test_lease(executor: &str) -> JobLease {
         network: NetworkPolicy::None,
         resources: ResourceLimits::default(),
         timeout_secs: Some(60),
+        source: None,
     };
     JobLease {
         lease_id: LeaseId::new(),

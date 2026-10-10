@@ -136,6 +136,7 @@ async fn run_one_job(executor: Arc<dyn Executor>, lease: JobLease) -> JobResult 
                 },
                 started_at,
                 finished_at: Utc::now(),
+                output: None,
             }
         }
     };
@@ -156,6 +157,7 @@ async fn run_one_job(executor: Arc<dyn Executor>, lease: JobLease) -> JobResult 
             },
             started_at,
             finished_at: Utc::now(),
+            output: None,
         },
     }
 }
@@ -186,6 +188,7 @@ mod tests {
                 outcome: JobOutcome::Succeeded,
                 started_at: Utc::now(),
                 finished_at: Utc::now(),
+                output: None,
             })
         }
         async fn cleanup(&self, _prepared: PreparedJob) -> Result<(), ExecutorError> {

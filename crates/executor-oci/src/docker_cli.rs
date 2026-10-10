@@ -13,7 +13,7 @@ use runner_protocol::{JobSpec, NetworkPolicy};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use crate::identifier::is_safe_docker_identifier;
+use runner_core::docker_ref::is_safe_docker_identifier;
 use runner_core::{EventSink, OutputStream};
 
 /// Fixed non-root uid:gid every job's container runs as — the practical, achievable form of
@@ -23,6 +23,24 @@ use runner_core::{EventSink, OutputStream};
 /// silently ignored: a job that needs to write outside `/tmp` or expects a real `HOME` may fail
 /// under this default — a per-job uid override is a natural follow-up, not yet built.
 const NONROOT_USER: &str = "65534:65534";
+
+/// Where the checked-out source appears inside the container.
+pub(crate) const WORKSPACE_MOUNT: &str = "/workspace";
+
+/// The job's working directory inside the container: the mount, then the source `subdir`, then
+/// the job's own relative `workdir`. All three were validated to contain no `..`.
+fn container_workdir(spec: &JobSpec) -> String {
+    let mut path = WORKSPACE_MOUNT.to_string();
+    let sub = spec.source.as_ref().map(|s| s.subdir.as_str()).unwrap_or("");
+    for part in [sub, spec.workdir.as_deref().unwrap_or("")] {
+        let part = part.trim_matches('/');
+        if !part.is_empty() {
+            path.push('/');
+            path.push_str(part);
+        }
+    }
+    path
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DockerCliError {
@@ -55,7 +73,7 @@ async fn run_capture(args: &[String]) -> Result<String, DockerCliError> {
 /// yet — see the crate doc's "what's not here" section) plus the rootless `--user` default
 /// rustwide doesn't need (it uses the *host* user, not a fixed non-root one, since it trusts the
 /// sandboxed Rust build; this crate's jobs are less trusted by default).
-fn create_args(spec: &JobSpec) -> Vec<String> {
+fn create_args(spec: &JobSpec, workspace: Option<&std::path::Path>) -> Vec<String> {
     let mut args = vec!["create".to_string()];
 
     if let Some(bytes) = spec.resources.memory_limit_bytes {
@@ -80,7 +98,7 @@ fn create_args(spec: &JobSpec) -> Vec<String> {
         // no-egress, which is strictly *more* restrictive than requested, never less. A job that
         // only compiles because it needs one allowlisted registry will fail here until real
         // enforcement lands; that's a named gap, not silent overreach.
-        NetworkPolicy::Allowlist(_) => {
+        NetworkPolicy::Allowlist { .. } => {
             args.push("--network".to_string());
             args.push("none".to_string());
         }
@@ -91,6 +109,15 @@ fn create_args(spec: &JobSpec) -> Vec<String> {
 
     args.push("--user".to_string());
     args.push(NONROOT_USER.to_string());
+
+    // The pinned source, checked out on the host by `runner_core::source`, is the only mount:
+    // read-write so builds can write `target/`/`node_modules`, and nothing else from the host.
+    if let Some(dir) = workspace {
+        args.push("-v".to_string());
+        args.push(format!("{}:{WORKSPACE_MOUNT}", dir.display()));
+        args.push("-w".to_string());
+        args.push(container_workdir(spec));
+    }
 
     for (k, v) in &spec.env {
         args.push("-e".to_string());
@@ -106,11 +133,22 @@ fn create_args(spec: &JobSpec) -> Vec<String> {
 }
 
 /// Create and start a container for `spec`. Returns the new container's id.
-pub(crate) async fn create_and_start(spec: &JobSpec) -> Result<String, DockerCliError> {
+pub(crate) async fn create_and_start(
+    spec: &JobSpec,
+    workspace: Option<&std::path::Path>,
+) -> Result<String, DockerCliError> {
     if !is_safe_docker_identifier(&spec.image) {
         return Err(DockerCliError::UnsafeImage(spec.image.clone()));
     }
-    let id = run_capture(&create_args(spec)).await?;
+    if let Some(dir) = workspace {
+        // `-v host:container[:opts]` splits on `:` and `,`; a path containing either would let a
+        // crafted directory name smuggle mount options.
+        let d = dir.to_string_lossy();
+        if d.contains([':', ',']) {
+            return Err(DockerCliError::UnsafeImage(format!("workspace path {d}")));
+        }
+    }
+    let id = run_capture(&create_args(spec, workspace)).await?;
     run_capture(&["start".to_string(), id.clone()]).await?;
     Ok(id)
 }
@@ -217,12 +255,13 @@ mod tests {
             network,
             resources,
             timeout_secs: None,
+            source: None,
         }
     }
 
     #[test]
     fn none_network_maps_to_network_none_flag() {
-        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()));
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
         let idx = args.iter().position(|a| a == "--network").expect("--network present");
         assert_eq!(args[idx + 1], "none");
     }
@@ -230,22 +269,22 @@ mod tests {
     #[test]
     fn allowlist_network_also_maps_to_network_none_until_enforcement_exists() {
         let args = create_args(&spec(
-            NetworkPolicy::Allowlist(vec!["registry.example.com".to_string()]),
+            NetworkPolicy::Allowlist { hosts: vec!["registry.example.com".to_string()] },
             ResourceLimits::default(),
-        ));
+        ), None);
         let idx = args.iter().position(|a| a == "--network").expect("--network present");
         assert_eq!(args[idx + 1], "none");
     }
 
     #[test]
     fn unrestricted_network_omits_the_network_flag_entirely() {
-        let args = create_args(&spec(NetworkPolicy::Unrestricted, ResourceLimits::default()));
+        let args = create_args(&spec(NetworkPolicy::Unrestricted, ResourceLimits::default()), None);
         assert!(!args.contains(&"--network".to_string()));
     }
 
     #[test]
     fn every_job_gets_the_nonroot_user_flag() {
-        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()));
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
         let idx = args.iter().position(|a| a == "--user").expect("--user present");
         assert_eq!(args[idx + 1], NONROOT_USER);
     }
@@ -257,7 +296,7 @@ mod tests {
             cpu_limit: Some(1.5),
             cpuset_cpus: Some((0, 1)),
         };
-        let args = create_args(&spec(NetworkPolicy::None, resources));
+        let args = create_args(&spec(NetworkPolicy::None, resources), None);
         assert_eq!(args[args.iter().position(|a| a == "-m").unwrap() + 1], "536870912");
         assert_eq!(args[args.iter().position(|a| a == "--cpus").unwrap() + 1], "1.5");
         assert_eq!(
@@ -268,7 +307,7 @@ mod tests {
 
     #[test]
     fn env_vars_are_passed_through_as_dash_e_pairs() {
-        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()));
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
         let idx = args.iter().position(|a| a == "-e").expect("-e present");
         assert_eq!(args[idx + 1], "FOO=bar");
     }
@@ -277,13 +316,62 @@ mod tests {
     fn no_argument_anywhere_ever_mounts_the_docker_socket() {
         // Defense in depth: even though this crate never builds a mount list at all yet, assert
         // the invariant directly so a future change that adds mounts can't silently regress it.
-        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()));
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
+        assert!(!args.iter().any(|a| a.contains("docker.sock")));
+    }
+
+    fn with_source(subdir: &str, workdir: Option<&str>) -> JobSpec {
+        let mut s = spec(NetworkPolicy::None, ResourceLimits::default());
+        s.source = Some(runner_protocol::SourceSpec {
+            repo_url: "https://github.com/acme/site.git".to_string(),
+            commit: "a".repeat(40),
+            subdir: subdir.to_string(),
+        });
+        s.workdir = workdir.map(str::to_string);
+        s
+    }
+
+    #[test]
+    fn no_source_means_no_mount_and_no_workdir_flag() {
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
+        assert!(!args.contains(&"-v".to_string()));
+        assert!(!args.contains(&"-w".to_string()));
+    }
+
+    #[test]
+    fn the_workspace_is_the_only_mount_and_the_job_starts_in_it() {
+        let dir = std::path::Path::new("/tmp/lore-ws-abc");
+        let args = create_args(&with_source("", None), Some(dir));
+        let mounts: Vec<_> = args.iter().enumerate().filter(|(_, a)| *a == "-v").collect();
+        assert_eq!(mounts.len(), 1, "exactly one mount");
+        assert_eq!(args[mounts[0].0 + 1], "/tmp/lore-ws-abc:/workspace");
+        let w = args.iter().position(|a| a == "-w").expect("-w present");
+        assert_eq!(args[w + 1], "/workspace");
         assert!(!args.iter().any(|a| a.contains("docker.sock")));
     }
 
     #[test]
+    fn subdir_and_workdir_compose_under_the_mount() {
+        let dir = std::path::Path::new("/tmp/lore-ws-abc");
+        let args = create_args(&with_source("apps/web", Some("packages/ui")), Some(dir));
+        let w = args.iter().position(|a| a == "-w").expect("-w present");
+        assert_eq!(args[w + 1], "/workspace/apps/web/packages/ui");
+        let args = create_args(&with_source("/apps/web/", None), Some(dir));
+        let w = args.iter().position(|a| a == "-w").expect("-w present");
+        assert_eq!(args[w + 1], "/workspace/apps/web");
+    }
+
+    #[tokio::test]
+    async fn a_workspace_path_that_could_smuggle_mount_options_is_refused() {
+        for bad in ["/tmp/a:b", "/tmp/a,b"] {
+            let r = create_and_start(&with_source("", None), Some(std::path::Path::new(bad))).await;
+            assert!(matches!(r, Err(DockerCliError::UnsafeImage(_))), "{bad}");
+        }
+    }
+
+    #[test]
     fn the_container_is_kept_alive_via_sleep_infinity_not_run_once() {
-        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()));
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
         assert_eq!(args.last().unwrap(), "infinity");
         assert_eq!(args[args.len() - 2], "sleep");
     }

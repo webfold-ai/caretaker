@@ -69,6 +69,7 @@ mod tests {
                 network: NetworkPolicy::None,
                 resources: ResourceLimits::default(),
                 timeout_secs: None,
+                source: None,
             },
             runner_id: "runner-1".to_string(),
             granted_at: Utc::now(),

@@ -20,11 +20,14 @@
 //! adapted part.
 
 pub mod daemon;
+pub mod docker_ref;
 pub mod executor;
 pub mod host_capabilities;
 pub mod identity;
 pub mod lease_client;
+pub mod process;
 pub mod registry;
+pub mod source;
 pub mod testing;
 
 pub use daemon::{Daemon, DaemonError};

@@ -39,6 +39,13 @@ async fn main() {
 
     let mut registry = ExecutorRegistry::new();
     registry.register(Arc::new(executor_oci::OciExecutor::new()));
+    // Advertise `buildkit` only where `docker buildx` actually works, so the control plane never
+    // leases a build to a runner that cannot run it.
+    if buildx_available() {
+        registry.register(Arc::new(executor_buildkit::BuildkitExecutor::new()));
+    } else {
+        tracing::warn!("`docker buildx` is not available; this runner will not accept buildkit jobs");
+    }
 
     let capabilities = host_capabilities::probe(runner_id, registry.kinds());
     tracing::info!(
@@ -99,4 +106,12 @@ fn tracing_subscriber_init() {
             .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
             .finish(),
     );
+}
+
+fn buildx_available() -> bool {
+    std::process::Command::new("docker")
+        .args(["buildx", "version"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
