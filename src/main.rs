@@ -9,6 +9,8 @@
 
 use hashtrinity::codec::syntax::{AsTerm, Atom, Surface, SyntaxTerm, parse_surface, render_surface};
 mod criterion;
+mod agent_trial;
+mod experiment;
 use std::process::Command;
 
 // Resolve the `sang` binary: $SANG override, else the prebuilt ELF, else PATH.

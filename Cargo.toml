@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "Benchmark runner + sangdb storage + eBPF observation — subsumes CodSpeed"
 
+# An empty `[workspace]` table stops cargo from walking up to the
+# project-root `Cargo.toml` (an unrelated aim-* workspace) and reporting
+# spbench as a phantom member. spbench is a standalone crate.
+[workspace]
+
 [features]
 default = []
 # GitHub check-run publishing is optional because the current Bedrock tree does
@@ -25,3 +30,8 @@ tokio = { version = "1", default-features = false, features = ["net", "time", "i
 rsa = "0.9"
 sha2 = { version = "0.10", features = ["oid"] }
 rand = "0.8"
+# guardfold — the split-conformal admission guard. Path dep: the gitlab
+# mirror doesn't publish guardfold yet, same access-gating the other
+# substrate crates had before the standalone extraction.
+guardfold = { path = "/home/ctown/projects/guardfold", default-features = false }
+
