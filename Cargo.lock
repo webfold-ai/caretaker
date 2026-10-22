@@ -12,6 +12,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "adler2"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -107,7 +113,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "apeiron"
 version = "0.1.0"
-source = "git+https://gitlab.tas.twn.network/lucas/apeiron.git?rev=da01485#da01485d24be8900824750431a70f19100bee200"
+source = "git+https://github.com/Ptyktos/apeiron.git?rev=a2b50938679888cba22e5174e8dce92dfb6414cc#a2b50938679888cba22e5174e8dce92dfb6414cc"
 
 [[package]]
 name = "ar_archive_writer"
@@ -188,6 +194,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b281d307588d634de920874890732659e2e7672f72b5e10e81badc1a8a83621e"
 dependencies = [
  "aws-lc-sys",
+ "untrusted 0.7.1",
  "zeroize",
 ]
 
@@ -788,12 +795,12 @@ dependencies = [
  "async-trait",
  "chrono",
  "faultbox-core",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "rand",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
 ]
 
 [[package]]
@@ -803,11 +810,11 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
 ]
 
 [[package]]
@@ -818,13 +825,13 @@ dependencies = [
  "async-trait",
  "chrono",
  "faultbox-core",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "nix",
  "rand",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
 ]
 
 [[package]]
@@ -837,12 +844,12 @@ dependencies = [
  "faultbox-core",
  "faultbox-overwatch",
  "faultbox-targets",
- "hashtrinity 0.1.0",
- "relayfold 0.1.0",
+ "hashtrinity",
+ "relayfold",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
 ]
 
 [[package]]
@@ -854,13 +861,13 @@ dependencies = [
  "axum",
  "chrono",
  "faultbox-auth",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "rand",
  "thiserror 1.0.69",
  "tokio",
  "tower 0.4.13",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
  "uuid",
 ]
 
@@ -872,12 +879,12 @@ dependencies = [
  "async-trait",
  "chrono",
  "faultbox-core",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "rand",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
 ]
 
 [[package]]
@@ -887,14 +894,14 @@ dependencies = [
  "anyhow",
  "async-trait",
  "faultbox-core",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "k8s-openapi 0.22.0",
  "kube",
  "rand",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
 ]
 
 [[package]]
@@ -905,12 +912,12 @@ dependencies = [
  "async-trait",
  "chrono",
  "faultbox-core",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "rand",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
 ]
 
 [[package]]
@@ -921,13 +928,13 @@ dependencies = [
  "async-trait",
  "chrono",
  "faultbox-core",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "nix",
  "rand",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
 ]
 
 [[package]]
@@ -939,7 +946,7 @@ dependencies = [
  "axum",
  "chrono",
  "faultbox-core",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -948,7 +955,7 @@ dependencies = [
  "tokio",
  "tower 0.4.13",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
 ]
 
 [[package]]
@@ -959,12 +966,12 @@ dependencies = [
  "async-trait",
  "chrono",
  "faultbox-core",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "rand",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
 ]
 
 [[package]]
@@ -975,12 +982,12 @@ dependencies = [
  "async-trait",
  "chrono",
  "faultbox-core",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "rand",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
 ]
 
 [[package]]
@@ -991,13 +998,13 @@ dependencies = [
  "async-trait",
  "chrono",
  "faultbox-core",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "rand",
- "relayfold 0.1.0",
+ "relayfold",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "transport 0.1.0",
+ "transport",
 ]
 
 [[package]]
@@ -1008,12 +1015,12 @@ dependencies = [
  "async-trait",
  "chrono",
  "faultbox-core",
- "hashtrinity 0.1.0",
+ "hashtrinity",
  "rand",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
- "transport 0.1.0 (git+https://github.com/Ptyktos/transport.git?tag=v0.1.0)",
+ "transport",
  "wasmtime",
 ]
 
@@ -1022,6 +1029,17 @@ name = "find-msvc-tools"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
+
+[[package]]
+name = "flate2"
+version = "1.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
+dependencies = [
+ "crc32fast",
+ "miniz_oxide",
+ "zlib-rs",
+]
 
 [[package]]
 name = "fluent-uri"
@@ -1241,27 +1259,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 [[package]]
 name = "hashtrinity"
 version = "0.1.0"
-dependencies = [
- "rustls",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "hashtrinity"
-version = "0.1.0"
-source = "git+https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git?branch=main#d656765b6ee7f85caff8c149e6a228df94fa7f80"
-dependencies = [
- "apeiron",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "hashtrinity"
-version = "0.1.0"
-source = "git+https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git#d656765b6ee7f85caff8c149e6a228df94fa7f80"
+source = "git+https://github.com/Ptyktos/hashtrinity?rev=8de00eff38d3ffa5393190c2358a9e54dac5bc2f#8de00eff38d3ffa5393190c2358a9e54dac5bc2f"
 dependencies = [
  "apeiron",
  "rustls",
@@ -1793,6 +1791,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
+name = "miniz_oxide"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
+dependencies = [
+ "adler2",
+ "simd-adler32",
+]
+
+[[package]]
 name = "mio"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2199,16 +2207,9 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "relayfold"
 version = "0.1.0"
+source = "git+https://github.com/Ptyktos/relayfold?rev=2a79c5aa9f9988d6376ec2f135ccd143ae8473b1#2a79c5aa9f9988d6376ec2f135ccd143ae8473b1"
 dependencies = [
- "hashtrinity 0.1.0 (git+https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git?branch=main)",
-]
-
-[[package]]
-name = "relayfold"
-version = "0.1.0"
-source = "git+https://github.com/Ptyktos/relayfold.git?branch=main#52b489b8dcbd6af7c1b78171f3ec0f956fbd9055"
-dependencies = [
- "hashtrinity 0.1.0 (git+https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git?branch=main)",
+ "hashtrinity",
 ]
 
 [[package]]
@@ -2221,7 +2222,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted",
+ "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
 
@@ -2272,7 +2273,6 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -2309,7 +2309,7 @@ dependencies = [
  "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted",
+ "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -2550,6 +2550,12 @@ dependencies = [
  "errno",
  "libc",
 ]
+
+[[package]]
+name = "simd-adler32"
+version = "0.3.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "simdutf8"
@@ -2936,29 +2942,14 @@ dependencies = [
 
 [[package]]
 name = "transport"
-version = "0.1.0"
+version = "0.3.0"
+source = "git+https://github.com/Ptyktos/transport?rev=1f1513393e3fd870ba1d1529797ae0dd87a8f787#1f1513393e3fd870ba1d1529797ae0dd87a8f787"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
- "hashtrinity 0.1.0 (git+https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git)",
- "relayfold 0.1.0 (git+https://github.com/Ptyktos/relayfold.git?branch=main)",
- "rustls",
- "rustls-native-certs",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tracing",
-]
-
-[[package]]
-name = "transport"
-version = "0.1.0"
-source = "git+https://github.com/Ptyktos/transport.git?tag=v0.1.0#df4bcb9a2a52ef78b35f1b1e053b7085c895ea66"
-dependencies = [
- "bytes",
- "hashtrinity 0.1.0 (git+https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git)",
- "relayfold 0.1.0 (git+https://github.com/Ptyktos/relayfold.git?branch=main)",
+ "flate2",
+ "hashtrinity",
+ "relayfold",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
@@ -3013,6 +3004,12 @@ checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "untrusted"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
+
+[[package]]
+name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
@@ -3031,7 +3028,6 @@ checksum = "2ef6dac1e96601b4fb3acccccff2139741fcb757cb9a36089bf5be91cfb285ce"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
- "serde_core",
  "wasm-bindgen",
 ]
 
@@ -3695,6 +3691,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
 
 [[package]]
+name = "zlib-rs"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
+
+[[package]]
 name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3727,12 +3729,3 @@ dependencies = [
  "cc",
  "pkg-config",
 ]
-
-[[patch.unused]]
-name = "ruler"
-version = "0.1.0"
-source = "git+https://gitlab.tas.twn.network/twn/ptyktos/ruler.git?branch=main#bb42d5e698d03cdea5f91f9a2a3e308ed7cb1673"
-
-[[patch.unused]]
-name = "sangdb"
-version = "0.1.0"

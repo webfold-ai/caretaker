@@ -28,8 +28,8 @@ publish = false
 # Ptyktos substrate paths — every faultbox crate leans on these.
 # transport: TCP / HTTP / DNS / gossip / edge / dialkey (the kernel).
 # hashtrinity: JSON / codec / Table / BLAKE3 (the storage + parser primitive).
-transport   = { git = "https://github.com/Ptyktos/transport" }
-hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0" }
+transport   = { git = "https://github.com/Ptyktos/transport", rev = "1f1513393e3fd870ba1d1529797ae0dd87a8f787" }
+hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "8de00eff38d3ffa5393190c2358a9e54dac5bc2f" }
 
 # Generic deps kept to a minimum. Per the Ptyktos subsumption convention:
 #   - JSON serialisation goes through hashtrinity::codec::syntax (no serde_json)

@@ -9,8 +9,8 @@ description = "faultbox pve toxic kind — talks to pve via transport::http_clie
 
 [dependencies]
 faultbox-core = { path = "../faultbox-core" }
-transport = { git = "https://github.com/Ptyktos/transport" }
-hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0", features = ["codec"] }
+transport = { git = "https://github.com/Ptyktos/transport", rev = "1f1513393e3fd870ba1d1529797ae0dd87a8f787" }
+hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "8de00eff38d3ffa5393190c2358a9e54dac5bc2f", features = ["codec"] }
 tokio.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
