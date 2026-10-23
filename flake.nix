@@ -19,23 +19,23 @@
 
     # Git dependencies named by Cargo.lock (flake = false, pinned by the same rev as the lock).
     apeiron = {
-      url = "git+https://github.com/Ptyktos/apeiron?rev=a2b50938679888cba22e5174e8dce92dfb6414cc&shallow=1";
+      url = "git+https://github.com/Ptyktos/apeiron?rev=255ca3018a0f06300153d905cb19b37ea548bb56&shallow=1";
       flake = false;
     };
     hashtrinity = {
-      url = "git+https://github.com/Ptyktos/hashtrinity?rev=8de00eff38d3ffa5393190c2358a9e54dac5bc2f&shallow=1";
+      url = "git+https://github.com/Ptyktos/hashtrinity?rev=92a88636ab0e59ffe366ace07c019cd1f35a0bfa&shallow=1";
       flake = false;
     };
     relayfold = {
-      url = "git+https://github.com/Ptyktos/relayfold?rev=2a79c5aa9f9988d6376ec2f135ccd143ae8473b1&shallow=1";
+      url = "git+https://github.com/Ptyktos/relayfold?rev=84169b1a5720828eb0d4925fb840c1afd88f9df8&shallow=1";
       flake = false;
     };
     transport = {
-      url = "git+https://github.com/Ptyktos/transport?rev=1f1513393e3fd870ba1d1529797ae0dd87a8f787&shallow=1";
+      url = "git+https://github.com/Ptyktos/transport?rev=829b91fe7295559649842dcacd6a224b69ac6999&shallow=1";
       flake = false;
     };
     sangdb = {
-      url = "git+https://github.com/Ptyktos/sangdb?rev=20acbcd201afc4f6a8a52da918e51b495a6ee39c&shallow=1";
+      url = "git+https://github.com/Ptyktos/sangdb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20&shallow=1";
       flake = false;
     };
     saga = {

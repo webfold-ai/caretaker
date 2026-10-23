@@ -25,8 +25,11 @@ Both are product changes (sangdb needs the serde derives and the `WF*` face, or 
   **stale**: it did not contain `pipeline-intake`, axum, reqwest or `saga-pipeline`, named three unreachable
   `internal.example` sources, and `cargo build --locked` could not work. It was regenerated minimally
   (`cargo metadata`, existing versions kept; git sources redirected to local checkouts at the pinned revs with
-  `url.<local>.insteadOf` in a scratch gitconfig) and now pins sangdb `20acbcd` (its default branch),
-  hashtrinity `8de00ef`, transport `1f15139`, relayfold `2a79c5a`, apeiron `a2b5093`, saga `42890a0`.
+  `url.<local>.insteadOf` in a scratch gitconfig) and now pins sangdb `657dc93`,
+  hashtrinity `92a8863`, transport `829b91f`, relayfold `84169b1`, apeiron `255ca30`, saga `42890a0`. (It first pinned
+  sangdb `20acbcd`, hashtrinity `8de00ef`, transport `1f15133`, relayfold `2a79c5a`, apeiron `a2b5093`; sangdb is an unpinned
+  `git` dependency, so the lock moved it with `cargo update -p sangdb --precise 657dc93`, the rev that is on hashtrinity
+  `92a8863`. saga stays at `42890a0`: saga-pipeline has no hashtrinity dependency.)
   To work on saga and lore-runner together use a local `[patch."https://github.com/Tasmanian-Cloud/saga"]` in an
   uncommitted `.cargo/config.toml`.
 - `flake.nix`, `flake.lock`: seven inputs pinned by rev and narHash. `rustChannel = "1.99.0"` (no
@@ -57,7 +60,7 @@ Only git-tracked files are visible to Nix: `git add` new files first. Builders n
 | `lore-runner`, `pipeline-intake` binaries; OCI images; `repro-check` of them | **not built** (compile errors above) |
 | `lore-runner-sbom` | builds (12 crates); `repro-check`: REPRODUCIBLE |
 | gate `fmt` | **fail**: 164 diff hunks (largest: `lease-client-sangdb/src/lib.rs` 44) |
-| gate `deny` | **fail**: licences only: `apeiron` at the pinned rev has a GPL-3.0-or-later `LICENSE` (its later commit `255ca30` is Apache-2.0), and `sangdb` has no `license` field; bans and sources pass |
+| gate `deny` | **fail**: licences only: `sangdb` has no `license` field; bans and sources pass (re-run 2026-10-23 at apeiron `255ca30`: the `apeiron` GPL-3.0 `LICENSE` finding is gone, `255ca30` ships the Apache-2.0 text and the SPDX field) |
 | gate `audit` | **fail**: 5 advisories in the lock: `rustls 0.23.45` RUSTSEC-2026-0346/0347/0348/0349, `rustls-webpki 0.103.15` RUSTSEC-2026-0382 (update the lock). The log also prints a "couldn't check if the package is yanked" line per crate (no network in the sandbox); the gate ignores `yanked` on purpose |
 | gates `test`, `clippy`, `doc` | **fail to compile** `lease-client-sangdb` (above); `doc` also reports 5 broken intra-doc links in it, `clippy` 2 `len() == 0` in `runner-core/src/daemon.rs:257,279` and 1 `must_use` in `executor-buildkit` |
 | diagnostic: the crates that compile | the same gates with the workspace restricted to `--workspace --no-default-features --exclude lore-runner --exclude lease-client-sangdb --exclude pipeline-intake` (not committed): **tests pass**: runner-protocol 24, runner-core 27, executor-buildkit 15, executor-oci 15 (+5 skipped). clippy fails (above) |
