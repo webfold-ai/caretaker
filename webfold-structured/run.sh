@@ -20,6 +20,10 @@ if [[ ${1:-} == document ]]; then
   shift
   exec cargo run --release --manifest-path "$here/../../webfold-bench/bench/document-h2h/Cargo.toml" -- "$@"
 fi
+if [[ ${1:-} == ocr ]]; then
+  shift
+  exec cargo run --release --manifest-path "$here/../../webfold-bench/bench/ocr-vs-incumbents/Cargo.toml" -- "$@"
+fi
 if [[ ${1:-} == calamine ]]; then
   shift
   exec cargo run --release --manifest-path "$here/../../webfold-bench/bench/calamine-h2h/Cargo.toml" -- "$@"
