@@ -189,7 +189,7 @@ async fn setup_echo_proxy(
 
 #[tokio::test]
 async fn bandwidth_toxic_throttles_throughput() {
-    // 1 KB/s limit on a 16 KB read = at least 1 second of throttling.
+    // 1 KB/s limit on a 4 KB round trip = several seconds of throttling.
     let (addr, _h) = setup_echo_proxy(Some(Toxic {
         name: "bw-1kbps".into(),
         kind: ToxicKind::Bandwidth,
@@ -201,13 +201,14 @@ async fn bandwidth_toxic_throttles_throughput() {
     })).await;
 
     let mut s = tokio::net::TcpStream::connect(&addr).await.unwrap();
-    let payload = vec![0u8; 16 * 1024];
+    // The toxic throttles both directions of the proxy, and this upstream echoes, so the
+    // bytes cross a 1 KB/s pipe twice: 4 KB is about 8 s there and back.
+    let payload = vec![0u8; 4 * 1024];
     let t0 = Instant::now();
     s.write_all(&payload).await.unwrap();
-    // The proxy forwards 16 KB through a 1 KB/s pipe = 16 s target.
     // Assert ≥ 2 s (loose bound, accounts for the token-bucket approx
     // + the fact that the first chunk may not pay full latency).
-    let mut buf = vec![0u8; 16 * 1024];
+    let mut buf = vec![0u8; 4 * 1024];
     let res = tokio::time::timeout(Duration::from_secs(20), s.read_exact(&mut buf)).await;
     let elapsed = t0.elapsed();
     assert!(res.is_ok(), "bandwidth test timed out at {elapsed:?}");
@@ -280,4 +281,39 @@ async fn no_toxics_means_zero_overhead() {
     assert_eq!(&buf, b"ping");
     assert!(elapsed < Duration::from_millis(50),
             "no-toxics round-trip should be sub-50ms, got {elapsed:?}");
+}
+
+/// A request through the proxy reaches the upstream, and the upstream's own reply comes back: the bytes are forwarded, not echoed
+/// to their sender. (An echo upstream cannot tell the two apart, which is how a proxy that forwarded nothing passed every echo test.)
+#[tokio::test]
+async fn bytes_are_forwarded_to_the_upstream_and_its_reply_comes_back() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream.local_addr().unwrap();
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        let (mut s, _) = upstream.accept().await.unwrap();
+        let mut buf = [0u8; 16];
+        let n = s.read(&mut buf).await.unwrap();
+        let _ = seen_tx.send(buf[..n].to_vec());
+        s.write_all(b"pong").await.unwrap();
+    });
+
+    let listen_port = pick_port().await;
+    let proxy = Arc::new(Proxy::new(faultbox_core::proxy::ProxySpec {
+        name: "fwd".into(),
+        listen: format!("127.0.0.1:{listen_port}"),
+        upstream: format!("127.0.0.1:{}", upstream_addr.port()),
+    }));
+    let serve = Arc::clone(&proxy);
+    tokio::spawn(async move {
+        let _ = serve.serve().await;
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let mut client = tokio::net::TcpStream::connect(format!("127.0.0.1:{listen_port}")).await.unwrap();
+    client.write_all(b"ping").await.unwrap();
+    let mut reply = [0u8; 4];
+    tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut reply)).await.expect("no reply within 5 s").unwrap();
+    assert_eq!(&reply, b"pong", "the client must get the upstream's reply, not its own bytes back");
+    assert_eq!(seen_rx.await.unwrap(), b"ping", "the upstream must receive what the client sent");
 }

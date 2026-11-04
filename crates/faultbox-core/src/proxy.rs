@@ -171,7 +171,7 @@ async fn handle_connection(proxy: Arc<Proxy>, inbound: TcpStream) -> Result<()> 
             let state = Arc::clone(&state);
             tokio::spawn(async move {
                 if let Err(e) = apply_toxics_to_pipe(
-                    ri, &mut wi, &toxics, &mut rng, timeout_ms,
+                    ri, &mut wo, &toxics, &mut rng, timeout_ms,
                     &upstream_name, &proxy_name, id, state, false,
                 ).await {
                     tracing::debug!(%id, "inbound->outbound closed: {e}");
@@ -188,7 +188,7 @@ async fn handle_connection(proxy: Arc<Proxy>, inbound: TcpStream) -> Result<()> 
             let state = Arc::clone(&state);
             tokio::spawn(async move {
                 if let Err(e) = apply_toxics_to_pipe(
-                    ro, &mut wo, &toxics, &mut rng, timeout_ms,
+                    ro, &mut wi, &toxics, &mut rng, timeout_ms,
                     &upstream_name, &proxy_name, id, state, true,
                 ).await {
                     tracing::debug!(%id, "outbound->inbound closed: {e}");
