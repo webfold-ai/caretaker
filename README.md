@@ -154,7 +154,7 @@ trait kinds live in `faultbox-core::toxic::ToxicKind`.
 
 ## License
 
-MIT OR Apache-2.0
+Apache-2.0
 
 ## faultbox-overwatch (end-to-end HTTP over dialkey-authenticated peer mesh)
 
