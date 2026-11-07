@@ -2,6 +2,7 @@
 name = "spbench"
 version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
 description = "Benchmark runner + sangdb storage + eBPF observation — subsumes CodSpeed"
 
 # An empty `[workspace]` table stops cargo from walking up to the

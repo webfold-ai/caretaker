@@ -128,6 +128,6 @@ LABEL org.opencontainers.image.title="${BINARY}" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
-      org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.vendor="Ptyktos" \
       org.opencontainers.image.base.image="alpine:3.20"

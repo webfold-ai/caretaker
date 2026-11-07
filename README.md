@@ -33,4 +33,4 @@ Ptyktos substrate: crates.io: `spbench`
 
 ## License
 
-SPDX: `MIT`. Ptyktos substrate (fold-extracted).
+SPDX: `Apache-2.0`. Ptyktos substrate (fold-extracted).
