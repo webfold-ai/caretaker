@@ -1,11 +1,5 @@
 # spbench
 
-Persona-driven benchmark runner (forgefold). The persona library drives benchmarks; webfold provides CDP tasks; modelfold is the model under test. Ptyktos primitives underneath.
-
-## What it is
-
-spbench is part of the Ptyktos substrate — a Rust-native stack extracted from
-the Ptyktos fold monorepo and now published as a stand-alone crate.
 
 ## Build
 
