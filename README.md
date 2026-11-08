@@ -133,4 +133,4 @@ forge adapter. See [docs/ossf-scorecard.md](docs/ossf-scorecard.md).
 
 ## Licence
 
-Dual MIT / Apache-2.0.
+Apache-2.0. See `LICENSE` and `NOTICE`.

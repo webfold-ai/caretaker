@@ -58,16 +58,20 @@ stage_sbom() {
 
 stage_docker() {
     require docker
+    # Where images go is the operator's choice: set CARETAKER_REGISTRY (for example ghcr.io/<org>) and,
+    # if the source repository is not this one, CARETAKER_SOURCE_URL.
+    : "${CARETAKER_REGISTRY:?set CARETAKER_REGISTRY to the registry namespace to push to}"
+    local source_url="${CARETAKER_SOURCE_URL:-https://github.com/Ptyktos/caretaker}"
     for bin in caretakerd caretakerctl; do
         docker build --target runtime \
             --build-arg BINARY="$bin" \
-            --tag "registry.tas.twn.network/caretaker/${bin}:${CI_COMMIT_TAG:-dev}" \
-            --label "org.opencontainers.image.source=https://gitlab.tas.twn.network/twn/ptyktos/caretaker" \
+            --tag "${CARETAKER_REGISTRY}/caretaker/${bin}:${CI_COMMIT_TAG:-dev}" \
+            --label "org.opencontainers.image.source=${source_url}" \
             .
     done
     if [[ -n "${CI_COMMIT_TAG:-}" ]]; then
         for bin in caretakerd caretakerctl; do
-            docker push "registry.tas.twn.network/caretaker/${bin}:${CI_COMMIT_TAG}"
+            docker push "${CARETAKER_REGISTRY}/caretaker/${bin}:${CI_COMMIT_TAG}"
         done
     fi
 }

@@ -28,7 +28,7 @@ chrono = { workspace = true }
 tracing = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
-git2 = { version = "0.18", default-features = false, features = ["vendored-libgit2"] }
+git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
 blake3 = "1.5"
 hex = { workspace = true }
 

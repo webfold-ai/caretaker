@@ -1,6 +1,6 @@
 //! GitLab adapter — Phase-1 implementation.
 //!
-//! Targets `gitlab.tas.twn.network` and any other self-hosted GitLab
+//! Targets any self-hosted GitLab
 //! instance ≥ 14.0. Webhook events use the standard GitLab envelope
 //! (`X-Gitlab-Event` + `X-Gitlab-Token`); payload schemas are the same
 //! across gitlab.com and self-hosted.
@@ -124,7 +124,7 @@ impl std::fmt::Debug for GitLabAdapter {
 
 impl GitLabAdapter {
     /// Construct a GitLab adapter pointed at `base_url` (e.g.
-    /// `https://gitlab.tas.twn.network`).
+    /// `https://gitlab.example.com`).
     ///
     /// `bearer_token` is the API token used for outbound calls (open MR,
     /// publish status, comment, etc.). `webhook_secret` is the shared
@@ -1378,8 +1378,8 @@ mod tests {
     fn adapter_debug_redacts_tokens() {
         let adapter = GitLabAdapter::new(
             TenantId::generate(),
-            "gitlab.tas.twn.network",
-            Url::parse("https://gitlab.tas.twn.network").unwrap(),
+            "gitlab.example.com",
+            Url::parse("https://gitlab.example.com").unwrap(),
             "glpat-XXXXXXXXXXXXXXXXXXXX",
             "shared-secret-1234",
         );

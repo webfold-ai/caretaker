@@ -38,7 +38,7 @@
 //! ```
 //!
 //! The forge key matches `caretaker_domain::ProviderKind::as_str()`.
-//! `instance` is the host (github.com, gitlab.tas.twn.network, etc.).
+//! `instance` is the host (github.com, gitlab.example.com, etc.).
 //! For Tier-0 + GitHub, the join key is `instance:namespace/name`.
 
 use std::collections::BTreeMap;
@@ -295,7 +295,13 @@ mod tests {
                     "tier-0",
                 ),
                 dummy_entry("github", "github.com", "Ptyktos", "monitoring", "tier-1"),
-                dummy_entry("gitlab", "gitlab.tas.twn.network", "twn", "ptyktos", "tier-0"),
+                dummy_entry(
+                    "gitlab",
+                    "gitlab.example.com",
+                    "example-org",
+                    "platform",
+                    "tier-0",
+                ),
                 dummy_entry("gitea", "", "Ptyktos", "internal-tool", "tier-2"),
             ],
         }
@@ -375,13 +381,13 @@ mod tests {
             &[(
                 "gitlab-prod".to_owned(),
                 ProviderKind::Gitlab,
-                "gitlab.tas.twn.network".to_owned(),
+                "gitlab.example.com".to_owned(),
             )],
             |path| path == "gitlab-prod",
         );
         match out {
             TierCheckOutcome::Refuse(refused) => {
-                // The Tier-0 gitlab entry is on gitlab.tas.twn.network;
+                // The Tier-0 gitlab entry is on gitlab.example.com;
                 // the registered forge is on that instance with
                 // credentials — that's a refusal.
                 assert_eq!(refused.len(), 1);

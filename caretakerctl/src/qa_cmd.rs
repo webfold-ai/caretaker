@@ -102,7 +102,7 @@ async fn parse_response<T: serde::de::DeserializeOwned>(resp: reqwest::Response)
     }
     let body = resp.text().await.unwrap_or_default();
     match serde_json::from_str::<ApiErrorBody>(&body) {
-        Ok(e) => bail!("{} ({}): {}", status, e.error, e.detail),
+        Ok(e) => bail!("{status} ({}): {}", e.error, e.detail),
         Err(_) => bail!("{status}: unexpected response"),
     }
 }
@@ -262,13 +262,12 @@ pub fn render_findings(v: &FindingsView) -> String {
             .map_or(String::new(), |s| format!("  [suppressed until {}]", s.expires));
         let _ = writeln!(
             out,
-            "    {:<8} SC {:<7} {:<3} {}  {}{}",
+            "    {:<8} SC {:<7} {:<3} {}  {}{supp}",
             f.severity.as_str(),
             f.sc,
             f.level.as_str(),
             f.selector.as_deref().unwrap_or("-"),
-            f.message,
-            supp
+            f.message
         );
     }
     let _ = writeln!(out, "  web security: {}", v.security.len());
@@ -279,11 +278,10 @@ pub fn render_findings(v: &FindingsView) -> String {
             .map_or(String::new(), |s| format!("  [suppressed until {}]", s.expires));
         let _ = writeln!(
             out,
-            "    {:<8} {:<16} {}{}",
+            "    {:<8} {:<16} {}{supp}",
             f.severity.map_or("unrated", |s| s.as_str()),
             f.rule,
-            f.location,
-            supp
+            f.location
         );
     }
     out

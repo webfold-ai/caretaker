@@ -45,7 +45,7 @@ Toolchain: `rustc 1.88.0` / `cargo 1.88.0` / edition 2021 / MSRV 1.88.
   8 criterion benches (webhook, candidate, planner, inventory, manifest, redact, threats, automerge).
   All four rank-0 merge gates green; no `--allow` workarounds.
 
-Workspace: 18 crates in `/home/ctown/projects/.agent-work/wt-caretaker-init/`.
+Workspace: 18 crates.
 `caretaker` (umbrella), `caretakerd` (daemon bin), `caretakerctl` (CLI bin),
 `caretaker-domain`, `caretaker-forge` + `caretaker-forge-{github,gitlab,gitea}`,
 `caretaker-cargo`, `caretaker-datasource`, `caretaker-inventory`,
@@ -210,7 +210,7 @@ without a bounded authority story.
    form; only the code has. Tier-1 / Tier-2 distinction isn't wired; per-
    tenant quota in `caretaker-worker` isn't enforced; the reconciliation
    loop is a `tokio::time::interval` that prints a log line. **Realism gap.**
-4. **The `sangdb` patch points at `/home/ctown/projects/sangdb-fix`** which
+4. **The `sangdb` patch pointed at a local checkout (`sangdb-fix`)** which
    is not in the worktree. cargo reports `Patch was not used in the crate
    graph` — fine for now, but if Phase 2 ever needs to write evidence rows
    the absence will become a build error. **The Phase 2 event-log
@@ -271,7 +271,7 @@ Every minute the work lives only in the working tree is a minute a concurrent
 `git reset --hard` can delete it.
 
 - [x] Commit current state to a single `caretaker/init` commit on the
-      `caretaker/init` branch in `/home/ctown/projects/.agent-work/wt-caretaker-init`
+      `caretaker/init` branch
       (commit `3ab3e0a`, includes `docs/PLAN.md`).
 - [x] Create the private mono-repo `Ptyktos/caretaker` on GitHub.
 - [x] Add a remote, push `caretaker/init` to `origin` and a `master`

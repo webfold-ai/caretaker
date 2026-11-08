@@ -124,7 +124,7 @@ struct ForgeCliArgs {
     #[arg(long, env = "CARETAKER_GITEA_TOKEN")]
     gitea_token: Option<String>,
 
-    /// GitLab webhook path (Phase 1 supports gitlab.tas.twn.network).
+    /// GitLab webhook path (Phase 1 supports gitlab.example.com).
     #[arg(long, env = "CARETAKER_GITLAB_PATH", default_value = "gitlab-prod")]
     gitlab_path: String,
     #[arg(long, env = "CARETAKER_GITLAB_TENANT")]
@@ -1786,7 +1786,7 @@ struct RunForgeConfig {
     /// formatter.
     gitea_token: Option<String>,
 
-    // GitLab (gitlab.tas.twn.network or self-hosted).
+    // GitLab (gitlab.example.com or self-hosted).
     gitlab_path: String,
     gitlab_tenant: Option<String>,
     gitlab_base_url: Option<String>,

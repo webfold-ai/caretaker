@@ -8,9 +8,11 @@ over-ride convention everywhere else.
 
 - **Edition 2021, MSRV 1.81.** All members pin `version.workspace = true`,
   `edition.workspace = true`, `rust-version.workspace = true`.
-- **Ptyktos.* dependency style.** `sangsec` and `sangdb` come from `git = https://github.com/Ptyktos/…`.
-  `hashtrinity` from `gitlab.tas.twn.network`. Do **not** mix git and path
-  sources for the same crate — Cargo would compile two copies.
+- **Ptyktos.* dependency style.** `sangsec`, `sangdb`, `hashtrinity` and the rest come from
+  `git = https://github.com/Ptyktos/…` (pin a `rev`). Do **not** mix git and path
+  sources for the same crate — Cargo would compile two copies. (A `rev` source and a `branch`
+  source of the same repository are also two sources; `Cargo.lock` shows which crates still
+  compile a second `hashtrinity` because an upstream pins a different rev.)
 - **No `unsafe`.** Anywhere. Every safe alternative is acceptable.
 - **No `unwrap`/`expect` in production code.** Library code returns `Result<T, …>`;
   binary code may `expect`. Tests may `unwrap`. Library code may `unwrap` in
