@@ -17,9 +17,9 @@
     },
     {
       "forge": "gitlab",
-      "instance": "gitlab.tas.twn.network",
-      "namespace": "twn",
-      "name": "ptyktos-platform",
+      "instance": "gitlab.example.com",
+      "namespace": "example-org",
+      "name": "platform",
       "tier": "tier-0",
       "human_review_required": true
     },

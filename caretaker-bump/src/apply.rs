@@ -7,7 +7,7 @@
 //! - name: caretakers-bump apply
 //!   run: |
 //!     git config user.name "caretakers-bump"
-//!     git config user.email "bump@caretakers.twn.systems"
+//!     git config user.email "bump@example.invalid"
 //!     caretakers-bump apply --auto-push
 //! ```
 //!

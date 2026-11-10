@@ -133,4 +133,4 @@ forge adapter. See [docs/ossf-scorecard.md](docs/ossf-scorecard.md).
 
 ## Licence
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See `LICENSE` and `NOTICE`.

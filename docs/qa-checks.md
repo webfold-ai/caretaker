@@ -228,6 +228,6 @@ purged. SQL lives only in `migrations/` and `caretaker-evidence`.
   text, not JSON. No SQL driver is linked (the in-memory store implements the
   same semantics); the dashboard/ctl modules were compiled and tested in an
   isolated scratch crate because those crates depend on the private
-  `gitlab.tas.twn.network` graph via `caretaker-review`.
+  private Ptyktos graph (at the time) via `caretaker-review`.
 * Not wired: the daemon does not yet ingest runs, drive `reconcile`, or mount the
   QA API (no change/head enumeration and no SQL-backed store exist yet).

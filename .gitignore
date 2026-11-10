@@ -33,3 +33,6 @@ scratch/
 # Test fixtures that should never reach origin
 fixtures/private/
 vendor/
+
+# Local agent harness state: machine-specific, never committed.
+/.harness/

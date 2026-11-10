@@ -122,7 +122,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "apeiron"
 version = "0.1.0"
-source = "git+https://gitlab.tas.twn.network/lucas/apeiron.git?rev=da01485#da01485d24be8900824750431a70f19100bee200"
+source = "git+https://github.com/Ptyktos/apeiron.git?rev=a2b50938679888cba22e5174e8dce92dfb6414cc#a2b50938679888cba22e5174e8dce92dfb6414cc"
 
 [[package]]
 name = "ar_archive_writer"
@@ -1040,7 +1040,7 @@ checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
 [[package]]
 name = "cast-cli-macro"
 version = "0.1.0"
-source = "git+https://github.com/Ptyktos/modelfold.git?branch=main#d133c1a1610d6f4d5b111ab8f3f62d0595f2fe9a"
+source = "git+https://github.com/Ptyktos/modelfold#318a7d8fbb1b24de1be8d7ef9cda2d651e300d4b"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1412,12 +1412,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
-name = "core_detect"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
-
-[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1773,20 +1767,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "encoding_rs"
-version = "0.8.42"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e985e0451871ad22fb8d2b6b076e2028a502a0d3950998c2c5c0a4f9b5d9679"
-dependencies = [
- "cfg-if",
- "core_detect",
- "multiversion_no_op",
- "rustversion",
- "scopeguard",
- "simdutf8",
-]
-
-[[package]]
 name = "enum-ordinalize"
 version = "4.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2117,15 +2097,14 @@ dependencies = [
 
 [[package]]
 name = "git2"
-version = "0.18.3"
+version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "232e6a7bfe35766bf715e55a88b39a700596c0ccfd88cd3680b4cdb40d66ef70"
+checksum = "ddddbf932745a6be37109b6112d3ee09696106f848449069d3a57bba937ab82e"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
  "libgit2-sys",
  "log",
- "url",
 ]
 
 [[package]]
@@ -2133,6 +2112,11 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
+name = "guardfold"
+version = "0.1.0"
+source = "git+https://github.com/Ptyktos/guardfold#d9ef868bcc571c8518e918541c2edae41f48c71f"
 
 [[package]]
 name = "h2"
@@ -2214,21 +2198,19 @@ dependencies = [
 [[package]]
 name = "hashtrinity"
 version = "0.1.0"
-source = "git+https://github.com/Ptyktos/hashtrinity.git?branch=main#b6aa208afa682ba0951f1b74941d140fbfa9fc50"
+source = "git+https://github.com/Ptyktos/hashtrinity?rev=4dbdf4045791097f3c76c8e30e024a8361cb7b20#4dbdf4045791097f3c76c8e30e024a8361cb7b20"
 dependencies = [
- "rustls",
+ "hashtrinity_derive",
  "serde",
  "serde_json",
- "uuid",
 ]
 
 [[package]]
 name = "hashtrinity"
 version = "0.1.0"
-source = "git+https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git?branch=main#0bcfe0e7bdc616dfe17c083c3a8fa7be242f3951"
+source = "git+https://github.com/Ptyktos/hashtrinity?rev=8de00eff38d3ffa5393190c2358a9e54dac5bc2f#8de00eff38d3ffa5393190c2358a9e54dac5bc2f"
 dependencies = [
  "apeiron",
- "hashtrinity_derive",
  "rustls",
  "serde",
  "serde_json",
@@ -2237,7 +2219,7 @@ dependencies = [
 [[package]]
 name = "hashtrinity_derive"
 version = "0.1.0"
-source = "git+https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git?branch=main#0bcfe0e7bdc616dfe17c083c3a8fa7be242f3951"
+source = "git+https://github.com/Ptyktos/hashtrinity?rev=4dbdf4045791097f3c76c8e30e024a8361cb7b20#4dbdf4045791097f3c76c8e30e024a8361cb7b20"
 
 [[package]]
 name = "heck"
@@ -2585,19 +2567,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "indymilter"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23b2d41c863440ee78353a6607ff5bac3f5aa24c7c2ba735464e82a10fd4ec9e"
-dependencies = [
- "async-trait",
- "bitflags 1.3.2",
- "bytes",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "inout"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2938,9 +2907,9 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libgit2-sys"
-version = "0.16.2+1.7.2"
+version = "0.18.8+1.9.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee4126d8b4ee5c9d9ea891dd875cfdc1e9d0950437179104b183d7d8a74d24e8"
+checksum = "7f7c568b25d7489bc3fb2988ed69ab111d2944d2f5fec3d5c987fe545ea97b50"
 dependencies = [
  "cc",
  "libc",
@@ -2966,9 +2935,9 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libz-sys"
-version = "1.1.29"
+version = "1.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85bc9657773828b90eeb625adff10eeac83cc21bbfd8e23a03eaa8a33c9e28d9"
+checksum = "69965d2409bff8c8cea3829009fff66a86f05a0570656552ef70f616e8e4bd85"
 dependencies = [
  "cc",
  "libc",
@@ -3073,15 +3042,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
-name = "mail-parser"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93c3b9e5d8b17faf573330bbc43b37d6e918c0a3bf8a88e7d0a220ebc84af9fc"
-dependencies = [
- "encoding_rs",
-]
-
-[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3167,22 +3127,17 @@ dependencies = [
 [[package]]
 name = "modelfold"
 version = "0.1.0"
-source = "git+https://github.com/Ptyktos/modelfold.git?branch=main#d133c1a1610d6f4d5b111ab8f3f62d0595f2fe9a"
+source = "git+https://github.com/Ptyktos/modelfold#318a7d8fbb1b24de1be8d7ef9cda2d651e300d4b"
 dependencies = [
  "cast-cli-macro",
- "hashtrinity 0.1.0 (git+https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git?branch=main)",
+ "guardfold",
+ "hashtrinity 0.1.0 (git+https://github.com/Ptyktos/hashtrinity?rev=4dbdf4045791097f3c76c8e30e024a8361cb7b20)",
  "libc",
  "rayon",
  "serde",
  "serde_json",
  "transcode",
 ]
-
-[[package]]
-name = "multiversion_no_op"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "new_debug_unreachable"
@@ -4426,9 +4381,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.45"
+version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634"
+checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "aws-lc-rs",
  "once_cell",
@@ -4490,9 +4445,9 @@ checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.15"
+version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3c3cf1d8b1e7d4927e2d154c3fcb02979afb9939629c62cd9048d4f07b60ac2"
+checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
 dependencies = [
  "aws-lc-rs",
  "ring",
@@ -4533,22 +4488,20 @@ dependencies = [
 [[package]]
 name = "sangsec"
 version = "0.1.0"
-source = "git+https://github.com/Ptyktos/sangsec#b72223067be79299f10e6326fbf60d23551da039"
+source = "git+https://github.com/webfold-ai/talon?rev=b435eb3f17fad34093042cd6be004701e1f0dd79#b435eb3f17fad34093042cd6be004701e1f0dd79"
 dependencies = [
  "anyhow",
  "bytes",
- "hashtrinity 0.1.0 (git+https://github.com/Ptyktos/hashtrinity.git?branch=main)",
+ "flate2",
+ "hashtrinity 0.1.0 (git+https://github.com/Ptyktos/hashtrinity?rev=8de00eff38d3ffa5393190c2358a9e54dac5bc2f)",
  "hex",
- "indymilter",
- "mail-parser",
  "modelfold",
  "regex",
  "serde",
  "serde_json",
- "smtp-proto",
- "tokio",
  "tracing",
  "tracing-subscriber",
+ "verdict",
 ]
 
 [[package]]
@@ -4997,15 +4950,6 @@ checksum = "4aaa7368fcf4852a4c2dd92df0cace6a71f2091ca0a23391ce7f3a31833f1523"
 dependencies = [
  "borsh",
  "serde_core",
-]
-
-[[package]]
-name = "smtp-proto"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "707104487221ff447b5b796b5049e5c09cf52ff9fc1c8abba4695b89ac4b0f37"
-dependencies = [
- "memchr",
 ]
 
 [[package]]
@@ -5528,7 +5472,7 @@ dependencies = [
 [[package]]
 name = "telos-policy"
 version = "0.1.0"
-source = "git+https://github.com/Ptyktos/telos?rev=249ec25170bb38fc920eb417601cbab6d4b2f7f7#249ec25170bb38fc920eb417601cbab6d4b2f7f7"
+source = "git+https://github.com/webfold-ai/telos?rev=249ec25170bb38fc920eb417601cbab6d4b2f7f7#249ec25170bb38fc920eb417601cbab6d4b2f7f7"
 dependencies = [
  "cedar-policy",
  "rust_decimal",
@@ -5676,9 +5620,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokio"
-version = "1.53.1"
+version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed"
+checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
  "bytes",
  "libc",
@@ -5926,11 +5870,8 @@ dependencies = [
 
 [[package]]
 name = "transcode"
-version = "0.1.0"
-source = "git+https://gitlab.tas.twn.network/twn/ptyktos/transcode.git?branch=main#c0d3881f5abd5069e82181964bd635bb7d7ebd37"
-dependencies = [
- "hashtrinity 0.1.0 (git+https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git?branch=main)",
-]
+version = "0.2.0"
+source = "git+https://github.com/webfold-ai/transcode?rev=f855e4217105863354f58c1d1c840685fff6e44b#f855e4217105863354f58c1d1c840685fff6e44b"
 
 [[package]]
 name = "triomphe"
@@ -6116,6 +6057,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
+name = "verdict"
+version = "0.1.0"
+source = "git+https://github.com/Ptyktos/verdict#29fe1ccfeb98338a97ab04f7706d0c7a577751e2"
+dependencies = [
+ "modelfold",
+ "verdict-derive",
+]
+
+[[package]]
+name = "verdict-derive"
+version = "0.1.0"
+source = "git+https://github.com/Ptyktos/verdict#29fe1ccfeb98338a97ab04f7706d0c7a577751e2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6271,9 +6231,9 @@ dependencies = [
 
 [[package]]
 name = "webpki-roots"
-version = "1.0.9"
+version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dcd9d09a39985f5344844e66b0c530a33843579125f23e21e9f0f220850f22a"
+checksum = "f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171"
 dependencies = [
  "rustls-pki-types",
 ]
@@ -6721,10 +6681,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[patch.unused]]
-name = "ruler"
+name = "guardfold"
 version = "0.1.0"
-source = "git+https://gitlab.tas.twn.network/twn/ptyktos/ruler.git?branch=main#bb42d5e698d03cdea5f91f9a2a3e308ed7cb1673"
 
 [[patch.unused]]
-name = "sangdb"
+name = "modelfold"
 version = "0.1.0"

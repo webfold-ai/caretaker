@@ -25,36 +25,10 @@ allow = [
     "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.8
-exceptions = [
-    # `indymilter` is a transitive dep of `sangsec` (the Ptyktos
-    # detection substrate). GPL-3.0-or-later; we don't redistribute
-    # it. Phase 2 will surface this in the dependency dashboard.
-    { allow = ["GPL-3.0-or-later"], crate = "indymilter" },
-]
-
-# Override cargo-deny's heuristic for the `apeiron` Ptyktos substrate
-# crate (`gitlab.tas.twn.network/lucas/apeiron`). The on-disk `LICENSE`
-# file currently parses as GPL-3.0-or-later, but the crate's maintainer
-# states the intended licence is FSL-1.1-Apache-2.0 — Functional Source
-# License v1.1 with Apache-2.0 as the future open licence once the
-# embargo window expires. We treat both states as licence-clean because
-# we consume apeiron as a binary dep via hashtrinity; the file rename
-# will happen upstream.
-#
-# cargo-deny 0.19.4's bundled SPDX list doesn't recognise
-# `FSL-1.1-Apache-2.0` directly. We pin `Apache-2.0` here (the
-# future-license half of the FSL expression) — the clarify entry
-# is content-hashed against the on-disk file so it will fail loudly
-# when upstream replaces the file with the proper FSL wording, at
-# which point the SPDX identifier moves into the main `allow` list.
-[[licenses.clarify]]
-crate = "apeiron"
-expression = "Apache-2.0"
-license-files = [
-    # cargo-deny 0.19.4's `license-files` hash is the standard
-    # twox-hash XxHash32 of the file contents.
-    { path = "LICENSE", hash = 0x8fa86158 },
-]
+# No exceptions. (`indymilter`, GPL-3.0-or-later, used to come in through `sangsec`'s milter adapter,
+# which is now behind sangsec's optional `milter` feature that caretaker does not enable. If it
+# ever reappears in the graph, that is a licence problem to fix, not an exception to add.)
+exceptions = []
 
 [licenses.private]
 ignore = false
@@ -73,12 +47,15 @@ skip-tree = []
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Exactly the git sources in Cargo.lock; `unknown-git = "deny"` refuses anything else.
 allow-git = [
-    "https://github.com/Ptyktos/sangsec",
+    "https://github.com/webfold-ai/talon",
     "https://github.com/Ptyktos/sangdb",
     "https://github.com/Ptyktos/modelfold",
     "https://github.com/Ptyktos/hashtrinity",
-    "https://gitlab.tas.twn.network/twn/ptyktos/hashtrinity.git",
-    "https://gitlab.tas.twn.network/twn/ptyktos/transcode.git",
-    "https://gitlab.tas.twn.network/lucas/apeiron.git",
+    "https://github.com/Ptyktos/guardfold",
+    "https://github.com/Ptyktos/apeiron",
+    "https://github.com/Ptyktos/verdict",
+    "https://github.com/webfold-ai/telos",
+    "https://github.com/webfold-ai/transcode",
 ]
