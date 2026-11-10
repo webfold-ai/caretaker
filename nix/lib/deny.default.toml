@@ -1,0 +1,51 @@
+# Shared cargo-deny policy for repositories that build with tas-nix-build (lib.defaultDenyConfig).
+# Derived from hosting-runtime's deny.toml with the repository-specific exceptions removed. The
+# flake fills `allow-git` with exactly the git repositories that are flake inputs; a git
+# dependency that is not pinned as a flake input cannot build, and cannot pass this gate either.
+# A repository with a reviewed exception passes its own file to mkRustPipeline (denyConfig = ./deny.toml);
+# it replaces this one, so copy it and add the exception with its reason and expiry.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-DFS-2016",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "Zlib",
+    "CC0-1.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "CDLA-Permissive-2.0",
+    "AGPL-3.0-or-later",
+]
+confidence-threshold = 0.93
+# Workspace crates with `publish = false` need no licence field to pass.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+deny = [
+    { crate = "native-tls", reason = "use rustls instead" },
+    { crate = "openssl", reason = "use rustls instead" },
+    { crate = "openssl-sys", reason = "use rustls instead" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

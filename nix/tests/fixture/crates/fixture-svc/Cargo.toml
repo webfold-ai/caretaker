@@ -1,0 +1,22 @@
+[package]
+name = "fixture-svc"
+description = "Fixture service for the tas-nix-build pipeline tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+itoa = { workspace = true }
+
+[lib]
+name = "fixture_svc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fixture-svc"
+path = "src/main.rs"
+
+[lints]
+workspace = true
