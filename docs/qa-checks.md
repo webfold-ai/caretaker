@@ -33,7 +33,7 @@ unsupported schema) is `errored`; it never passes.
 | `ptyktos_qa` | `ptyktos-qa visual run` `report.json` (`"version": 1`) plus optional `manifest.json` | ptyktos-qa's `failed` is a changed screenshot. `a11y.violations` with `WCAG-<sc>[-suffix]` rule ids become accessibility findings (level from a WCAG 2.2 table, unknown SC treated as level A); `SEC-*` become security findings (Critical -> high, Warning -> medium, Info -> info); other rule ids are skipped with a warning. The report has no producer version; supply `producer_version` in the check config. |
 | `sangsec_json` | `sangsec-scan --web --format json` (`"schema": "sangsec.web.report/1"`) | Findings the producer already suppressed with its own baseline are not evaluated here; a warning records the count. |
 | `sarif` | any SARIF 2.1.0 file, e.g. `sangsec-scan --web --format sarif` | Severity from `properties.severity`, else `level` (error -> high, warning -> medium, note -> low). Results with producer-side `suppressions` are skipped. |
-| `webfold_a11y_lines` | webfold `A11yFinding::summary_line` lines: `sc|rule|level|severity|confidence|selector|message` | webfold's A11yFinding has no JSON form yet (Ptyktos/webfold#35). |
+| `webfold_a11y_lines` | webfold `A11yFinding::summary_line` lines: `sc|rule|level|severity|confidence|selector|message` | webfold's A11yFinding has no JSON form yet (webfold-ai/webfold#35). |
 | `caretaker_qa` | the native envelope below | For CI wrappers. |
 | `auto` (default) | detected from the JSON | |
 
