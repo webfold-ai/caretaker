@@ -572,6 +572,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "caretaker-bindings"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "toml",
+ "toml_edit 0.22.27",
+ "tracing",
+]
+
+[[package]]
 name = "caretaker-bump"
 version = "0.1.0"
 dependencies = [

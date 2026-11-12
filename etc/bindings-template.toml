@@ -1,0 +1,43 @@
+# The fleet's language-bindings template, version 3.
+#
+# v3: a Facet generator writes each target to its own repository-relative path (the manifest may
+# override it) and the generator command carries the manifest's `features`.
+#
+# v2: `facet.min_rust` (BND014); a schemars generator deletes its own schema directory before
+# writing, so the schema of a root that was removed or excluded does not outlive it.
+#
+# `caretaker-bindings check` compares a repository against this file and against what it renders
+# from it. Changing anything that changes a rendered file means bumping `version`, which makes every
+# repository that carries an older scaffold report drift (BND006) until `plan --apply` refreshes it.
+
+version = 3
+
+# Where generated bindings and the human-owned manifest live, relative to the repository root.
+output_dir = "bindings"
+manifest_path = "bindings/bindings.toml"
+workflow_path = ".github/workflows/bindings.yml"
+
+# What a repository that has schema-bearing types but only plain serde derives must do.
+# One of "error", "warning", "info". Serde alone describes no schema, so nothing can be generated.
+serde_only = "warning"
+
+[facet]
+# Types that derive `Facet` get every target, through the wirefold_facet crate.
+targets = ["python", "typescript", "go", "json-schema"]
+wirefold_facet_git = "https://github.com/webfold-ai/wirefold"
+# Bump to the merge commit of wirefold#9 once it lands on main.
+wirefold_facet_rev = "172d85a1e187b72775452c19b4a71e6e14aaa09e"
+facet_version = "0.46"
+# facet 0.46 does not build on anything older, so neither does a generator that uses it.
+min_rust = "1.90"
+
+[schemars]
+# Types that derive `schemars::JsonSchema` get a JSON Schema document; every other language reads
+# that with its own generator.
+targets = ["json-schema"]
+schemars_version = "1"
+serde_json_version = "1"
+
+[ci]
+# Pinned by commit, as the rest of the fleet pins actions.
+checkout_action = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
