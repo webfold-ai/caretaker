@@ -49,6 +49,7 @@ fn decide_bump(commits: &[ConventionalCommit]) -> BumpDecision {
                 CommitKind::Fix => BumpKind::Patch,
                 CommitKind::Performance => BumpKind::Patch,
                 CommitKind::Refactor => BumpKind::Patch,
+                CommitKind::Dependencies => BumpKind::Patch,
                 CommitKind::Other => BumpKind::None,
             };
             if b != BumpKind::None {
@@ -205,5 +206,42 @@ mod tests {
         let commit = ConventionalCommit::parse_header("feat(bump)!: drop legacy flag", "abcdef0").unwrap();
         let plan = plan_bump(&cargo, None, vec![commit]).unwrap();
         assert_eq!(plan.next.to_string(), "2.0.0");
+    }
+
+    fn bump_for(headers: &[&str]) -> BumpKind {
+        let commits: Vec<ConventionalCommit> = headers
+            .iter()
+            .enumerate()
+            .map(|(i, h)| ConventionalCommit::parse_header(h, &format!("sha{i}")).unwrap())
+            .collect();
+        decide_bump(&commits).bump
+    }
+
+    #[test]
+    fn dependency_bumps_are_a_patch_release() {
+        for h in [
+            "chore(deps): bump serde to 1.0.220",
+            "build(deps): bump hashtrinity",
+            "chore(dependencies): bump tokio",
+            "deps: bump apeiron",
+            "deps(apeiron): bump",
+            "fix(deps): bump a, b to latest",
+        ] {
+            assert_eq!(bump_for(&[h]), BumpKind::Patch, "{h}");
+        }
+    }
+
+    #[test]
+    fn things_that_do_not_change_what_the_crate_builds_against_are_not_a_release() {
+        for h in ["chore: tidy", "ci(deps): bump actions/checkout", "docs(deps): explain", "chore(release): 0.2.0", "test: more"] {
+            assert_eq!(bump_for(&[h]), BumpKind::None, "{h}");
+        }
+    }
+
+    #[test]
+    fn a_dependency_bump_never_outranks_a_feature_or_breaking_change() {
+        assert_eq!(bump_for(&["chore(deps): bump x", "feat: new thing"]), BumpKind::Minor);
+        assert_eq!(bump_for(&["chore(deps): bump x", "feat!: break"]), BumpKind::Major);
+        assert_eq!(bump_for(&["chore(deps)!: bump x past a breaking change"]), BumpKind::Major);
     }
 }

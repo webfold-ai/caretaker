@@ -36,6 +36,7 @@ pub fn render_changelog_section_at(
         CommitKind::Performance,
         CommitKind::Fix,
         CommitKind::Refactor,
+        CommitKind::Dependencies,
         CommitKind::Other,
     ];
     for kind in order {
@@ -72,6 +73,7 @@ fn title_for(kind: &CommitKind) -> &'static str {
         CommitKind::Performance => "Performance",
         CommitKind::Fix => "Bug Fixes",
         CommitKind::Refactor => "Refactor",
+        CommitKind::Dependencies => "Dependencies",
         CommitKind::Other => "Chores",
     }
 }
