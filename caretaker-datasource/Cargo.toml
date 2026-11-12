@@ -12,6 +12,8 @@ caretaker-domain = { path = "../caretaker-domain" }
 caretaker-cargo = { path = "../caretaker-cargo" }
 
 async-trait = { workspace = true }
+toml_edit = { workspace = true }
+clap = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -28,3 +30,6 @@ parking_lot = { workspace = true }
 [features]
 default = []
 private-cargo = []
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -1,17 +1,171 @@
-//! Git-tag datasource. Resolves the latest matching tag on a remote
-//! repository.
+//! Git datasource. Resolves what a remote repository currently offers:
+//! its default branch and tip, its branches, and its tags.
+//!
+//! This is what lets caretaker keep `git = "..."` dependencies current. Those are how the
+//! fleet's crates depend on each other, and until this resolved anything they were never
+//! updated: a pin written once stayed at that commit until someone edited it by hand, and when a
+//! repository moved or was renamed the pin simply went stale and stopped building.
+//!
+//! It shells out to `git ls-remote` rather than speaking the protocol itself, so it inherits the
+//! operator's git configuration: credential helpers, `url.<base>.insteadOf` rewrites and SSH
+//! keys. That is the only way a private repository resolves the same way it does for `cargo`
+//! with `net.git-fetch-with-cli`.
+
+use std::collections::BTreeMap;
+use std::process::{Command, Stdio};
 
 use async_trait::async_trait;
+use caretaker_cargo::SemVer;
 use tracing::instrument;
 
 use crate::{Datasource, DatasourceError, DatasourceResult, LookupKey, VersionEntry, VersionSet};
 
-#[derive(Debug, Default, Clone)]
-pub struct GitRefDatasource;
+/// What `git ls-remote` reported for one repository.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct RemoteRefs {
+    /// The commit `HEAD` points at (the default branch's tip), if the repository has one.
+    pub head: Option<String>,
+    /// The default branch's name (`main`), when the server reported the symref.
+    pub head_branch: Option<String>,
+    /// Branch name to tip commit.
+    pub branches: BTreeMap<String, String>,
+    /// Tag name to the **commit** it names (an annotated tag is peeled to its commit).
+    pub tags: BTreeMap<String, String>,
+}
+
+impl RemoteRefs {
+    /// The tags that are semantic versions (`v1.2.3` or `1.2.3`), parsed, highest last.
+    /// Pre-releases are left out unless `include_pre` is set.
+    #[must_use]
+    pub fn semver_tags(&self, include_pre: bool) -> Vec<(SemVer, String)> {
+        let mut out: Vec<(SemVer, String)> = self
+            .tags
+            .keys()
+            .filter_map(|t| parse_tag(t).map(|v| (v, t.clone())))
+            .filter(|(v, _)| include_pre || !v.is_pre())
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+}
+
+/// `v1.2.3`, `1.2.3` and `pkg-v1.2.3` style tags. A tag that is not a version is `None`.
+#[must_use]
+pub fn parse_tag(tag: &str) -> Option<SemVer> {
+    let core = tag.rsplit_once("-v").map_or(tag, |(_, v)| v);
+    let core = core.strip_prefix('v').unwrap_or(core);
+    if !core.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    core.parse().ok()
+}
+
+/// Parse the output of `git ls-remote --symref <url> HEAD 'refs/heads/*' 'refs/tags/*'`.
+///
+/// Pure, so it is tested without a network. A peeled line (`refs/tags/v1^{}`) overrides the tag
+/// object's own id, so a tag always maps to the commit it points at.
+#[must_use]
+pub fn parse_ls_remote(output: &str) -> RemoteRefs {
+    let mut refs = RemoteRefs::default();
+    let mut peeled: BTreeMap<String, String> = BTreeMap::new();
+    for line in output.lines() {
+        if let Some(rest) = line.strip_prefix("ref: ") {
+            // `ref: refs/heads/main\tHEAD`
+            if let Some((target, name)) = rest.split_once('\t') {
+                if name == "HEAD" {
+                    refs.head_branch = target.strip_prefix("refs/heads/").map(str::to_owned);
+                }
+            }
+            continue;
+        }
+        let Some((sha, name)) = line.split_once('\t') else { continue };
+        let sha = sha.trim().to_owned();
+        if name == "HEAD" {
+            refs.head = Some(sha);
+        } else if let Some(branch) = name.strip_prefix("refs/heads/") {
+            refs.branches.insert(branch.to_owned(), sha);
+        } else if let Some(tag) = name.strip_prefix("refs/tags/") {
+            match tag.strip_suffix("^{}") {
+                Some(base) => {
+                    peeled.insert(base.to_owned(), sha);
+                }
+                None => {
+                    refs.tags.insert(tag.to_owned(), sha);
+                }
+            }
+        }
+    }
+    refs.tags.extend(peeled);
+    refs
+}
+
+/// Resolves refs of a remote git repository.
+#[derive(Debug, Clone)]
+pub struct GitRefDatasource {
+    git: String,
+}
+
+impl Default for GitRefDatasource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl GitRefDatasource {
+    #[must_use]
     pub fn new() -> Self {
-        Self
+        Self { git: "git".to_owned() }
+    }
+
+    /// Use a specific `git` executable.
+    #[must_use]
+    pub fn with_git(git: impl Into<String>) -> Self {
+        Self { git: git.into() }
+    }
+
+    /// `git ls-remote` against `url` (a URL or a local path), blocking.
+    ///
+    /// Never prompts for credentials (`GIT_TERMINAL_PROMPT=0`) and gives up on a stalled
+    /// transfer (`http.lowSpeedLimit`/`lowSpeedTime`), so an unreachable or private repository
+    /// fails fast and distinctly instead of hanging a fleet-wide run.
+    ///
+    /// # Errors
+    /// [`DatasourceError::NotFound`] when git cannot read the repository (not found, no access,
+    /// moved), carrying git's own message so the cause is visible.
+    pub fn ls_remote_blocking(&self, url: &str) -> DatasourceResult<RemoteRefs> {
+        let out = Command::new(&self.git)
+            .args(["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30"])
+            .args(["ls-remote", "--symref", url, "HEAD", "refs/heads/*", "refs/tags/*"])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| DatasourceError::NotFound(format!("{url}: cannot run git: {e}")))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let first = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("git ls-remote failed");
+            return Err(DatasourceError::NotFound(format!("{url}: {}", first.trim())));
+        }
+        Ok(parse_ls_remote(&String::from_utf8_lossy(&out.stdout)))
+    }
+
+    /// [`Self::ls_remote_blocking`] off the async executor.
+    ///
+    /// # Errors
+    /// As [`Self::ls_remote_blocking`].
+    pub async fn ls_remote(&self, url: &str) -> DatasourceResult<RemoteRefs> {
+        let (this, url) = (self.clone(), url.to_owned());
+        tokio::task::spawn_blocking(move || this.ls_remote_blocking(&url))
+            .await
+            .map_err(|e| DatasourceError::NotFound(format!("lookup task failed: {e}")))?
+    }
+}
+
+/// Does `tag` match `pattern`? An empty pattern or `*` matches all; a trailing `*` is a prefix;
+/// anything else must match exactly.
+fn tag_matches(pattern: &str, tag: &str) -> bool {
+    match pattern {
+        "" | "*" => true,
+        p => p.strip_suffix('*').map_or(p == tag, |prefix| tag.starts_with(prefix)),
     }
 }
 
@@ -23,17 +177,88 @@ impl Datasource for GitRefDatasource {
 
     #[instrument(skip(self))]
     async fn lookup(&self, key: &LookupKey) -> DatasourceResult<VersionSet> {
-        let clone_url = match key {
-            LookupKey::GitTag { clone_url, .. } => clone_url.clone(),
+        let (clone_url, pattern) = match key {
+            LookupKey::GitTag { clone_url, pattern, .. } => (clone_url.clone(), pattern.clone()),
             _ => return Err(DatasourceError::Unsupported),
         };
-        // Phase 1 returns the empty set; Phase 2 issues
-        //     git ls-remote --tags <clone_url>
-        // and filters by `pattern`.
-        Ok(VersionSet {
-            name: clone_url,
-            versions: Vec::<VersionEntry>::new(),
-            advisories: Vec::new(),
-        })
+        let refs = self.ls_remote(&clone_url).await?;
+        let versions = refs
+            .semver_tags(true)
+            .into_iter()
+            .filter(|(_, tag)| tag_matches(&pattern, tag))
+            .map(|(v, tag)| VersionEntry {
+                version: v.to_string(),
+                yanked: false,
+                release_date: None,
+                pre_release: v.is_pre(),
+                source_ref: refs.tags.get(&tag).cloned(),
+                checksum: None,
+            })
+            .collect();
+        Ok(VersionSet { name: clone_url, versions, advisories: Vec::new() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "ref: refs/heads/main\tHEAD\n\
+        1111111111111111111111111111111111111111\tHEAD\n\
+        1111111111111111111111111111111111111111\trefs/heads/main\n\
+        2222222222222222222222222222222222222222\trefs/heads/claude/work\n\
+        aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v0.1.0\n\
+        bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v0.2.0\n\
+        cccccccccccccccccccccccccccccccccccccccc\trefs/tags/v0.2.0^{}\n\
+        dddddddddddddddddddddddddddddddddddddddd\trefs/tags/v0.10.0\n\
+        eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\trefs/tags/v1.0.0-rc.1\n\
+        ffffffffffffffffffffffffffffffffffffffff\trefs/tags/nightly\n";
+
+    #[test]
+    fn parses_head_branches_and_peeled_tags() {
+        let r = parse_ls_remote(SAMPLE);
+        assert_eq!(r.head.as_deref(), Some("1111111111111111111111111111111111111111"));
+        assert_eq!(r.head_branch.as_deref(), Some("main"));
+        assert_eq!(r.branches.len(), 2);
+        // The annotated tag maps to its commit, not to the tag object.
+        assert_eq!(r.tags["v0.2.0"], "cccccccccccccccccccccccccccccccccccccccc");
+        assert!(!r.tags.contains_key("v0.2.0^{}"));
+    }
+
+    #[test]
+    fn semver_tags_sort_numerically_and_skip_non_versions() {
+        let r = parse_ls_remote(SAMPLE);
+        let stable: Vec<String> = r.semver_tags(false).into_iter().map(|(_, t)| t).collect();
+        // 0.10.0 sorts after 0.2.0 (not lexically); `nightly` and the rc are excluded.
+        assert_eq!(stable, ["v0.1.0", "v0.2.0", "v0.10.0"]);
+        let with_pre: Vec<String> = r.semver_tags(true).into_iter().map(|(_, t)| t).collect();
+        assert_eq!(with_pre.last().map(String::as_str), Some("v1.0.0-rc.1"));
+    }
+
+    #[test]
+    fn tag_styles() {
+        assert_eq!(parse_tag("v1.2.3").map(|v| v.to_string()).as_deref(), Some("1.2.3"));
+        assert_eq!(parse_tag("1.2.3").map(|v| v.to_string()).as_deref(), Some("1.2.3"));
+        assert_eq!(parse_tag("pkg-v1.2.3").map(|v| v.to_string()).as_deref(), Some("1.2.3"));
+        assert!(parse_tag("latest").is_none());
+        assert!(parse_tag("vNext").is_none());
+        assert!(parse_tag("").is_none());
+    }
+
+    #[test]
+    fn patterns() {
+        assert!(tag_matches("", "v1.0.0"));
+        assert!(tag_matches("*", "v1.0.0"));
+        assert!(tag_matches("v*", "v1.0.0"));
+        assert!(!tag_matches("v*", "1.0.0"));
+        assert!(tag_matches("v1.0.0", "v1.0.0"));
+        assert!(!tag_matches("v1.0.0", "v1.0.1"));
+    }
+
+    #[test]
+    fn unreachable_remote_is_an_error_not_an_empty_set() {
+        let ds = GitRefDatasource::new();
+        let err = ds.ls_remote_blocking("/nonexistent/definitely/not/a/repo");
+        assert!(matches!(err, Err(DatasourceError::NotFound(_))), "{err:?}");
     }
 }

@@ -9,7 +9,7 @@
 //! - `CratesIoDatasource` (real, JSON API).
 //! - `OsvDatasource` (skeleton — pulls real data in Phase 2).
 //! - `PrivateCargoDatasource` (skeleton — feature-gated).
-//! - `GitRefDatasource` (skeleton).
+//! - `GitRefDatasource` (real: `git ls-remote`; see [`pins`] for keeping `git` dependency pins current).
 
 #![forbid(unsafe_code)]
 
@@ -25,6 +25,7 @@ use caretaker_domain::{identifier::RepositoryId, TenantId};
 pub mod advisory;
 pub mod cratesio;
 pub mod gitref;
+pub mod pins;
 pub mod private;
 pub mod rustsec;
 
