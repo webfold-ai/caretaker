@@ -1,0 +1,72 @@
+# Keeping git dependency pins current, and versioning every change
+
+The fleet's crates depend on each other through `git = "..."` dependencies pinned to a `rev`, a
+`tag` or a `branch`. Cargo resolves those but never moves them, and caretaker did not either:
+`GitRefDatasource` returned an empty set. A pin written once stayed at that commit until someone
+edited it by hand, so pins drifted behind the repositories they name, and a pin to a work branch,
+a deleted branch, or a repository that had moved kept "working" until it stopped.
+
+Two tools close that, and one script chains them.
+
+## `caretaker-pins`
+
+```text
+caretaker-pins check [--root DIR|Cargo.toml]... [--prefer-tags] [--exclude NAME]... [--json]
+caretaker-pins apply [same]  [--update-lock] [--commit]
+```
+
+`check` lists every git pin under the roots and what it should become. It exits `1` when any pin is
+stale, `2` when nothing is stale but a remote could not be read, `0` otherwise. `apply` rewrites the
+manifests keeping their comments and layout, `--update-lock` runs `cargo update -p <crate>` for each
+bumped crate, and `--commit` commits it as `fix(deps): bump a, b to latest`.
+
+| Pin | Becomes |
+|---|---|
+| `rev` | the tip of the remote's default branch; with `--prefer-tags`, its newest semver tag when one sits on that tip |
+| `tag` (a semver) | the newest stable semver tag when newer (a pre-release pin may move to a newer pre-release; a stable pin never downgrades) |
+| `branch` that looks like a work branch (`claude/…`, `ccr-…`, `wip/…`, `tmp/…`, `dependabot/…`, `renovate/…`) or no longer exists | the default branch |
+| any other `branch`, or no ref | unchanged: it floats and `Cargo.lock` holds the commit |
+
+A remote that cannot be read (not found, no access, moved) is reported `UNREACHABLE` and left alone;
+it is never guessed at. It resolves with `git ls-remote`, so it uses whatever credentials and
+`url.<base>.insteadOf` rewrites git is already configured with, and never prompts.
+
+## Every dependency change is a release
+
+`caretakers-bump` turns conventional commits into a semver bump, a changelog entry and a tag. Two
+things were wrong with it for this purpose and are fixed:
+
+- **A dependency bump was not a release.** `chore(deps)` and `build(deps)` mapped to "no bump", so a
+  repo that only moved its pins never got a new version and its dependents had nothing to follow.
+  They are now a patch release (`ci(deps)`, `docs(deps)` and plain `chore:` still are not, since they
+  change nothing the crate builds against). `caretaker-pins --commit` writes `fix(deps)`, which is a
+  patch either way.
+- **It re-counted the whole history.** The default range was all of `HEAD` even though the latest tag
+  was read, so one old `feat:` made every later run a minor bump and no run was idempotent. The
+  default range is now everything since the latest tag.
+
+Tags are still GPG-signed by default. `--no-sign` (or `CARETAKERS_BUMP_NO_SIGN=1`) makes an unsigned
+annotated tag, and only when asked.
+
+## Running it
+
+```sh
+scripts/fleet-update.sh [--push] [--prefer-tags] REPO...
+```
+
+Per repository: update stale pins and commit them, then release if there is anything releasable.
+A repository with uncommitted changes is skipped, never modified. Run it from whatever schedules
+the fleet (cron, CI, `caretakerd`). `scripts/test-fleet-update.sh` is the end-to-end check on
+throwaway repositories.
+
+## What is and is not done
+
+- Tested: the datasource and pin logic (unit tests, and end-to-end against real git repositories),
+  the release-range and dependency-commit fixes, and the whole chain on throwaway repositories.
+- A `rev` is compared by prefix against the remote tip. A `rev` that is not at the tip is reported
+  stale without checking that it is an ancestor of it, which needs a clone. Put a pin that must stay
+  where it is in `--exclude`.
+- Not wired: nothing invokes `fleet-update.sh` on a schedule yet, and `caretakerctl` has no `pins`
+  subcommand.
+- Several fleet repositories need `cargo update` credentials to refresh `Cargo.lock`; where that
+  fails `--update-lock` warns and leaves the lockfile for the next build.
