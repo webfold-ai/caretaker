@@ -33,6 +33,9 @@ pub struct ApplyRequest<'a> {
     pub plan: BumpPlan,
     pub commits: &'a [ConventionalCommit],
     pub auto_push: bool,
+    /// Sign the tag with GPG (`git tag -s`). `false` makes an unsigned annotated tag, and only when
+    /// the caller said so.
+    pub sign: bool,
 }
 
 pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
@@ -90,7 +93,10 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
     git_run(req.repo_root, &["commit", "-m", &commit_msg])?;
 
     let tag = format!("v{}", req.plan.next);
-    git_run(req.repo_root, &["tag", "-s", &tag, "-m", &commit_msg])?;
+    git_run(
+        req.repo_root,
+        &["tag", if req.sign { "-s" } else { "-a" }, &tag, "-m", &commit_msg],
+    )?;
 
     // Step 6: optionally push.
     if req.auto_push {
@@ -205,6 +211,7 @@ mod tests {
             plan,
             commits: &[],
             auto_push: false,
+            sign: false,
         });
         assert!(matches!(commit_msg, Err(ApplyError::NothingToDo)));
     }

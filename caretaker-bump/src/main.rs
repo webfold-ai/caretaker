@@ -42,6 +42,11 @@ struct Cli {
     #[arg(long, env = "CARETAKERS_BUMP_PACKAGE")]
     package: String,
 
+    /// Create unsigned annotated tags instead of GPG-signed ones. Signing stays the default:
+    /// an unsigned release must be asked for, never fallen back to.
+    #[arg(long, env = "CARETAKERS_BUMP_NO_SIGN", value_parser = clap::builder::BoolishValueParser::new())]
+    no_sign: bool,
+
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -55,9 +60,10 @@ enum Cmd {
         #[arg(long)]
         from_version: Option<String>,
 
-        /// Git revision range to consider, e.g. `v0.1.0..HEAD`.
-        #[arg(long, default_value = "HEAD")]
-        range: String,
+        /// Git revision range to consider, e.g. `v0.1.0..HEAD`. Defaults to everything since the
+        /// latest tag (or all of `HEAD` when there is no tag yet).
+        #[arg(long)]
+        range: Option<String>,
 
         /// Render JSON instead of text.
         #[arg(long)]
@@ -74,9 +80,10 @@ enum Cmd {
         #[arg(long, value_parser = ["none", "patch", "minor", "major"])]
         force: Option<String>,
 
-        /// Conventional-commit range to consider.
-        #[arg(long, default_value = "HEAD")]
-        range: String,
+        /// Conventional-commit range to consider. Defaults to everything since the latest tag (or
+        /// all of `HEAD` when there is no tag yet).
+        #[arg(long)]
+        range: Option<String>,
 
         /// Skip the evidence emission (debug only).
         #[arg(long)]
@@ -125,6 +132,7 @@ fn main() -> Result<()> {
                 Some(v) => Some(SemVer::parse(v.trim_start_matches('v'))?),
                 None => latest_tag(&cli.repo)?,
             };
+            let range = release_range(&cli.repo, range)?;
             let log = git_log(&cli.repo, &range)?;
             let commits: Vec<ConventionalCommit> = log
                 .into_iter()
@@ -159,6 +167,7 @@ fn main() -> Result<()> {
         } => {
             let _ = no_evidence; // currently unused; reserved for test mode
             let from_version = latest_tag(&cli.repo)?;
+            let range = release_range(&cli.repo, range)?;
             let log = git_log(&cli.repo, &range)?;
             let commits: Vec<ConventionalCommit> = log;
             let plan = plan_bump(&cargo_path, from_version, commits.clone())?;
@@ -191,6 +200,7 @@ fn main() -> Result<()> {
                 plan: final_plan.clone(),
                 commits: &final_plan.commits,
                 auto_push,
+                sign: !cli.no_sign,
             })?;
             println!(
                 "bumped {} {} → {} (tag {})",
@@ -202,7 +212,7 @@ fn main() -> Result<()> {
             let tag = format!("v{v}");
             let status = std::process::Command::new("git")
                 .arg("tag")
-                .arg("-s")
+                .arg(if cli.no_sign { "-a" } else { "-s" })
                 .arg(&tag)
                 .arg("-m")
                 .arg(format!("release({}): tag {v}", cli.package))
@@ -228,6 +238,33 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The commits a release considers: the caller's range if given, otherwise everything since the
+/// latest tag, otherwise all of `HEAD`.
+///
+/// Defaulting to all of `HEAD` while also reading the latest tag was a bug: every run re-counted
+/// the whole history, so one old `feat:` made every later run a minor bump and a bump was never
+/// idempotent.
+fn release_range(repo_root: &std::path::Path, explicit: Option<String>) -> Result<String> {
+    if let Some(r) = explicit {
+        return Ok(r);
+    }
+    Ok(latest_tag_name(repo_root)?.map_or_else(|| "HEAD".to_owned(), |t| format!("{t}..HEAD")))
+}
+
+/// The nearest reachable tag, as written (`v0.1.0`).
+fn latest_tag_name(repo_root: &std::path::Path) -> Result<Option<String>> {
+    let out = std::process::Command::new("git")
+        .args(["describe", "--tags", "--abbrev=0"])
+        .current_dir(repo_root)
+        .output()
+        .context("git describe")?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    Ok(if s.is_empty() { None } else { Some(s) })
 }
 
 fn latest_tag(repo_root: &std::path::Path) -> Result<Option<SemVer>> {
@@ -258,4 +295,43 @@ fn git_log(repo_root: &std::path::Path, range: &str) -> Result<Vec<ConventionalC
     }
     let raw = String::from_utf8_lossy(&out.stdout).into_owned();
     Ok(from_git_log(&raw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let st = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn the_default_range_starts_at_the_latest_tag() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        git(d, &["init", "-q", "-b", "main"]);
+        // No tag yet: everything counts.
+        git(d, &["commit", "-q", "--allow-empty", "-m", "feat: first"]);
+        assert_eq!(release_range(d, None).unwrap(), "HEAD");
+
+        git(d, &["tag", "v0.1.0"]);
+        git(d, &["commit", "-q", "--allow-empty", "-m", "fix(deps): bump x"]);
+        assert_eq!(release_range(d, None).unwrap(), "v0.1.0..HEAD");
+        let log = git_log(d, &release_range(d, None).unwrap()).unwrap();
+        assert_eq!(log.len(), 1, "the feat before the tag must not be counted again: {log:?}");
+
+        // An explicit range always wins.
+        assert_eq!(release_range(d, Some("HEAD".into())).unwrap(), "HEAD");
+    }
 }
