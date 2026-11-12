@@ -17,6 +17,7 @@ that is intentionally beyond Renovate/Dependabot in this slice.
 | Tier / criticality model                           |        — |          — |          ★ |
 | Lifecycle (active / maintenance / frozen / archived) |      — |          — |          ★ |
 | Bulk enrolment / staged rollout                    |        — |          — |          ★ |
+| Language-bindings standard (versioned template, drift check) | — |      — |          ★ |
 
 ## Discovery
 

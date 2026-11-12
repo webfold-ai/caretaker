@@ -1,0 +1,32 @@
+[package]
+name = "caretaker-bindings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Fleet standard for language bindings: classify a repository's schema-bearing types, check it against a versioned template, and plan or apply the scaffold that keeps Python, TypeScript, Go and JSON Schema bindings in step with the Rust source."
+keywords = ["bindings", "codegen", "facet", "serde", "schemars"]
+categories = ["development-tools"]
+publish = false
+
+[lib]
+name = "caretaker_bindings"
+path = "src/lib.rs"
+
+[[bin]]
+name = "caretaker-bindings"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+regex = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

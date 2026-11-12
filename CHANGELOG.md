@@ -9,6 +9,13 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ### Added
 
+- `caretaker-bindings`: the fleet's language-bindings standard. Classifies a repository
+  (`facet`, `schemars`, `serde-only`, `no-types`), checks it against a versioned template
+  (`etc/bindings-template.toml`, rules BND001..BND013), and plans or applies the manifest, generator
+  examples, workflow and dev-dependencies that keep Python, TypeScript, Go and JSON Schema bindings in
+  step with the Rust source. Rendered files are compared byte for byte, so a template change is
+  drift in every repository that carries the old scaffold. See `docs/bindings-standard.md` and
+  `docs/bindings-fleet-report.md`.
 - Initial workspace skeleton: 18 crates forming the maintenance control plane
   substrate (caretakerd daemon, caretakerctl CLI, domain, forge trait + three
   adapters — GitHub / GitLab / Gitea+Forgejo — Cargo manager, datasource,

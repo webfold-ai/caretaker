@@ -1,0 +1,352 @@
+//! The standard end to end on fixture repositories: classify, check, plan, apply, check again,
+//! then break the repository in each way a rule exists for.
+//!
+//! Compiling and running the generated examples needs the network (crates.io, and GitHub for
+//! `wirefold_facet`), so those two tests only run when `CARETAKER_BINDINGS_COMPILE=1`.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use caretaker_bindings::{apply, check, classify, plan, scan, BindingsClass, Rule, Severity, Template};
+use tempfile::TempDir;
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().expect("has a parent")).expect("mkdir");
+    fs::write(path, text).expect("write");
+}
+
+fn lib_repo(derive: &str, extra_deps: &str) -> TempDir {
+    let dir = TempDir::new().expect("tempdir");
+    write(
+        dir.path(),
+        "Cargo.toml",
+        &format!("[package]\nname = \"demo-api\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde = {{ version = \"1\", features = [\"derive\"] }}\n{extra_deps}"),
+    );
+    write(dir.path(), "src/lib.rs", "pub mod model;\n");
+    write(
+        dir.path(),
+        "src/model.rs",
+        &format!("use serde::{{Deserialize, Serialize}};\n\n/// A job.\n#[derive(Debug, Serialize, Deserialize, {derive})]\npub struct Job {{\n    pub id: u32,\n    pub tags: Vec<String>,\n}}\n\n#[derive(Debug, Serialize, Deserialize, {derive})]\n#[repr(u8)]\npub enum State {{\n    Queued,\n    Done {{ ok: bool }},\n}}\n"),
+    );
+    dir
+}
+
+fn report(root: &Path, t: &Template) -> caretaker_bindings::Report {
+    let e = scan(root).expect("scan");
+    check(root, t, &e).expect("check")
+}
+
+fn rules(r: &caretaker_bindings::Report) -> Vec<&'static str> {
+    r.findings.iter().map(|f| f.rule.id()).collect()
+}
+
+fn plan_and_apply(root: &Path, t: &Template) -> usize {
+    let e = scan(root).expect("scan");
+    let p = plan(root, t, &e).expect("plan");
+    apply(root, &p).expect("apply")
+}
+
+#[test]
+fn a_repo_with_no_schema_types_has_nothing_to_bind() {
+    let dir = TempDir::new().expect("tempdir");
+    write(
+        dir.path(),
+        "Cargo.toml",
+        "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(dir.path(), "src/lib.rs", "pub struct Plain;\n");
+    let t = Template::builtin().expect("template");
+    let r = report(dir.path(), &t);
+    assert_eq!(r.class, BindingsClass::NoTypes);
+    assert!(r.findings.is_empty());
+    let e = scan(dir.path()).expect("scan");
+    assert!(plan(dir.path(), &t, &e).expect("plan").files.is_empty());
+}
+
+#[test]
+fn serde_alone_is_reported_at_the_templates_severity_and_generates_nothing() {
+    let dir = lib_repo("Clone", "");
+    let mut t = Template::builtin().expect("template");
+    let r = report(dir.path(), &t);
+    assert_eq!(r.class, BindingsClass::SerdeOnly);
+    assert_eq!(rules(&r), ["BND001"]);
+    assert_eq!(r.findings[0].severity, Severity::Warning);
+    assert!(r.compliant(false));
+    assert!(!r.compliant(true));
+    t.serde_only = Severity::Error;
+    assert!(!report(dir.path(), &t).compliant(false));
+    let e = scan(dir.path()).expect("scan");
+    let p = plan(dir.path(), &t, &e).expect("plan");
+    assert!(p.files.is_empty());
+    assert!(p.notes[0].contains("serde alone"));
+}
+
+#[test]
+fn schemars_lifecycle_plan_apply_and_every_drift_rule() {
+    let dir = lib_repo("schemars::JsonSchema", "schemars = \"1\"\n");
+    let t = Template::builtin().expect("template");
+    assert_eq!(
+        classify(&scan(dir.path()).expect("scan")),
+        BindingsClass::Schemars
+    );
+
+    // Before: no manifest.
+    assert_eq!(rules(&report(dir.path(), &t)), ["BND002"]);
+
+    // Plan is a dry run until applied.
+    let e = scan(dir.path()).expect("scan");
+    let p = plan(dir.path(), &t, &e).expect("plan");
+    assert!(!dir.path().join("bindings/bindings.toml").exists());
+    let paths: Vec<String> = p.files.iter().map(|f| f.path.display().to_string()).collect();
+    assert!(paths.contains(&"bindings/bindings.toml".to_string()), "{paths:?}");
+    assert!(
+        paths.contains(&"examples/gen_bindings.rs".to_string()),
+        "{paths:?}"
+    );
+    assert!(
+        paths.contains(&".github/workflows/bindings.yml".to_string()),
+        "{paths:?}"
+    );
+    assert!(paths.contains(&"Cargo.toml".to_string()), "{paths:?}");
+
+    assert!(plan_and_apply(dir.path(), &t) >= 4);
+    let manifest = fs::read_to_string(dir.path().join("bindings/bindings.toml")).expect("manifest");
+    assert!(manifest.contains("crate::model::Job") && manifest.contains("crate::model::State"));
+    let cargo = fs::read_to_string(dir.path().join("Cargo.toml")).expect("cargo");
+    assert!(cargo.contains("[dev-dependencies]") && cargo.contains("serde_json"));
+    // Existing dependencies are not duplicated.
+    assert_eq!(cargo.matches("schemars").count(), 1);
+
+    // After apply, only the outputs are missing, one per root.
+    let r = report(dir.path(), &t);
+    assert_eq!(rules(&r), ["BND007", "BND007"], "{:#?}", r.findings);
+
+    // Planning again changes nothing.
+    let e = scan(dir.path()).expect("scan");
+    assert_eq!(plan(dir.path(), &t, &e).expect("plan").changes().count(), 0);
+
+    // Simulate the generator having run.
+    write(
+        dir.path(),
+        "bindings/schema/demo_api/model.Job.schema.json",
+        "{}\n",
+    );
+    write(
+        dir.path(),
+        "bindings/schema/demo_api/model.State.schema.json",
+        "{}\n",
+    );
+    assert!(report(dir.path(), &t).findings.is_empty());
+
+    // BND008: a new public type that derives a schema.
+    let mut model = fs::read_to_string(dir.path().join("src/model.rs")).expect("model");
+    model.push_str("\n#[derive(serde::Serialize, schemars::JsonSchema)]\npub struct Extra;\n");
+    write(dir.path(), "src/model.rs", &model);
+    let r = report(dir.path(), &t);
+    assert_eq!(rules(&r), ["BND008"]);
+    // ...is fixed by plan, which appends it and leaves the rest alone.
+    plan_and_apply(dir.path(), &t);
+    let manifest = fs::read_to_string(dir.path().join("bindings/bindings.toml")).expect("manifest");
+    assert!(manifest.contains("crate::model::Extra"));
+    write(
+        dir.path(),
+        "bindings/schema/demo_api/model.Extra.schema.json",
+        "{}\n",
+    );
+    assert!(report(dir.path(), &t).findings.is_empty());
+
+    // ...or by excluding it on purpose.
+    let excluded = manifest
+        .replace("    \"crate::model::Extra\",\n", "")
+        .replace("exclude = []", "exclude = [\"crate::model::Extra\"]");
+    write(dir.path(), "bindings/bindings.toml", &excluded);
+    // The generator no longer matches the manifest, so it is stale until re-rendered.
+    assert_eq!(rules(&report(dir.path(), &t)), ["BND006"]);
+    plan_and_apply(dir.path(), &t);
+    assert!(
+        report(dir.path(), &t).findings.is_empty(),
+        "{:#?}",
+        report(dir.path(), &t).findings
+    );
+    // The exclusion survives a plan: caretaker never puts an excluded type back.
+    let after = fs::read_to_string(dir.path().join("bindings/bindings.toml")).expect("manifest");
+    assert!(
+        after.contains("exclude = [\"crate::model::Extra\"]")
+            && !after.contains("    \"crate::model::Extra\"")
+    );
+
+    // BND006: a hand edit to the generator.
+    let ex = fs::read_to_string(dir.path().join("examples/gen_bindings.rs")).expect("example");
+    write(
+        dir.path(),
+        "examples/gen_bindings.rs",
+        &format!("{ex}// hand edit\n"),
+    );
+    assert_eq!(rules(&report(dir.path(), &t)), ["BND006"]);
+    plan_and_apply(dir.path(), &t);
+    assert!(report(dir.path(), &t).findings.is_empty());
+
+    // BND006 again, from a template change: bumping the version makes every scaffold stale.
+    let mut newer = t.clone();
+    newer.version += 1;
+    let r = report(dir.path(), &newer);
+    assert_eq!(rules(&r), ["BND006", "BND006"], "{:#?}", r.findings);
+    assert!(r.findings.iter().all(|f| f.message.contains("older template")));
+
+    // BND005: a missing workflow.
+    fs::remove_file(dir.path().join(".github/workflows/bindings.yml")).expect("rm");
+    assert_eq!(rules(&report(dir.path(), &t)), ["BND005"]);
+}
+
+#[test]
+fn a_binary_only_package_cannot_be_bound_until_a_human_says_why_it_is_ignored() {
+    let dir = TempDir::new().expect("tempdir");
+    write(dir.path(), "Cargo.toml", "[package]\nname = \"bin-only\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nschemars = \"1\"\n");
+    write(
+        dir.path(),
+        "src/main.rs",
+        "#[derive(schemars::JsonSchema)]\npub struct A;\nfn main() {}\n",
+    );
+    let t = Template::builtin().expect("template");
+    assert_eq!(rules(&report(dir.path(), &t)), ["BND002"]);
+
+    // The manifest is written even though there is nothing to generate, and says why.
+    let e = scan(dir.path()).expect("scan");
+    let p = plan(dir.path(), &t, &e).expect("plan");
+    assert_eq!(p.files.len(), 1);
+    assert!(p.notes.iter().any(|n| n.contains("no src/lib.rs")));
+    apply(dir.path(), &p).expect("apply");
+    assert_eq!(rules(&report(dir.path(), &t)), ["BND009"]);
+
+    // A human lists the package, with a reason. Planning keeps that and generates nothing.
+    let m = fs::read_to_string(dir.path().join("bindings/bindings.toml")).expect("manifest");
+    write(
+        dir.path(),
+        "bindings/bindings.toml",
+        &format!(
+            "{m}\n[[ignore]]\npackage = \"bin-only\"\nreason = \"MCP tool parameters, not a public API\"\n"
+        ),
+    );
+    let r = report(dir.path(), &t);
+    assert_eq!(rules(&r), ["BND013"]);
+    assert!(r.compliant(true));
+    assert_eq!(plan_and_apply(dir.path(), &t), 0);
+}
+
+#[test]
+fn facet_packages_get_every_target_and_the_wirefold_dependency() {
+    let dir = lib_repo("facet::Facet", "facet = \"0.46\"\n");
+    let t = Template::builtin().expect("template");
+    assert_eq!(report(dir.path(), &t).class, BindingsClass::Facet);
+    plan_and_apply(dir.path(), &t);
+    let cargo = fs::read_to_string(dir.path().join("Cargo.toml")).expect("cargo");
+    assert!(cargo.contains("wirefold_facet") && cargo.contains(&t.facet.wirefold_facet_rev));
+    let example = fs::read_to_string(dir.path().join("examples/gen_bindings.rs")).expect("example");
+    for needle in [
+        "demo_api::model::Job",
+        "emit::python",
+        "emit::typescript",
+        "emit::go",
+        "emit::json_schema",
+    ] {
+        assert!(example.contains(needle), "{needle} missing from {example}");
+    }
+    // One output per target.
+    let r = report(dir.path(), &t);
+    assert_eq!(rules(&r), ["BND007"; 4], "{:#?}", r.findings);
+}
+
+#[test]
+fn a_manifest_naming_a_vanished_package_is_a_warning() {
+    let dir = lib_repo("schemars::JsonSchema", "schemars = \"1\"\n");
+    let t = Template::builtin().expect("template");
+    plan_and_apply(dir.path(), &t);
+    let m = fs::read_to_string(dir.path().join("bindings/bindings.toml")).expect("manifest");
+    write(
+        dir.path(),
+        "bindings/bindings.toml",
+        &format!("{m}\n[[generator]]\npackage = \"gone\"\nkind = \"schemars\"\nroots = []\nexclude = []\n"),
+    );
+    let r = report(dir.path(), &t);
+    assert!(r
+        .findings
+        .iter()
+        .any(|f| f.rule == Rule::Bnd011 && f.severity == Severity::Warning));
+}
+
+fn run_generator(root: &Path) {
+    let out = Command::new("cargo")
+        .args(["run", "--quiet", "--example", "gen_bindings"])
+        .current_dir(root)
+        .env(
+            "CARGO_TARGET_DIR",
+            std::env::temp_dir().join("caretaker-bindings-fixture-target"),
+        )
+        .output()
+        .expect("spawn cargo");
+    assert!(
+        out.status.success(),
+        "generator failed\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn the_rendered_schemars_generator_compiles_runs_and_satisfies_the_standard() {
+    if std::env::var_os("CARETAKER_BINDINGS_COMPILE").is_none() {
+        eprintln!("skipping: set CARETAKER_BINDINGS_COMPILE=1 to compile fixtures");
+        return;
+    }
+    let dir = lib_repo("schemars::JsonSchema", "schemars = \"1\"\n");
+    let t = Template::builtin().expect("template");
+    plan_and_apply(dir.path(), &t);
+    run_generator(dir.path());
+    let r = report(dir.path(), &t);
+    assert!(r.findings.is_empty(), "{:#?}", r.findings);
+    let schema = fs::read_to_string(dir.path().join("bindings/schema/demo_api/model.Job.schema.json"))
+        .expect("schema");
+    assert!(schema.contains("\"tags\""), "{schema}");
+}
+
+#[test]
+fn the_rendered_facet_generator_compiles_runs_and_satisfies_the_standard() {
+    if std::env::var_os("CARETAKER_BINDINGS_COMPILE").is_none() {
+        eprintln!("skipping: set CARETAKER_BINDINGS_COMPILE=1 to compile fixtures");
+        return;
+    }
+    let dir = lib_repo("facet::Facet", "facet = \"0.46\"\n");
+    let t = Template::builtin().expect("template");
+    plan_and_apply(dir.path(), &t);
+    run_generator(dir.path());
+    let r = report(dir.path(), &t);
+    assert!(r.findings.is_empty(), "{:#?}", r.findings);
+    let py = fs::read_to_string(dir.path().join("bindings/python/demo_api.py")).expect("python");
+    assert!(py.contains("class Job"), "{py}");
+}
+
+#[test]
+fn an_unparseable_manifest_is_reported_and_does_not_hide_the_rest() {
+    let dir = lib_repo("schemars::JsonSchema", "schemars = \"1\"\n");
+    write(
+        dir.path(),
+        "tools/gen/Cargo.toml",
+        "[package]\nname = \"x\"\n{{PLACEHOLDER}} = 1\n",
+    );
+    let t = Template::builtin().expect("template");
+    let r = report(dir.path(), &t);
+    assert_eq!(r.class, BindingsClass::Schemars);
+    assert!(r
+        .findings
+        .iter()
+        .any(|f| f.rule == Rule::Bnd012 && f.severity == Severity::Info));
+    // Info never makes a repository non-compliant.
+    plan_and_apply(dir.path(), &t);
+    let r = report(dir.path(), &t);
+    assert!(r
+        .findings
+        .iter()
+        .all(|f| f.rule == Rule::Bnd012 || f.rule == Rule::Bnd007));
+}
