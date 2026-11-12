@@ -552,6 +552,17 @@ fn a_feature_gated_facet_sdk_is_planned_checked_and_keeps_plain_builds_working()
         "the other targets keep their defaults"
     );
 
+    // The staleness check watches the routed outputs too, not just `bindings/`.
+    let workflow = fs::read_to_string(dir.path().join(".github/workflows/bindings.yml")).expect("workflow");
+    assert!(
+        workflow
+            .contains("git status --porcelain -- bindings python/demo/types_generated.py src/generated.ts"),
+        "{workflow}"
+    );
+    // The generated example is not rewrapped by rustfmt.
+    let example = fs::read_to_string(dir.path().join("rust/examples/gen_bindings.rs")).expect("example");
+    assert!(example.contains("#[rustfmt::skip]\nfn main()"), "{example}");
+
     // Missing required-features is a finding, not a silent break of `cargo test`.
     let broken = cargo.replace("required-features = [\"facet\"]\n", "");
     write(dir.path(), "rust/Cargo.toml", &broken);
