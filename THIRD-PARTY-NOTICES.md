@@ -1,6 +1,6 @@
 # Third-party attribution
 
-This workspace's license is MIT OR Apache-2.0 (see `Cargo.toml`'s `workspace.package.license`).
+This workspace's license is Apache-2.0 (see `Cargo.toml`'s `workspace.package.license`).
 Two crates adapt patterns and, in places, near-verbatim logic from other permissively-licensed
 projects. Per each project's own license terms, that adaptation is recorded here.
 
