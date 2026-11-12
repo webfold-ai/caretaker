@@ -289,11 +289,11 @@ fn structural(root: &Path, t: &Template, e: &Exposure, report: &mut Report) -> R
         }
     }
     for entry in &manifest.generators {
-        if !e.packages.iter().any(|p| p.name.as_str() == entry.package) {
+        if !e.packages.iter().any(|p| p.name == entry.package) {
             report.findings.push(Finding {
                 rule: Rule::Bnd011,
                 severity: Severity::Warning,
-                package: Some(entry.package.clone()),
+                package: Some(entry.package.to_string()),
                 message: format!(
                     "the manifest names package {}, which is not in the repository",
                     entry.package
@@ -377,8 +377,8 @@ fn check_types(
     let stale: Vec<String> = entry
         .roots
         .iter()
-        .filter(|r| !pkg.types.iter().any(|t| t.path.as_str() == r.as_str()))
-        .cloned()
+        .filter(|r| !pkg.types.iter().any(|t| &t.path == *r))
+        .map(ToString::to_string)
         .collect();
     if !stale.is_empty() {
         report.findings.push(Finding {
@@ -401,6 +401,27 @@ fn check_deps(report: &mut Report, t: &Template, pkg: &Package, kind: GeneratorK
         .filter(|n| !pkg.depends_on(n))
         .map(str::to_owned)
         .collect();
+    if kind == GeneratorKind::Facet {
+        if let Some(spec) = pkg.dep_specs.get(crate::plan::WIREFOLD_FACET) {
+            let same_git = spec.git.as_deref().is_some_and(|g| {
+                g.trim_end_matches(".git") == t.facet.wirefold_facet_git.trim_end_matches(".git")
+            });
+            if same_git && spec.rev.as_deref() != Some(t.facet.wirefold_facet_rev.as_str()) {
+                push(
+                    report,
+                    Rule::Bnd010,
+                    Some(pkg),
+                    format!(
+                        "{} pins wirefold_facet at {}; the template pins {}",
+                        pkg.name,
+                        spec.rev.as_deref().unwrap_or("(no rev)"),
+                        t.facet.wirefold_facet_rev
+                    ),
+                    "run `caretaker-bindings plan --apply`",
+                );
+            }
+        }
+    }
     if !missing.is_empty() {
         push(
             report,

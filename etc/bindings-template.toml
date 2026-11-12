@@ -1,10 +1,13 @@
-# The fleet's language-bindings template, version 1.
+# The fleet's language-bindings template, version 2.
+#
+# v2: a schemars generator deletes its own schema directory before writing, so the schema of a root
+# that was removed or excluded does not outlive it.
 #
 # `caretaker-bindings check` compares a repository against this file and against what it renders
 # from it. Changing anything that changes a rendered file means bumping `version`, which makes every
 # repository that carries an older scaffold report drift (BND006) until `plan --apply` refreshes it.
 
-version = 1
+version = 2
 
 # Where generated bindings and the human-owned manifest live, relative to the repository root.
 output_dir = "bindings"

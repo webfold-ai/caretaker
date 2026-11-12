@@ -14,6 +14,7 @@ use crate::class::{classify, package_kind, BindingsClass, GeneratorKind};
 use crate::error::BindingsError;
 use crate::manifest::{merge, Manifest, Proposal};
 use crate::render::{dev_dependencies, scaffold};
+use crate::safe;
 use crate::scan::Exposure;
 use crate::template::Template;
 
@@ -48,11 +49,12 @@ impl Plan {
 }
 
 fn planned(root: &Path, path: PathBuf, content: String) -> Result<PlannedFile, BindingsError> {
-    let action = match std::fs::read_to_string(root.join(&path)) {
+    let full = safe::destination(root, &path)?;
+    let action = match std::fs::read_to_string(&full) {
         Ok(existing) if existing == content => Action::Unchanged,
         Ok(_) => Action::Update,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Action::Create,
-        Err(e) => return Err(BindingsError::io(root.join(&path), e)),
+        Err(e) => return Err(BindingsError::io(full, e)),
     };
     Ok(PlannedFile {
         path,
@@ -89,6 +91,38 @@ fn add_dev_dependencies(
     Ok(Some(doc.to_string()))
 }
 
+/// The dependency a Facet generator needs, which the template pins.
+pub const WIREFOLD_FACET: &str = "wirefold_facet";
+
+/// Point `name`'s git dependency at `rev`, wherever it is declared. `None` if it already is, or if
+/// `name` is not a git dependency on `git`.
+fn repin(text: &str, name: &str, git: &str, rev: &str) -> Result<Option<String>, BindingsError> {
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| BindingsError::Plan(format!("Cargo.toml: {e}")))?;
+    let mut changed = false;
+    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        let Some(item) = doc.get_mut(table).and_then(Item::as_table_like_mut) else {
+            continue;
+        };
+        let Some(dep) = item.get_mut(name).and_then(Item::as_table_like_mut) else {
+            continue;
+        };
+        let same_git = dep
+            .get("git")
+            .and_then(Item::as_str)
+            .is_some_and(|g| g.trim_end_matches(".git") == git.trim_end_matches(".git"));
+        if !same_git || dep.get("rev").and_then(Item::as_str) == Some(rev) {
+            continue;
+        }
+        dep.insert("rev", toml_edit::value(rev));
+        dep.remove("branch");
+        dep.remove("tag");
+        changed = true;
+    }
+    Ok(changed.then(|| doc.to_string()))
+}
+
 /// Plan the changes that bring the repository at `root` up to the template.
 #[tracing::instrument(err, skip(template, exposure))]
 pub fn plan(root: &Path, template: &Template, exposure: &Exposure) -> Result<Plan, BindingsError> {
@@ -114,13 +148,14 @@ pub fn plan(root: &Path, template: &Template, exposure: &Exposure) -> Result<Pla
     }
 
     let manifest_rel = template.manifest_path.clone();
-    let existing = match std::fs::read_to_string(root.join(&manifest_rel)) {
+    let manifest_full = safe::destination(root, &manifest_rel)?;
+    let existing = match std::fs::read_to_string(&manifest_full) {
         Ok(s) => Some(s),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(BindingsError::io(root.join(&manifest_rel), e)),
+        Err(e) => return Err(BindingsError::io(&manifest_full, e)),
     };
     let current = match &existing {
-        Some(text) => Some(Manifest::parse(text, &root.join(&manifest_rel))?),
+        Some(text) => Some(Manifest::parse(text, &manifest_full)?),
         None => None,
     };
 
@@ -167,7 +202,7 @@ pub fn plan(root: &Path, template: &Template, exposure: &Exposure) -> Result<Pla
     // Always write the manifest: even with nothing to generate, it is where a human records what
     // was left out and why.
     let merged = merge(existing.as_deref(), &proposals)?;
-    let manifest = Manifest::parse(&merged, &root.join(&manifest_rel))?;
+    let manifest = Manifest::parse(&merged, &manifest_full)?;
     plan.files.push(planned(root, manifest_rel, merged)?);
 
     for r in scaffold(template, &exposure.packages, &manifest) {
@@ -175,18 +210,38 @@ pub fn plan(root: &Path, template: &Template, exposure: &Exposure) -> Result<Pla
     }
 
     for entry in &manifest.generators {
-        let Some(pkg) = exposure
-            .packages
-            .iter()
-            .find(|p| p.name.as_str() == entry.package)
-        else {
+        let Some(pkg) = exposure.packages.iter().find(|p| p.name == entry.package) else {
             continue;
         };
         let manifest_path = pkg.dir.join("Cargo.toml");
-        let text = std::fs::read_to_string(root.join(&manifest_path))
-            .map_err(|e| BindingsError::io(root.join(&manifest_path), e))?;
+        let cargo_full = safe::destination(root, &manifest_path)?;
+        let text = std::fs::read_to_string(&cargo_full).map_err(|e| BindingsError::io(&cargo_full, e))?;
         let deps = dev_dependencies(template, entry.kind);
-        if let Some(updated) = add_dev_dependencies(&text, &deps, &pkg.deps)? {
+        let mut updated = text.clone();
+        if let Some(t) = add_dev_dependencies(&updated, &deps, &pkg.deps)? {
+            updated = t;
+        }
+        // A repository that already depends on wirefold_facet follows the template's pin.
+        if entry.kind == GeneratorKind::Facet {
+            match pkg.dep_specs.get(WIREFOLD_FACET) {
+                Some(spec) if spec.workspace => plan.notes.push(format!(
+                    "{}: wirefold_facet is inherited from the workspace manifest; its pin there must be {}",
+                    pkg.name, template.facet.wirefold_facet_rev
+                )),
+                Some(_) => {
+                    if let Some(t) = repin(
+                        &updated,
+                        WIREFOLD_FACET,
+                        &template.facet.wirefold_facet_git,
+                        &template.facet.wirefold_facet_rev,
+                    )? {
+                        updated = t;
+                    }
+                }
+                None => {}
+            }
+        }
+        if updated != text {
             plan.files.push(planned(root, manifest_path, updated)?);
         }
         if entry.kind == GeneratorKind::Facet && !pkg.depends_on("facet") {
@@ -207,7 +262,7 @@ pub fn plan(root: &Path, template: &Template, exposure: &Exposure) -> Result<Pla
 pub fn apply(root: &Path, plan: &Plan) -> Result<usize, BindingsError> {
     let mut written = 0;
     for f in plan.changes() {
-        let path = root.join(&f.path);
+        let path = safe::destination(root, &f.path)?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| BindingsError::io(dir, e))?;
         }

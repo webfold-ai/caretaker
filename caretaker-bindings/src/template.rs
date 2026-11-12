@@ -105,7 +105,7 @@ mod tests {
     #[test]
     fn the_shipped_template_parses() {
         let t = Template::builtin().expect("shipped template parses");
-        assert_eq!(t.version, 1);
+        assert_eq!(t.version, 2);
         assert!(t.facet.targets.contains(&Target::Python));
         assert_eq!(t.schemars.targets, vec![Target::JsonSchema]);
     }

@@ -61,6 +61,10 @@ package = "my-api-mcp"
 reason = "MCP tool parameters, not a public API"
 ```
 
+A schemars generator deletes its own `bindings/schema/<crate>/` directory before writing (template
+v2), so the schema of a root that was removed or excluded does not outlive it. A package cannot be
+both a `[[generator]]` and an `[[ignore]]`; the manifest is refused (BND002) until one is removed.
+
 Caretaker appends types to `roots` and never removes one. A type that derives a schema and is in
 neither `roots` nor `exclude` is BND008, which is how a new public type cannot silently miss the
 bindings. An `[[ignore]]` without a reason is refused.
@@ -78,7 +82,7 @@ bindings. An `[[ignore]]` without a reason is refused.
 | BND007 | error | a generated output is missing |
 | BND008 | error | a public type derives a schema and is neither a root nor excluded |
 | BND009 | error | the package has no `src/lib.rs`, so an example cannot name its types |
-| BND010 | error | a dependency the generator needs is missing |
+| BND010 | error | a dependency the generator needs is missing, or `wirefold_facet` is pinned to a revision other than the template's |
 | BND011 | warning | the manifest names a type or package the scan cannot find |
 | BND012 | info | a Cargo manifest did not parse and was left out (a template, say) |
 | BND013 | info | a package is deliberately ignored; the reason is shown |
@@ -94,7 +98,10 @@ it. That is the mechanism: the template is not advice, a repository either match
 finding.
 
 The wirefold_facet pin (`wirefold_facet_rev`) lives in the template too, so moving the fleet to a
-new release is one change plus the drift it produces.
+new release is one change plus the drift it produces: a repository that already depends on
+`wirefold_facet` at another revision is BND010, and `plan --apply` rewrites the `rev` in its
+`Cargo.toml`. A dependency inherited with `workspace = true` is not edited; the plan says the pin in
+the workspace manifest must change.
 
 ## What it does not do
 
@@ -104,6 +111,10 @@ new release is one change plus the drift it produces.
   command is what the workflow runs, so CI cannot pass on stale outputs.
 - **It does not commit, push or open change requests.** Per `AGENTS.md`, the daemon proposes and a
   human approves; this crate only produces files.
+- **It does not write through symbolic links.** The repositories it edits are other people's
+  checkouts, so a link anywhere on a destination path (`examples/gen_bindings.rs -> ~/.bashrc`, say)
+  is an error, as is a `..` or absolute path. This is a check, not a lock: plans are meant to be
+  applied to a worktree the daemon owns.
 - **It does not choose the public API.** Roots are proposed from derives, because a derive is the
   author saying "this has a schema". Choosing which `serde-only` types to derive on is the human step.
 - **It does not give other languages a codec.** The generated code reads and writes the JSON wire

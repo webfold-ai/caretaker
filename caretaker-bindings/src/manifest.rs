@@ -24,27 +24,23 @@ pub struct Manifest {
 /// the decision can be reviewed later.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IgnoreEntry {
-    pub package: String,
+    pub package: PackageName,
     pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneratorEntry {
-    pub package: String,
+    pub package: PackageName,
     pub kind: GeneratorKind,
     #[serde(default)]
-    pub roots: Vec<String>,
+    pub roots: Vec<TypePath>,
     #[serde(default)]
-    pub exclude: Vec<String>,
+    pub exclude: Vec<TypePath>,
 }
 
 impl GeneratorEntry {
-    pub fn package_name(&self) -> PackageName {
-        PackageName::new(&self.package)
-    }
-
     pub fn lists(&self, path: &TypePath) -> bool {
-        self.roots.iter().chain(&self.exclude).any(|r| r == path.as_str())
+        self.roots.iter().chain(&self.exclude).any(|r| r == path)
     }
 }
 
@@ -64,15 +60,26 @@ impl Manifest {
                 format!("[[ignore]] for {} needs a reason", bad.package),
             ));
         }
+        // A package cannot be both bound and left out: planning would keep generating for it
+        // while the check reported it as ignored.
+        if let Some(g) = m.generators.iter().find(|g| m.ignored(&g.package).is_some()) {
+            return Err(BindingsError::parse(
+                origin,
+                format!(
+                    "{} is both a [[generator]] and an [[ignore]]; remove one",
+                    g.package
+                ),
+            ));
+        }
         Ok(m)
     }
 
     pub fn ignored(&self, package: &PackageName) -> Option<&IgnoreEntry> {
-        self.ignores.iter().find(|i| i.package == package.as_str())
+        self.ignores.iter().find(|i| &i.package == package)
     }
 
     pub fn generator(&self, package: &PackageName) -> Option<&GeneratorEntry> {
-        self.generators.iter().find(|g| g.package == package.as_str())
+        self.generators.iter().find(|g| &g.package == package)
     }
 }
 
@@ -173,7 +180,10 @@ mod tests {
         let text = merge(None, &[prop(&["crate::a::A", "crate::B"])]).expect("merge");
         let m = Manifest::parse(&text, std::path::Path::new("m")).expect("parse");
         assert_eq!(m.generators.len(), 1);
-        assert_eq!(m.generators[0].roots, vec!["crate::a::A", "crate::B"]);
+        assert_eq!(
+            m.generators[0].roots,
+            vec![TypePath::new("crate::a::A"), TypePath::new("crate::B")]
+        );
         assert!(text.starts_with("# What this repository binds"));
     }
 
@@ -183,8 +193,11 @@ mod tests {
         let edited = first.replace("exclude = []", "exclude = [\"crate::Skip\"]");
         let second = merge(Some(&edited), &[prop(&["crate::A", "crate::Skip", "crate::C"])]).expect("merge");
         let m = Manifest::parse(&second, std::path::Path::new("m")).expect("parse");
-        assert_eq!(m.generators[0].roots, vec!["crate::A", "crate::C"]);
-        assert_eq!(m.generators[0].exclude, vec!["crate::Skip"]);
+        assert_eq!(
+            m.generators[0].roots,
+            vec![TypePath::new("crate::A"), TypePath::new("crate::C")]
+        );
+        assert_eq!(m.generators[0].exclude, vec![TypePath::new("crate::Skip")]);
     }
 
     #[test]
@@ -202,6 +215,13 @@ mod tests {
         let ok = "version = 1\n\n[[ignore]]\npackage = \"x\"\nreason = \"internal binary\"\n";
         let m = Manifest::parse(ok, std::path::Path::new("m")).expect("parse");
         assert!(m.ignored(&PackageName::new("x")).is_some());
+    }
+
+    #[test]
+    fn a_package_cannot_be_both_generator_and_ignored() {
+        let text = "version = 1\n\n[[generator]]\npackage = \"x\"\nkind = \"facet\"\nroots = []\nexclude = []\n\n[[ignore]]\npackage = \"x\"\nreason = \"r\"\n";
+        let err = Manifest::parse(text, std::path::Path::new("m")).expect_err("conflict");
+        assert!(err.to_string().contains("both a [[generator]] and an [[ignore]]"));
     }
 
     #[test]

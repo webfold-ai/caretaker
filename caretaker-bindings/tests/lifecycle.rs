@@ -276,6 +276,11 @@ fn a_manifest_naming_a_vanished_package_is_a_warning() {
         .any(|f| f.rule == Rule::Bnd011 && f.severity == Severity::Warning));
 }
 
+/// The two compile tests share one target directory (so dependencies build once), and `cargo run`
+/// releases its build lock before executing the uplifted `examples/gen_bindings`, which both
+/// fixtures produce. Without this, one test can run the other's generator.
+static COMPILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn run_generator(root: &Path) {
     let out = Command::new("cargo")
         .args(["run", "--quiet", "--example", "gen_bindings"])
@@ -300,6 +305,7 @@ fn the_rendered_schemars_generator_compiles_runs_and_satisfies_the_standard() {
         eprintln!("skipping: set CARETAKER_BINDINGS_COMPILE=1 to compile fixtures");
         return;
     }
+    let _serial = COMPILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = lib_repo("schemars::JsonSchema", "schemars = \"1\"\n");
     let t = Template::builtin().expect("template");
     plan_and_apply(dir.path(), &t);
@@ -309,6 +315,15 @@ fn the_rendered_schemars_generator_compiles_runs_and_satisfies_the_standard() {
     let schema = fs::read_to_string(dir.path().join("bindings/schema/demo_api/model.Job.schema.json"))
         .expect("schema");
     assert!(schema.contains("\"tags\""), "{schema}");
+
+    // A schema whose root is gone does not outlive it: the generator owns its directory.
+    let stale = dir
+        .path()
+        .join("bindings/schema/demo_api/removed.Root.schema.json");
+    fs::write(&stale, "{}\n").expect("write");
+    run_generator(dir.path());
+    assert!(!stale.exists(), "the generator left an obsolete schema behind");
+    assert!(report(dir.path(), &t).findings.is_empty());
 }
 
 #[test]
@@ -317,6 +332,7 @@ fn the_rendered_facet_generator_compiles_runs_and_satisfies_the_standard() {
         eprintln!("skipping: set CARETAKER_BINDINGS_COMPILE=1 to compile fixtures");
         return;
     }
+    let _serial = COMPILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = lib_repo("facet::Facet", "facet = \"0.46\"\n");
     let t = Template::builtin().expect("template");
     plan_and_apply(dir.path(), &t);
@@ -349,4 +365,77 @@ fn an_unparseable_manifest_is_reported_and_does_not_hide_the_rest() {
         .findings
         .iter()
         .all(|f| f.rule == Rule::Bnd012 || f.rule == Rule::Bnd007));
+}
+
+#[test]
+fn a_template_pin_bump_reaches_repositories_that_already_depend_on_wirefold_facet() {
+    let dir = lib_repo("facet::Facet", "facet = \"0.46\"\n");
+    let t = Template::builtin().expect("template");
+    plan_and_apply(dir.path(), &t);
+    for o in [
+        "python/demo_api.py",
+        "typescript/demo-api.ts",
+        "go/demo_api/bindings.go",
+        "schema/demo-api.schema.json",
+    ] {
+        write(dir.path(), &format!("bindings/{o}"), "x\n");
+    }
+    assert!(report(dir.path(), &t).findings.is_empty());
+
+    // The template moves its pin. The repository already has the dependency by name.
+    let mut newer = t.clone();
+    newer.facet.wirefold_facet_rev = "1234567890123456789012345678901234567890".into();
+    let r = report(dir.path(), &newer);
+    assert_eq!(rules(&r), ["BND010"], "{:#?}", r.findings);
+    assert!(r.findings[0].message.contains("pins wirefold_facet at"));
+
+    assert!(plan_and_apply(dir.path(), &newer) >= 1);
+    let cargo = fs::read_to_string(dir.path().join("Cargo.toml")).expect("cargo");
+    assert!(cargo.contains("1234567890123456789012345678901234567890"));
+    assert!(!cargo.contains(&t.facet.wirefold_facet_rev));
+    assert!(report(dir.path(), &newer).findings.is_empty());
+    // Nothing left to do.
+    assert_eq!(plan_and_apply(dir.path(), &newer), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_destination_is_refused_and_nothing_outside_the_checkout_is_written() {
+    let dir = lib_repo("schemars::JsonSchema", "schemars = \"1\"\n");
+    let outside = TempDir::new().expect("tempdir");
+    let victim = outside.path().join("victim.rs");
+    fs::write(&victim, "precious").expect("write");
+    fs::create_dir_all(dir.path().join("examples")).expect("mkdir");
+    std::os::unix::fs::symlink(&victim, dir.path().join("examples/gen_bindings.rs")).expect("link");
+    let t = Template::builtin().expect("template");
+    let e = scan(dir.path()).expect("scan");
+    let err = plan(dir.path(), &t, &e).expect_err("a link at the destination is an error");
+    assert!(err.to_string().contains("symbolic link"), "{err}");
+    assert_eq!(fs::read_to_string(&victim).expect("read"), "precious");
+
+    // A linked parent directory is refused the same way.
+    fs::remove_file(dir.path().join("examples/gen_bindings.rs")).expect("rm");
+    fs::remove_dir(dir.path().join("examples")).expect("rmdir");
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("examples")).expect("link");
+    let err = plan(dir.path(), &t, &e).expect_err("a linked parent is an error");
+    assert!(err.to_string().contains("symbolic link"), "{err}");
+    assert!(!outside.path().join("gen_bindings.rs").exists());
+}
+
+#[test]
+fn a_package_that_is_both_generator_and_ignored_is_a_manifest_error() {
+    let dir = lib_repo("schemars::JsonSchema", "schemars = \"1\"\n");
+    let t = Template::builtin().expect("template");
+    plan_and_apply(dir.path(), &t);
+    let m = fs::read_to_string(dir.path().join("bindings/bindings.toml")).expect("manifest");
+    write(
+        dir.path(),
+        "bindings/bindings.toml",
+        &format!("{m}\n[[ignore]]\npackage = \"demo-api\"\nreason = \"changed my mind\"\n"),
+    );
+    let r = report(dir.path(), &t);
+    assert_eq!(rules(&r), ["BND002"]);
+    assert!(r.findings[0]
+        .message
+        .contains("both a [[generator]] and an [[ignore]]"));
 }

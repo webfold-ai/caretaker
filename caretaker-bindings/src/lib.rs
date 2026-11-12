@@ -28,6 +28,7 @@ pub mod error;
 pub mod manifest;
 pub mod plan;
 pub mod render;
+pub mod safe;
 pub mod scan;
 pub mod template;
 

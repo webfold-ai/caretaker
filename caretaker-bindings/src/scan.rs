@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::BindingsError;
 
@@ -30,7 +30,8 @@ const SKIP_DIRS: &[&str] = &[
 ];
 
 /// A Cargo package name, as written in `[package] name`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct PackageName(String);
 
 impl PackageName {
@@ -55,7 +56,8 @@ impl std::fmt::Display for PackageName {
 }
 
 /// A Rust path to a type from its own crate's root, written `crate::module::Name`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct TypePath(String);
 
 impl TypePath {
@@ -115,6 +117,15 @@ impl DerivedType {
     }
 }
 
+/// The parts of a dependency declaration the template pins.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DepSpec {
+    pub git: Option<String>,
+    pub rev: Option<String>,
+    /// `workspace = true`: the declaration lives in the workspace manifest, not this one.
+    pub workspace: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Package {
     pub name: PackageName,
@@ -122,8 +133,10 @@ pub struct Package {
     pub dir: PathBuf,
     /// Has `src/lib.rs`, so an example can name its types.
     pub is_lib: bool,
-    /// Every dependency name in every dependency table, plus the package's own `[features]`.
+    /// Every dependency name in every dependency table.
     pub deps: BTreeSet<String>,
+    /// How each dependency is declared, for the ones a template can pin (git source, revision).
+    pub dep_specs: std::collections::BTreeMap<String, DepSpec>,
     pub types: Vec<DerivedType>,
 }
 
@@ -225,7 +238,8 @@ fn read_package(root: &Path, manifest: &Path) -> Result<Option<Package>, Binding
     };
     let dir = manifest.parent().unwrap_or(root);
     let mut deps = BTreeSet::new();
-    dep_keys(&doc, &mut deps);
+    let mut dep_specs = std::collections::BTreeMap::new();
+    dep_keys(&doc, &mut deps, &mut dep_specs);
     let is_lib = dir.join("src/lib.rs").is_file();
 
     let mut types = Vec::new();
@@ -250,11 +264,16 @@ fn read_package(root: &Path, manifest: &Path) -> Result<Option<Package>, Binding
         dir: dir.strip_prefix(root).unwrap_or(dir).to_path_buf(),
         is_lib,
         deps,
+        dep_specs,
         types,
     }))
 }
 
-fn dep_keys(table: &toml::Table, out: &mut BTreeSet<String>) {
+fn dep_keys(
+    table: &toml::Table,
+    out: &mut BTreeSet<String>,
+    specs: &mut std::collections::BTreeMap<String, DepSpec>,
+) {
     for (key, value) in table {
         let Some(sub) = value.as_table() else {
             continue;
@@ -263,12 +282,24 @@ fn dep_keys(table: &toml::Table, out: &mut BTreeSet<String>) {
             key.as_str(),
             "dependencies" | "dev-dependencies" | "build-dependencies"
         ) {
-            out.extend(sub.keys().cloned());
+            for (name, spec) in sub {
+                out.insert(name.clone());
+                if let Some(t) = spec.as_table() {
+                    specs.insert(
+                        name.clone(),
+                        DepSpec {
+                            git: t.get("git").and_then(toml::Value::as_str).map(str::to_owned),
+                            rev: t.get("rev").and_then(toml::Value::as_str).map(str::to_owned),
+                            workspace: t.get("workspace").and_then(toml::Value::as_bool).unwrap_or(false),
+                        },
+                    );
+                }
+            }
         } else if matches!(key.as_str(), "target" | "workspace") {
-            dep_keys(sub, out);
+            dep_keys(sub, out, specs);
         } else if sub.keys().any(|k| k.ends_with("dependencies")) {
             // `[target.'cfg(..)'.dependencies]`
-            dep_keys(sub, out);
+            dep_keys(sub, out, specs);
         }
     }
 }

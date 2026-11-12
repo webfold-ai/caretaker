@@ -93,10 +93,7 @@ pub fn outputs(t: &Template, pkg: &Package, entry: &GeneratorEntry) -> Vec<Outpu
         }
         GeneratorKind::Schemars => {
             for r in &entry.roots {
-                add(PathBuf::from(format!(
-                    "schema/{lib}/{}.schema.json",
-                    stem(&TypePath::new(r))
-                )));
+                add(PathBuf::from(format!("schema/{lib}/{}.schema.json", stem(r))));
             }
         }
     }
@@ -127,10 +124,7 @@ fn generator(t: &Template, pkg: &Package, entry: &GeneratorEntry) -> Rendered {
                 "    let out = Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"{rel}\");\n    let mut schema = Schema::new();\n"
             ));
             for r in &entry.roots {
-                s.push_str(&format!(
-                    "    schema.add::<{}>();\n",
-                    TypePath::new(r).external(&lib)
-                ));
+                s.push_str(&format!("    schema.add::<{}>();\n", r.external(&lib)));
             }
             s.push_str("    for w in &schema.warnings {\n        eprintln!(\"warning: {w}\");\n    }\n");
             for target in &t.facet.targets {
@@ -158,13 +152,13 @@ fn generator(t: &Template, pkg: &Package, entry: &GeneratorEntry) -> Rendered {
             s.push_str("use std::fs;\nuse std::path::Path;\n\n");
             s.push_str("fn main() -> Result<(), Box<dyn std::error::Error>> {\n");
             s.push_str(&format!(
-                "    let out = Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"{rel}\").join(\"schema\").join(\"{lib}\");\n    fs::create_dir_all(&out)?;\n"
+                "    let out = Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"{rel}\").join(\"schema\").join(\"{lib}\");\n    // This directory belongs to this generator: drop schemas of roots that were removed or excluded.\n    if out.exists() {{\n        fs::remove_dir_all(&out)?;\n    }}\n    fs::create_dir_all(&out)?;\n"
             ));
             for r in &entry.roots {
-                let root = TypePath::new(r);
+                let root = r;
                 s.push_str(&format!(
                     "    fs::write(\n        out.join(\"{}.schema.json\"),\n        serde_json::to_string_pretty(&schemars::schema_for!({}))? + \"\\n\",\n    )?;\n",
-                    stem(&root),
+                    stem(root),
                     root.external(&lib)
                 ));
             }
@@ -207,7 +201,7 @@ fn workflow(t: &Template, generators: &[(&Package, &GeneratorEntry)]) -> Rendere
 pub fn scaffold(t: &Template, packages: &[Package], manifest: &Manifest) -> Vec<Rendered> {
     let mut pairs: Vec<(&Package, &GeneratorEntry)> = Vec::new();
     for entry in &manifest.generators {
-        if let Some(pkg) = packages.iter().find(|p| p.name.as_str() == entry.package) {
+        if let Some(pkg) = packages.iter().find(|p| p.name == entry.package) {
             pairs.push((pkg, entry));
         }
     }
