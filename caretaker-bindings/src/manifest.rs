@@ -77,6 +77,13 @@ impl Outputs {
     }
 }
 
+fn is_safe_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'@' | b'+' | b'-'))
+}
+
 impl GeneratorEntry {
     pub fn lists(&self, path: &TypePath) -> bool {
         self.roots.iter().chain(&self.exclude).any(|r| r == path)
@@ -108,6 +115,17 @@ impl Manifest {
                 return Err(BindingsError::parse(
                     origin,
                     format!("output {} must be a relative path without `..`", bad.display()),
+                ));
+            }
+            // The path is written into a workflow's `paths:` list and a shell step, so it is
+            // limited to characters that need no quoting in either.
+            if let Some(bad) = g.outputs.all().find(|p| !p.to_str().is_some_and(is_safe_path)) {
+                return Err(BindingsError::parse(
+                    origin,
+                    format!(
+                        "output {} may only contain letters, digits and `. _ / @ + -`",
+                        bad.display()
+                    ),
                 ));
             }
         }
@@ -295,6 +313,13 @@ mod tests {
         assert!(Manifest::parse(&bad, std::path::Path::new("m")).is_err());
         let abs = text.replace("python/x/types.py", "/etc/passwd");
         assert!(Manifest::parse(&abs, std::path::Path::new("m")).is_err());
+        for shell in ["a b.py", "a;rm.py", "$(x).py", "a'b.py", "a\\\"b.py", "a*.py"] {
+            let unsafe_path = text.replace("python/x/types.py", &shell.replace('\\', "\\\\"));
+            assert!(
+                Manifest::parse(&unsafe_path, std::path::Path::new("m")).is_err(),
+                "{shell} accepted"
+            );
+        }
     }
 
     #[test]
