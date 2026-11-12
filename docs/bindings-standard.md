@@ -64,6 +64,7 @@ exclude = ["crate::model::Internal"]
 # An SDK keeps its generated types inside its own package, and gates the derive behind a feature so
 # that users of the library do not pay for facet:
 #   features = ["facet"]              # passed as --features; the [[example]] gets required-features
+#   locked = false                    # when Cargo.lock is not committed (a library's), drop --locked
 #   [generator.outputs]               # per-target paths, relative to the repository root (Facet only)
 #   python = "python/my_sdk/_generated.py"
 #   typescript = "src/generated.ts"

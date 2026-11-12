@@ -222,7 +222,8 @@ fn workflow(t: &Template, generators: &[(&Package, &GeneratorEntry)]) -> Rendere
     ));
     for (pkg, entry) in generators {
         s.push_str(&format!(
-            "          cargo run --locked {}--example gen_bindings {}\n",
+            "          cargo run {}{}--example gen_bindings {}\n",
+            if entry.locked { "--locked " } else { "" },
             features_flag(entry),
             package_selector(pkg)
         ));

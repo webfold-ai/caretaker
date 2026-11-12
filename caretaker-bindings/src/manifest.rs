@@ -38,6 +38,10 @@ pub struct GeneratorEntry {
     /// `--features` when it runs.
     #[serde(default)]
     pub features: Vec<String>,
+    /// Run the generator with `cargo --locked`. Turn off for a repository that does not commit its
+    /// `Cargo.lock` (a library's, usually), where `--locked` would fail in CI.
+    #[serde(default = "locked_default")]
+    pub locked: bool,
     /// Where to write a target, relative to the repository root, instead of under the template's
     /// output directory. Facet generators only: an SDK keeps its Python types inside its package.
     #[serde(default)]
@@ -46,6 +50,10 @@ pub struct GeneratorEntry {
     pub roots: Vec<TypePath>,
     #[serde(default)]
     pub exclude: Vec<TypePath>,
+}
+
+fn locked_default() -> bool {
+    true
 }
 
 /// Per-target output paths for a Facet generator.
