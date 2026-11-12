@@ -10,7 +10,7 @@
 //! * [`class`] puts the repository in one of four classes. `Facet` reaches every target through
 //!   `wirefold_facet`; `Schemars` produces JSON Schema; `SerdeOnly` has a wire form but no schema
 //!   and so can generate nothing; `NoTypes` has nothing to bind.
-//! * [`check`] reports rule violations (`BND001`..`BND013`); [`plan`] and [`plan::apply`] write the
+//! * [`check`] reports rule violations (`BND001`..`BND014`); [`plan`] and [`plan::apply`] write the
 //!   manifest, generators, workflow and dev-dependencies that fix them.
 //! * [`template`] is the versioned standard. [`render`] renders from it deterministically, so a
 //!   template change shows up as drift in every repository carrying the old scaffold.

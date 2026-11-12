@@ -1,6 +1,6 @@
 # The fleet's language-bindings template, version 2.
 #
-# v2: a schemars generator deletes its own schema directory before writing, so the schema of a root
+# v2: `facet.min_rust` (BND014). A schemars generator a schemars generator deletes its own schema directory before writing, so the schema of a root
 # that was removed or excluded does not outlive it.
 #
 # `caretaker-bindings check` compares a repository against this file and against what it renders
@@ -25,6 +25,8 @@ wirefold_facet_git = "https://github.com/webfold-ai/wirefold"
 # Bump to the merge commit of wirefold#9 once it lands on main.
 wirefold_facet_rev = "41016d582a9e2cc6b5485e1947bd9ea1722ad8d4"
 facet_version = "0.46"
+# facet 0.46 does not build on anything older, so neither does a generator that uses it.
+min_rust = "1.90"
 
 [schemars]
 # Types that derive `schemars::JsonSchema` get a JSON Schema document; every other language reads

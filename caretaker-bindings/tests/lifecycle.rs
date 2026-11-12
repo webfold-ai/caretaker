@@ -285,6 +285,8 @@ fn run_generator(root: &Path) {
     let out = Command::new("cargo")
         .args(["run", "--quiet", "--example", "gen_bindings"])
         .current_dir(root)
+        // Do not inherit the toolchain this test run was pinned to: the fixture picks its own.
+        .env_remove("RUSTUP_TOOLCHAIN")
         .env(
             "CARGO_TARGET_DIR",
             std::env::temp_dir().join("caretaker-bindings-fixture-target"),
@@ -438,4 +440,43 @@ fn a_package_that_is_both_generator_and_ignored_is_a_manifest_error() {
     assert!(r.findings[0]
         .message
         .contains("both a [[generator]] and an [[ignore]]"));
+}
+
+#[test]
+fn the_facet_path_is_refused_on_a_toolchain_it_cannot_build_on() {
+    let dir = lib_repo("facet::Facet", "facet = \"0.46\"\n");
+    let t = Template::builtin().expect("template");
+    plan_and_apply(dir.path(), &t);
+    for o in [
+        "python/demo_api.py",
+        "typescript/demo-api.ts",
+        "go/demo_api/bindings.go",
+        "schema/demo-api.schema.json",
+    ] {
+        write(dir.path(), &format!("bindings/{o}"), "x\n");
+    }
+    assert!(report(dir.path(), &t).findings.is_empty());
+
+    write(
+        dir.path(),
+        "rust-toolchain.toml",
+        "[toolchain]\nchannel = \"1.88.0\"\n",
+    );
+    let r = report(dir.path(), &t);
+    assert_eq!(rules(&r), ["BND014"], "{:#?}", r.findings);
+    assert!(r.findings[0].message.contains("1.88.0") && r.findings[0].message.contains("1.90"));
+
+    // A moving channel is not a pin to compare, and a new enough pin is fine.
+    write(
+        dir.path(),
+        "rust-toolchain.toml",
+        "[toolchain]\nchannel = \"stable\"\n",
+    );
+    assert!(report(dir.path(), &t).findings.is_empty());
+    write(
+        dir.path(),
+        "rust-toolchain.toml",
+        "[toolchain]\nchannel = \"1.91.0\"\n",
+    );
+    assert!(report(dir.path(), &t).findings.is_empty());
 }

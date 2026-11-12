@@ -44,6 +44,8 @@ pub struct FacetSettings {
     pub wirefold_facet_git: String,
     pub wirefold_facet_rev: String,
     pub facet_version: String,
+    /// `major.minor` of the oldest Rust the Facet path supports.
+    pub min_rust: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

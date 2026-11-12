@@ -183,7 +183,7 @@ pub fn plan(root: &Path, template: &Template, exposure: &Exposure) -> Result<Pla
         for t in pkg
             .types
             .iter()
-            .filter(|t| t.kinds.contains(&kind.derive()) && !(t.public && !t.generic))
+            .filter(|t| t.kinds.contains(&kind.derive()) && (!t.public || t.generic))
         {
             plan.notes.push(format!(
                 "{}: {} derives a schema but is {}; not proposed as a root",

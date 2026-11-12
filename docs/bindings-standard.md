@@ -86,6 +86,7 @@ bindings. An `[[ignore]]` without a reason is refused.
 | BND011 | warning | the manifest names a type or package the scan cannot find |
 | BND012 | info | a Cargo manifest did not parse and was left out (a template, say) |
 | BND013 | info | a package is deliberately ignored; the reason is shown |
+| BND014 | error | a Facet package whose repository pins a Rust older than the template's `facet.min_rust` (1.90), by `rust-toolchain` or the package's `rust-version` |
 
 ## How the template is enforced
 

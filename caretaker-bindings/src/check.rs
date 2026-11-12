@@ -40,6 +40,8 @@ pub enum Rule {
     Bnd012,
     /// A package is deliberately left out by the manifest's `[[ignore]]`.
     Bnd013,
+    /// The repository pins a Rust older than the Facet path supports.
+    Bnd014,
 }
 
 impl Rule {
@@ -58,6 +60,7 @@ impl Rule {
             Self::Bnd011 => "BND011",
             Self::Bnd012 => "BND012",
             Self::Bnd013 => "BND013",
+            Self::Bnd014 => "BND014",
         }
     }
 }
@@ -273,6 +276,9 @@ fn structural(root: &Path, t: &Template, e: &Exposure, report: &mut Report) -> R
         }
         check_types(report, pkg, kind, entry);
         check_deps(report, t, pkg, kind);
+        if kind == GeneratorKind::Facet {
+            check_toolchain(report, t, e, pkg);
+        }
         for o in outputs(t, pkg, entry) {
             if !root.join(&o.path).is_file() {
                 push(
@@ -391,6 +397,32 @@ fn check_types(
             ),
             remedy: "correct the path or remove the root".into(),
         });
+    }
+}
+
+/// Facet needs a recent Rust. Either the repository's toolchain pin or the package's own
+/// `rust-version` below the template's minimum means the generator cannot build there.
+fn check_toolchain(report: &mut Report, t: &Template, e: &Exposure, pkg: &Package) {
+    let Some(min) = crate::scan::major_minor(&t.facet.min_rust) else {
+        return;
+    };
+    let pins = [
+        e.toolchain.as_deref().map(|v| ("rust-toolchain", v)),
+        pkg.rust_version.as_deref().map(|v| ("rust-version", v)),
+    ];
+    for (what, v) in pins.into_iter().flatten() {
+        if crate::scan::major_minor(v).is_some_and(|have| have < min) {
+            push(
+                report,
+                Rule::Bnd014,
+                Some(pkg),
+                format!(
+                    "{} sets {what} = {v}, but the Facet path needs Rust {} or newer",
+                    pkg.name, t.facet.min_rust
+                ),
+                "raise the pin, or derive schemars::JsonSchema instead (no Rust floor)",
+            );
+        }
     }
 }
 

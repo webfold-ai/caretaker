@@ -133,6 +133,8 @@ pub struct Package {
     pub dir: PathBuf,
     /// Has `src/lib.rs`, so an example can name its types.
     pub is_lib: bool,
+    /// `[package] rust-version`, when written as a string (not `workspace = true`).
+    pub rust_version: Option<String>,
     /// Every dependency name in every dependency table.
     pub deps: BTreeSet<String>,
     /// How each dependency is declared, for the ones a template can pin (git source, revision).
@@ -151,6 +153,8 @@ impl Package {
 pub struct Exposure {
     pub root: PathBuf,
     pub packages: Vec<Package>,
+    /// The Rust the repository pins in `rust-toolchain.toml` (or `rust-toolchain`), as written.
+    pub toolchain: Option<String>,
     /// Manifests that did not parse (a template with placeholders, say) and were left out, with why.
     pub skipped: Vec<(PathBuf, String)>,
 }
@@ -190,6 +194,7 @@ pub fn scan(root: &Path) -> Result<Exposure, BindingsError> {
     Ok(Exposure {
         root: root.to_path_buf(),
         packages,
+        toolchain: read_toolchain(root),
         skipped,
     })
 }
@@ -263,10 +268,37 @@ fn read_package(root: &Path, manifest: &Path) -> Result<Option<Package>, Binding
         name: PackageName::new(name),
         dir: dir.strip_prefix(root).unwrap_or(dir).to_path_buf(),
         is_lib,
+        rust_version: doc
+            .get("package")
+            .and_then(|p| p.get("rust-version"))
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned),
         deps,
         dep_specs,
         types,
     }))
+}
+
+/// The channel pinned by `rust-toolchain.toml`, or the contents of a bare `rust-toolchain` file.
+fn read_toolchain(root: &Path) -> Option<String> {
+    if let Ok(text) = std::fs::read_to_string(root.join("rust-toolchain.toml")) {
+        let doc: toml::Table = text.parse().ok()?;
+        return doc.get("toolchain")?.get("channel")?.as_str().map(str::to_owned);
+    }
+    let text = std::fs::read_to_string(root.join("rust-toolchain")).ok()?;
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))?;
+    Some(line.to_owned())
+}
+
+/// `1.88.0` and `1.88` are `(1, 88)`; `stable`, `nightly-2025-01-01` and the like are `None`.
+pub fn major_minor(v: &str) -> Option<(u32, u32)> {
+    let mut it = v.trim().split('.');
+    let major = it.next()?.parse().ok()?;
+    let minor = it.next()?.parse().ok()?;
+    Some((major, minor))
 }
 
 fn dep_keys(
@@ -429,6 +461,14 @@ mod tests {
         let t = types("#[cfg_attr(feature = \"schema\", derive(JsonSchema))]\npub struct A;\n");
         assert_eq!(t.len(), 1);
         assert!(t[0].has_schema());
+    }
+
+    #[test]
+    fn rust_versions_compare_by_major_and_minor() {
+        assert_eq!(major_minor("1.88.0"), Some((1, 88)));
+        assert_eq!(major_minor("1.90"), Some((1, 90)));
+        assert_eq!(major_minor("stable"), None);
+        assert_eq!(major_minor("nightly-2025-01-01"), None);
     }
 
     #[test]
