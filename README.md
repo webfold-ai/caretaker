@@ -51,6 +51,9 @@ caretaker/                       # workspace root (this file)
 └── docs/                         # architecture, capability-map, plan-format, security-policy
 ```
 
+Git dependency pins and per-change semver are handled by `caretaker-pins` and `caretakers-bump`,
+chained by `scripts/fleet-update.sh`: see [`docs/git-pins.md`](docs/git-pins.md).
+
 The code-review service boundary, incumbent capability map, and forge auth
 integration status are in
 [`docs/CODE-REVIEW-SERVICE.md`](docs/CODE-REVIEW-SERVICE.md). The review-run
