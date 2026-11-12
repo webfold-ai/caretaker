@@ -276,6 +276,7 @@ fn structural(root: &Path, t: &Template, e: &Exposure, report: &mut Report) -> R
         }
         check_types(report, pkg, kind, entry);
         check_deps(report, t, pkg, kind);
+        check_features(report, pkg, entry);
         if kind == GeneratorKind::Facet {
             check_toolchain(report, t, e, pkg);
         }
@@ -423,6 +424,43 @@ fn check_toolchain(report: &mut Report, t: &Template, e: &Exposure, pkg: &Packag
                 "raise the pin, or derive schemars::JsonSchema instead (no Rust floor)",
             );
         }
+    }
+}
+
+/// A generator that needs features must not break the package's plain build: the example has to
+/// declare `required-features`, and the package has to define the features at all.
+fn check_features(report: &mut Report, pkg: &Package, entry: &crate::manifest::GeneratorEntry) {
+    if entry.features.is_empty() {
+        return;
+    }
+    let undefined: Vec<&str> = entry
+        .features
+        .iter()
+        .map(String::as_str)
+        .filter(|f| !pkg.features.contains(*f))
+        .collect();
+    if !undefined.is_empty() {
+        push(
+            report,
+            Rule::Bnd010,
+            Some(pkg),
+            format!("the generator needs features {} that {} does not define in [features]", undefined.join(", "), pkg.name),
+            "define the feature (an optional `facet` dependency: `facet = [\"dep:facet\"]`), or correct `features` in the manifest",
+        );
+    }
+    let declared = pkg.examples.get("gen_bindings");
+    if declared.is_none_or(|r| r != &entry.features) {
+        push(
+            report,
+            Rule::Bnd010,
+            Some(pkg),
+            format!(
+                "[[example]] gen_bindings in {} does not declare required-features = [{}], so `cargo test` would try to build it without them",
+                pkg.name,
+                entry.features.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(", ")
+            ),
+            "run `caretaker-bindings plan --apply`",
+        );
     }
 }
 

@@ -3,6 +3,8 @@
 //! Caretaker adds types to it and never removes one. A type a human does not want bound goes in
 //! `exclude`, which is how the standard distinguishes "forgotten" from "deliberately left out".
 
+use std::path::{Component, PathBuf};
+
 use serde::{Deserialize, Serialize};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
@@ -32,10 +34,39 @@ pub struct IgnoreEntry {
 pub struct GeneratorEntry {
     pub package: PackageName,
     pub kind: GeneratorKind,
+    /// Cargo features the generator needs (the ones that gate the schema derive), passed as
+    /// `--features` when it runs.
+    #[serde(default)]
+    pub features: Vec<String>,
+    /// Where to write a target, relative to the repository root, instead of under the template's
+    /// output directory. Facet generators only: an SDK keeps its Python types inside its package.
+    #[serde(default)]
+    pub outputs: Outputs,
     #[serde(default)]
     pub roots: Vec<TypePath>,
     #[serde(default)]
     pub exclude: Vec<TypePath>,
+}
+
+/// Per-target output paths for a Facet generator.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Outputs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typescript: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go: Option<PathBuf>,
+    #[serde(default, rename = "json-schema", skip_serializing_if = "Option::is_none")]
+    pub json_schema: Option<PathBuf>,
+}
+
+impl Outputs {
+    fn all(&self) -> impl Iterator<Item = &PathBuf> {
+        [&self.python, &self.typescript, &self.go, &self.json_schema]
+            .into_iter()
+            .flatten()
+    }
 }
 
 impl GeneratorEntry {
@@ -59,6 +90,18 @@ impl Manifest {
                 origin,
                 format!("[[ignore]] for {} needs a reason", bad.package),
             ));
+        }
+        for g in &m.generators {
+            if let Some(bad) = g
+                .outputs
+                .all()
+                .find(|p| p.components().any(|c| !matches!(c, Component::Normal(_))))
+            {
+                return Err(BindingsError::parse(
+                    origin,
+                    format!("output {} must be a relative path without `..`", bad.display()),
+                ));
+            }
         }
         // A package cannot be both bound and left out: planning would keep generating for it
         // while the check reported it as ignored.
@@ -88,6 +131,7 @@ impl Manifest {
 pub struct Proposal {
     pub package: PackageName,
     pub kind: GeneratorKind,
+    pub features: Vec<String>,
     pub roots: Vec<TypePath>,
 }
 
@@ -127,6 +171,10 @@ pub fn merge(existing: Option<&str>, proposals: &[Proposal]) -> Result<String, B
                     GeneratorKind::Facet => "facet",
                     GeneratorKind::Schemars => "schemars",
                 });
+                if !p.features.is_empty() {
+                    t["features"] =
+                        Item::Value(Value::Array(p.features.iter().map(String::as_str).collect()));
+                }
                 t["roots"] = Item::Value(Value::Array(Array::new()));
                 t["exclude"] = Item::Value(Value::Array(Array::new()));
                 tables.push(t);
@@ -171,6 +219,7 @@ mod tests {
         Proposal {
             package: PackageName::new("demo"),
             kind: GeneratorKind::Schemars,
+            features: Vec::new(),
             roots: roots.iter().map(|r| TypePath::new(*r)).collect(),
         }
     }
@@ -222,6 +271,22 @@ mod tests {
         let text = "version = 1\n\n[[generator]]\npackage = \"x\"\nkind = \"facet\"\nroots = []\nexclude = []\n\n[[ignore]]\npackage = \"x\"\nreason = \"r\"\n";
         let err = Manifest::parse(text, std::path::Path::new("m")).expect_err("conflict");
         assert!(err.to_string().contains("both a [[generator]] and an [[ignore]]"));
+    }
+
+    #[test]
+    fn features_and_output_overrides_round_trip_and_are_validated() {
+        let text = "version = 1\n\n[[generator]]\npackage = \"x\"\nkind = \"facet\"\nfeatures = [\"facet\"]\nroots = [\"crate::A\"]\n\n[generator.outputs]\npython = \"python/x/types.py\"\njson-schema = \"schema/x.json\"\n";
+        let m = Manifest::parse(text, std::path::Path::new("m")).expect("parse");
+        assert_eq!(m.generators[0].features, vec!["facet"]);
+        assert_eq!(
+            m.generators[0].outputs.python.as_deref(),
+            Some(std::path::Path::new("python/x/types.py"))
+        );
+        assert!(m.generators[0].outputs.go.is_none());
+        let bad = text.replace("python/x/types.py", "../escape.py");
+        assert!(Manifest::parse(&bad, std::path::Path::new("m")).is_err());
+        let abs = text.replace("python/x/types.py", "/etc/passwd");
+        assert!(Manifest::parse(&abs, std::path::Path::new("m")).is_err());
     }
 
     #[test]

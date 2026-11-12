@@ -31,6 +31,11 @@ The class says how the repository's types can reach other languages.
 fix is a choice about which types are the public API, and a tool should not make it. Deriving
 `JsonSchema` or `Facet` on those types moves the repository into a class that can be generated.
 
+A schema derive written `#[cfg_attr(feature = "x", derive(facet::Facet))]` is understood: the plan
+records `features = ["x"]`, adds `[[example]] name = "gen_bindings" required-features = ["x"]` (so a plain
+`cargo test` skips the generator), and the workflow runs it with `--features x`. A package in a
+subdirectory (no root `Cargo.toml`) is selected with `--manifest-path`, not `-p`.
+
 The scan is a source scan, not a compile. It reads `#[derive(..)]` lists (including `cfg_attr`),
 ignores comments, and skips `target`, `vendor`, `fixtures`, `templates` and similar. It can be wrong
 about types in inline `mod x { }` blocks or produced by macros, so every path it proposes is
@@ -55,6 +60,13 @@ package = "my-api"
 kind = "facet"                      # or "schemars"
 roots = ["crate::model::Job", "crate::model::State"]
 exclude = ["crate::model::Internal"]
+
+# An SDK keeps its generated types inside its own package, and gates the derive behind a feature so
+# that users of the library do not pay for facet:
+#   features = ["facet"]              # passed as --features; the [[example]] gets required-features
+#   [generator.outputs]               # per-target paths, relative to the repository root (Facet only)
+#   python = "python/my_sdk/_generated.py"
+#   typescript = "src/generated.ts"
 
 [[ignore]]                          # leave a whole package out, with a reason
 package = "my-api-mcp"
@@ -82,7 +94,7 @@ bindings. An `[[ignore]]` without a reason is refused.
 | BND007 | error | a generated output is missing |
 | BND008 | error | a public type derives a schema and is neither a root nor excluded |
 | BND009 | error | the package has no `src/lib.rs`, so an example cannot name its types |
-| BND010 | error | a dependency the generator needs is missing, or `wirefold_facet` is pinned to a revision other than the template's |
+| BND010 | error | a dependency the generator needs is missing, `wirefold_facet` is pinned to a revision other than the template's, or a generator that needs `features` lacks the feature or the example's `required-features` |
 | BND011 | warning | the manifest names a type or package the scan cannot find |
 | BND012 | info | a Cargo manifest did not parse and was left out (a template, say) |
 | BND013 | info | a package is deliberately ignored; the reason is shown |

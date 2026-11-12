@@ -282,8 +282,14 @@ fn a_manifest_naming_a_vanished_package_is_a_warning() {
 static COMPILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn run_generator(root: &Path) {
+    run_generator_with(root, &[]);
+}
+
+fn run_generator_with(root: &Path, extra: &[&str]) {
     let out = Command::new("cargo")
-        .args(["run", "--quiet", "--example", "gen_bindings"])
+        .args(["run", "--quiet"])
+        .args(extra)
+        .args(["--example", "gen_bindings"])
         .current_dir(root)
         // Do not inherit the toolchain this test run was pinned to: the fixture picks its own.
         .env_remove("RUSTUP_TOOLCHAIN")
@@ -479,4 +485,149 @@ fn the_facet_path_is_refused_on_a_toolchain_it_cannot_build_on() {
         "[toolchain]\nchannel = \"1.91.0\"\n",
     );
     assert!(report(dir.path(), &t).findings.is_empty());
+}
+
+/// An SDK-shaped fixture: the Rust crate lives in `rust/` (there is no root manifest), the schema
+/// derive is behind an optional feature, and the Python and TypeScript types belong inside the
+/// package directories, not under `bindings/`.
+fn sdk_repo() -> TempDir {
+    let dir = TempDir::new().expect("tempdir");
+    write(
+        dir.path(),
+        "rust/Cargo.toml",
+        "[package]\nname = \"demo-sdk\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\nfacet = { version = \"0.46\", optional = true }\n\n[features]\nfacet = [\"dep:facet\"]\n",
+    );
+    write(dir.path(), "rust/src/lib.rs", "pub mod types;\n");
+    write(
+        dir.path(),
+        "rust/src/types.rs",
+        "use serde::{Deserialize, Serialize};\n\n/// A paper.\n#[derive(Debug, Clone, Serialize, Deserialize)]\n#[cfg_attr(feature = \"facet\", derive(facet::Facet))]\npub struct Paper {\n    pub id: String,\n    pub authors: Vec<String>,\n    pub note: Option<String>,\n}\n",
+    );
+    dir
+}
+
+#[test]
+fn a_feature_gated_facet_sdk_is_planned_checked_and_keeps_plain_builds_working() {
+    let dir = sdk_repo();
+    let t = Template::builtin().expect("template");
+    assert_eq!(report(dir.path(), &t).class, BindingsClass::Facet);
+
+    plan_and_apply(dir.path(), &t);
+    let manifest = fs::read_to_string(dir.path().join("bindings/bindings.toml")).expect("manifest");
+    assert!(manifest.contains("features = [\"facet\"]"), "{manifest}");
+    assert!(manifest.contains("crate::types::Paper"), "{manifest}");
+    let cargo = fs::read_to_string(dir.path().join("rust/Cargo.toml")).expect("cargo");
+    assert!(
+        cargo.contains("[[example]]") && cargo.contains("required-features = [\"facet\"]"),
+        "{cargo}"
+    );
+    let workflow = fs::read_to_string(dir.path().join(".github/workflows/bindings.yml")).expect("workflow");
+    assert!(
+        workflow.contains(
+            "cargo run --locked --features facet --example gen_bindings --manifest-path rust/Cargo.toml"
+        ),
+        "{workflow}"
+    );
+
+    // A human routes the Python and TypeScript types into the package.
+    write(
+        dir.path(),
+        "bindings/bindings.toml",
+        &format!("{manifest}\n[generator.outputs]\npython = \"python/demo/types_generated.py\"\ntypescript = \"src/generated.ts\"\n"),
+    );
+    let r = report(dir.path(), &t);
+    assert!(
+        r.findings.iter().any(|f| f.rule == Rule::Bnd006),
+        "the generator is stale: {:#?}",
+        r.findings
+    );
+    plan_and_apply(dir.path(), &t);
+    let example = fs::read_to_string(dir.path().join("rust/examples/gen_bindings.rs")).expect("example");
+    assert!(
+        example.contains("python/demo/types_generated.py") && example.contains("src/generated.ts"),
+        "{example}"
+    );
+    assert!(
+        example.contains("bindings/go/demo_sdk/bindings.go"),
+        "the other targets keep their defaults"
+    );
+
+    // Missing required-features is a finding, not a silent break of `cargo test`.
+    let broken = cargo.replace("required-features = [\"facet\"]\n", "");
+    write(dir.path(), "rust/Cargo.toml", &broken);
+    let r = report(dir.path(), &t);
+    assert!(
+        r.findings
+            .iter()
+            .any(|f| f.rule == Rule::Bnd010 && f.message.contains("required-features")),
+        "{:#?}",
+        r.findings
+    );
+    write(dir.path(), "rust/Cargo.toml", &cargo);
+
+    // Outputs the generator has not produced yet are BND007 at the overridden paths.
+    let r = report(dir.path(), &t);
+    let missing: Vec<&str> = r
+        .findings
+        .iter()
+        .filter(|f| f.rule == Rule::Bnd007)
+        .map(|f| f.message.as_str())
+        .collect();
+    assert!(
+        missing
+            .iter()
+            .any(|m| m.contains("python/demo/types_generated.py")),
+        "{missing:?}"
+    );
+    assert!(
+        missing.iter().any(|m| m.contains("src/generated.ts")),
+        "{missing:?}"
+    );
+}
+
+#[test]
+fn the_rendered_feature_gated_generator_runs_with_the_feature_and_the_plain_build_skips_it() {
+    if std::env::var_os("CARETAKER_BINDINGS_COMPILE").is_none() {
+        eprintln!("skipping: set CARETAKER_BINDINGS_COMPILE=1 to compile fixtures");
+        return;
+    }
+    let _serial = COMPILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = sdk_repo();
+    let t = Template::builtin().expect("template");
+    plan_and_apply(dir.path(), &t);
+    let manifest = fs::read_to_string(dir.path().join("bindings/bindings.toml")).expect("manifest");
+    write(
+        dir.path(),
+        "bindings/bindings.toml",
+        &format!("{manifest}\n[generator.outputs]\npython = \"python/demo/types_generated.py\"\ntypescript = \"src/generated.ts\"\n"),
+    );
+    plan_and_apply(dir.path(), &t);
+
+    // Without the feature, building every example must still succeed: the generator is skipped.
+    let plain = Command::new("cargo")
+        .args(["build", "--quiet", "--examples"])
+        .current_dir(dir.path().join("rust"))
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env(
+            "CARGO_TARGET_DIR",
+            std::env::temp_dir().join("caretaker-bindings-fixture-target"),
+        )
+        .output()
+        .expect("spawn cargo");
+    assert!(
+        plain.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+
+    run_generator_with(&dir.path().join("rust"), &["--features", "facet"]);
+    let ts = fs::read_to_string(dir.path().join("src/generated.ts")).expect("typescript");
+    assert!(
+        ts.contains("export interface Paper") && ts.contains("note?: string | null"),
+        "{ts}"
+    );
+    let py = fs::read_to_string(dir.path().join("python/demo/types_generated.py")).expect("python");
+    assert!(py.contains("class Paper") && py.contains("def from_dict"), "{py}");
+    let r = report(dir.path(), &t);
+    assert!(r.findings.is_empty(), "{:#?}", r.findings);
 }

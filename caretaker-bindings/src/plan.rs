@@ -94,6 +94,48 @@ fn add_dev_dependencies(
 /// The dependency a Facet generator needs, which the template pins.
 pub const WIREFOLD_FACET: &str = "wirefold_facet";
 
+/// Make sure `[[example]] name = "<example>"` exists with `required-features`, so a plain
+/// `cargo test` (which builds examples) skips a generator whose types only derive a schema when a
+/// feature is on. `None` if it already is.
+fn ensure_example(text: &str, example: &str, features: &[String]) -> Result<Option<String>, BindingsError> {
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| BindingsError::Plan(format!("Cargo.toml: {e}")))?;
+    if !doc.contains_key("example") {
+        doc["example"] = Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
+    }
+    let tables = doc["example"]
+        .as_array_of_tables_mut()
+        .ok_or_else(|| BindingsError::Plan("`example` must be an array of tables".into()))?;
+    let wanted: toml_edit::Array = features.iter().map(String::as_str).collect();
+    let pos = tables
+        .iter()
+        .position(|t| t.get("name").and_then(Item::as_str) == Some(example));
+    let table = match pos {
+        Some(i) => tables.get_mut(i),
+        None => {
+            let mut t = Table::new();
+            t["name"] = toml_edit::value(example);
+            tables.push(t);
+            let last = tables.len() - 1;
+            tables.get_mut(last)
+        }
+    };
+    let Some(table) = table else {
+        return Ok(None);
+    };
+    let current: Vec<String> = table
+        .get("required-features")
+        .and_then(Item::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    if current == features {
+        return Ok(None);
+    }
+    table["required-features"] = toml_edit::value(wanted);
+    Ok(Some(doc.to_string()))
+}
+
 /// Point `name`'s git dependency at `rev`, wherever it is declared. `None` if it already is, or if
 /// `name` is not a git dependency on `git`.
 fn repin(text: &str, name: &str, git: &str, rev: &str) -> Result<Option<String>, BindingsError> {
@@ -192,9 +234,38 @@ pub fn plan(root: &Path, template: &Template, exposure: &Exposure) -> Result<Pla
                 if t.generic { "generic" } else { "not public" }
             ));
         }
+        // The features that gate the roots' schema derive, if they all agree on one.
+        let features = {
+            let mut gates: Vec<&str> = pkg
+                .types
+                .iter()
+                .filter(|t| t.kinds.contains(&kind.derive()) && t.public && !t.generic)
+                .filter_map(|t| t.schema_feature.as_deref())
+                .collect();
+            gates.sort_unstable();
+            gates.dedup();
+            let all_gated = pkg
+                .types
+                .iter()
+                .filter(|t| t.kinds.contains(&kind.derive()) && t.public && !t.generic)
+                .all(|t| t.schema_feature.is_some() && !t.schema_always);
+            match (gates.as_slice(), all_gated) {
+                ([one], true) => vec![(*one).to_owned()],
+                ([], _) => Vec::new(),
+                _ => {
+                    plan.notes.push(format!(
+                        "{}: schema derives are gated by different features or only some are gated; \
+                         set `features` in the manifest by hand",
+                        pkg.name
+                    ));
+                    Vec::new()
+                }
+            }
+        };
         proposals.push(Proposal {
             package: pkg.name.clone(),
             kind,
+            features,
             roots,
         });
     }
@@ -239,6 +310,11 @@ pub fn plan(root: &Path, template: &Template, exposure: &Exposure) -> Result<Pla
                     }
                 }
                 None => {}
+            }
+        }
+        if !entry.features.is_empty() {
+            if let Some(t) = ensure_example(&updated, "gen_bindings", &entry.features)? {
+                updated = t;
             }
         }
         if updated != text {

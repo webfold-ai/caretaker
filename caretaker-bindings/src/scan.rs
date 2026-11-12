@@ -109,6 +109,11 @@ pub struct DerivedType {
     pub public: bool,
     /// Has type parameters, so it needs a concrete instantiation to describe.
     pub generic: bool,
+    /// A schema derive (`Facet`, `JsonSchema`) is written plainly, so the type has it always.
+    pub schema_always: bool,
+    /// The cargo feature that gates the schema derive, when every schema derive is
+    /// `#[cfg_attr(feature = "x", derive(..))]` with the same feature.
+    pub schema_feature: Option<String>,
 }
 
 impl DerivedType {
@@ -139,6 +144,10 @@ pub struct Package {
     pub deps: BTreeSet<String>,
     /// How each dependency is declared, for the ones a template can pin (git source, revision).
     pub dep_specs: std::collections::BTreeMap<String, DepSpec>,
+    /// The package's `[features]`.
+    pub features: BTreeSet<String>,
+    /// `[[example]]` entries: name to `required-features`.
+    pub examples: std::collections::BTreeMap<String, Vec<String>>,
     pub types: Vec<DerivedType>,
 }
 
@@ -268,6 +277,28 @@ fn read_package(root: &Path, manifest: &Path) -> Result<Option<Package>, Binding
         name: PackageName::new(name),
         dir: dir.strip_prefix(root).unwrap_or(dir).to_path_buf(),
         is_lib,
+        features: doc
+            .get("features")
+            .and_then(toml::Value::as_table)
+            .map(|t| t.keys().cloned().collect())
+            .unwrap_or_default(),
+        examples: doc
+            .get("example")
+            .and_then(toml::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| {
+                        let name = e.get("name")?.as_str()?.to_owned();
+                        let req = e
+                            .get("required-features")
+                            .and_then(toml::Value::as_array)
+                            .map(|r| r.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                            .unwrap_or_default();
+                        Some((name, req))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         rust_version: doc
             .get("package")
             .and_then(|p| p.get("rust-version"))
@@ -365,46 +396,78 @@ fn without_line_comments(text: &str) -> String {
 fn derived_types(text: &str, module: &str, file: &Path) -> Vec<DerivedType> {
     let text = without_line_comments(text);
     let text = text.as_str();
-    // A derive list (or a cfg_attr wrapping one), any attributes and comments between it and the
-    // item, then the item.
-    let re = match Regex::new(
-        r"(?m)(?:#\[derive\(([^)]*)\)\]|#\[cfg_attr\([^,\]]+,\s*derive\(([^)]*)\)\)\])((?:\s*(?:#\[[^\]]*\]|//[^\n]*))*)\s*(pub(?:\([^)]*\))?\s+)?(?:struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(<)?",
-    ) {
-        Ok(re) => re,
-        Err(_) => return Vec::new(),
-    };
-    let Ok(stacked) = Regex::new(r"derive\(([^)]*)\)") else {
+    // The attributes in front of an item, then the item.
+    let (Ok(item), Ok(attr), Ok(plain), Ok(cfg), Ok(feat)) = (
+        Regex::new(
+            r"(?m)((?:#\[[^\]]*\]\s*)+)(pub(?:\([^)]*\))?\s+)?(?:struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(<)?",
+        ),
+        Regex::new(r"#\[([^\]]*)\]"),
+        Regex::new(r"^derive\(([^)]*)\)$"),
+        Regex::new(r"(?s)^cfg_attr\(\s*(.+)\s*,\s*derive\(([^)]*)\)\s*\)$"),
+        Regex::new(r#"^feature\s*=\s*"([^"]+)"$"#),
+    ) else {
         return Vec::new();
     };
     let mut out: Vec<DerivedType> = Vec::new();
-    for cap in re.captures_iter(text) {
-        let mut lists: Vec<&str> = vec![cap.get(1).or_else(|| cap.get(2)).map_or("", |m| m.as_str())];
-        // Further derive attributes stacked between the first one and the item.
-        if let Some(between) = cap.get(3) {
-            lists.extend(
-                stacked
-                    .captures_iter(between.as_str())
-                    .filter_map(|c| c.get(1).map(|m| m.as_str())),
-            );
-        }
+    for cap in item.captures_iter(text) {
+        let chain = cap.get(1).map_or("", |m| m.as_str());
         let mut kinds = BTreeSet::new();
-        for item in lists.iter().flat_map(|l| l.split(',')) {
-            match item.trim().rsplit("::").next().unwrap_or("").trim() {
-                "Serialize" | "Deserialize" => kinds.insert(DeriveKind::Serde),
-                "Facet" => kinds.insert(DeriveKind::Facet),
-                "JsonSchema" => kinds.insert(DeriveKind::JsonSchema),
-                _ => false,
+        let mut schema_always = false;
+        let mut gates: BTreeSet<String> = BTreeSet::new();
+        for a in attr.captures_iter(chain) {
+            let body = a.get(1).map_or("", |m| m.as_str()).trim();
+            // (the feature gating this derive list, if it is gated by one named feature; whether
+            // it is gated at all; the derive list)
+            let (feature, gated, list) = if let Some(c) = plain.captures(body) {
+                (None, false, c.get(1).map_or("", |m| m.as_str()))
+            } else if let Some(c) = cfg.captures(body) {
+                let cond = c.get(1).map_or("", |m| m.as_str().trim());
+                let f = feat
+                    .captures(cond)
+                    .and_then(|f| f.get(1))
+                    .map(|m| m.as_str().to_owned());
+                // A condition that is not a single feature cannot be named, so it counts as always.
+                let gated = f.is_some();
+                (f, gated, c.get(2).map_or("", |m| m.as_str()))
+            } else {
+                continue;
             };
+            for derive in list.split(',') {
+                let kind = match derive.trim().rsplit("::").next().unwrap_or("").trim() {
+                    "Serialize" | "Deserialize" => DeriveKind::Serde,
+                    "Facet" => DeriveKind::Facet,
+                    "JsonSchema" => DeriveKind::JsonSchema,
+                    _ => continue,
+                };
+                kinds.insert(kind);
+                if kind != DeriveKind::Serde {
+                    match (gated, &feature) {
+                        (true, Some(f)) => {
+                            gates.insert(f.clone());
+                        }
+                        _ => schema_always = true,
+                    }
+                }
+            }
         }
         if kinds.is_empty() {
             continue;
         }
-        let name = cap.get(5).map_or("", |m| m.as_str());
-        let vis = cap.get(4).map_or("", |m| m.as_str().trim());
+        let name = cap.get(3).map_or("", |m| m.as_str());
+        let vis = cap.get(2).map_or("", |m| m.as_str().trim());
         let path = TypePath::new(format!("{module}::{name}"));
-        // Several derive attributes on one item: merge into the first record.
+        let schema_feature = if !schema_always && gates.len() == 1 {
+            gates.iter().next().cloned()
+        } else {
+            None
+        };
+        // The same item name twice in one file (inline modules): merge, with "always" winning.
         if let Some(existing) = out.iter_mut().find(|t| t.path == path) {
             existing.kinds.extend(kinds);
+            existing.schema_always |= schema_always;
+            if existing.schema_always {
+                existing.schema_feature = None;
+            }
             continue;
         }
         out.push(DerivedType {
@@ -412,7 +475,9 @@ fn derived_types(text: &str, module: &str, file: &Path) -> Vec<DerivedType> {
             file: file.to_path_buf(),
             kinds,
             public: vis == "pub",
-            generic: cap.get(6).is_some(),
+            generic: cap.get(4).is_some(),
+            schema_always,
+            schema_feature,
         });
     }
     out
@@ -461,6 +526,26 @@ mod tests {
         let t = types("#[cfg_attr(feature = \"schema\", derive(JsonSchema))]\npub struct A;\n");
         assert_eq!(t.len(), 1);
         assert!(t[0].has_schema());
+    }
+
+    #[test]
+    fn a_feature_gated_schema_derive_names_its_feature() {
+        let t = types(
+            "#[derive(Debug, Serialize, Deserialize)]\n#[cfg_attr(feature = \"facet\", derive(facet::Facet))]\npub struct A { x: u8 }\n#[derive(Serialize)]\n#[cfg_attr(feature = \"facet\", derive(facet::Facet))]\n#[cfg_attr(feature = \"schema\", derive(JsonSchema))]\npub struct Two;\n#[derive(Serialize, JsonSchema)]\npub struct Plain;\n",
+        );
+        assert_eq!(t[0].schema_feature.as_deref(), Some("facet"));
+        assert!(!t[0].schema_always && t[0].has_schema());
+        // Two different features: cannot be one feature.
+        assert_eq!(t[1].schema_feature, None);
+        assert!(!t[1].schema_always);
+        // Plain derive: always.
+        assert!(t[2].schema_always && t[2].schema_feature.is_none());
+    }
+
+    #[test]
+    fn a_condition_that_is_not_one_feature_counts_as_always() {
+        let t = types("#[cfg_attr(any(feature = \"a\", test), derive(Facet))]\npub struct A;\n");
+        assert!(t[0].schema_always);
     }
 
     #[test]

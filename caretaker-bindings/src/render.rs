@@ -81,14 +81,10 @@ pub fn outputs(t: &Template, pkg: &Package, entry: &GeneratorEntry) -> Vec<Outpu
     match entry.kind {
         GeneratorKind::Facet => {
             for target in &t.facet.targets {
-                match target {
-                    Target::Python => add(PathBuf::from(format!("python/{lib}.py"))),
-                    Target::Typescript => add(PathBuf::from(format!("typescript/{}.ts", pkg.name))),
-                    Target::Go => add(PathBuf::from(format!("go/{lib}/bindings.go"))),
-                    Target::JsonSchema => {
-                        add(PathBuf::from(format!("schema/{}.schema.json", pkg.name)));
-                    }
-                }
+                out.push(Output {
+                    package: pkg.name.clone(),
+                    path: facet_path(t, pkg, entry, *target),
+                });
             }
         }
         GeneratorKind::Schemars => {
@@ -98,6 +94,49 @@ pub fn outputs(t: &Template, pkg: &Package, entry: &GeneratorEntry) -> Vec<Outpu
         }
     }
     out
+}
+
+/// Where a Facet generator writes `target`, relative to the repository root: the manifest's
+/// override if it has one, else under the template's output directory.
+pub fn facet_path(t: &Template, pkg: &Package, entry: &GeneratorEntry, target: Target) -> PathBuf {
+    let lib = pkg.name.lib_name();
+    let over = match target {
+        Target::Python => &entry.outputs.python,
+        Target::Typescript => &entry.outputs.typescript,
+        Target::Go => &entry.outputs.go,
+        Target::JsonSchema => &entry.outputs.json_schema,
+    };
+    if let Some(p) = over {
+        return p.clone();
+    }
+    t.output_dir.join(match target {
+        Target::Python => format!("python/{lib}.py"),
+        Target::Typescript => format!("typescript/{}.ts", pkg.name),
+        Target::Go => format!("go/{lib}/bindings.go"),
+        Target::JsonSchema => format!("schema/{}.schema.json", pkg.name),
+    })
+}
+
+/// How to select the package on a command line: `-p name` for one at the repository root, and
+/// `--manifest-path dir/Cargo.toml` for one in a subdirectory, where there may be no root manifest.
+pub fn package_selector(pkg: &Package) -> String {
+    if pkg.dir.as_os_str().is_empty() {
+        format!("-p {}", pkg.name)
+    } else {
+        format!(
+            "--manifest-path {}/Cargo.toml",
+            pkg.dir.to_string_lossy().replace('\\', "/")
+        )
+    }
+}
+
+/// `--features a,b ` for the generator's command line, or nothing.
+pub fn features_flag(entry: &GeneratorEntry) -> String {
+    if entry.features.is_empty() {
+        String::new()
+    } else {
+        format!("--features {} ", entry.features.join(","))
+    }
 }
 
 fn example_path(pkg: &Package) -> PathBuf {
@@ -110,9 +149,9 @@ fn generator(t: &Template, pkg: &Package, entry: &GeneratorEntry) -> Rendered {
     let rel = rel.to_string_lossy().replace('\\', "/");
     let mut s = header(t, "//");
     s.push_str(&format!(
-        "//! Writes this package's language bindings under `{}`. Run with\n//! `cargo run --example gen_bindings -p {}`.\n\n",
-        t.output_dir.display(),
-        pkg.name
+        "//! Writes this package's language bindings. Run with\n//! `cargo run {}--example gen_bindings {}`.\n\n",
+        features_flag(entry),
+        package_selector(pkg)
     ));
     match entry.kind {
         GeneratorKind::Facet => {
@@ -120,29 +159,29 @@ fn generator(t: &Template, pkg: &Package, entry: &GeneratorEntry) -> Rendered {
                 "use std::path::Path;\nuse std::{fs, io};\n\nuse wirefold_facet::{emit, Schema};\n\nfn write(out: &Path, rel: &str, body: &str) -> io::Result<()> {\n    let path = out.join(rel);\n    if let Some(dir) = path.parent() {\n        fs::create_dir_all(dir)?;\n    }\n    fs::write(path, body)\n}\n\n",
             );
             s.push_str("fn main() -> Result<(), Box<dyn std::error::Error>> {\n");
+            let root_rel = relative_to_root(&pkg.dir, Path::new(""));
+            let root_rel = root_rel.to_string_lossy().replace('\\', "/");
             s.push_str(&format!(
-                "    let out = Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"{rel}\");\n    let mut schema = Schema::new();\n"
+                "    let root = Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"{root_rel}\");\n    let mut schema = Schema::new();\n"
             ));
             for r in &entry.roots {
                 s.push_str(&format!("    schema.add::<{}>();\n", r.external(&lib)));
             }
             s.push_str("    for w in &schema.warnings {\n        eprintln!(\"warning: {w}\");\n    }\n");
             for target in &t.facet.targets {
+                let path = facet_path(t, pkg, entry, *target);
+                let path = path.to_string_lossy().replace('\\', "/");
                 let line = match target {
-                    Target::Python => {
-                        format!("    write(&out, \"python/{lib}.py\", &emit::python(&schema))?;\n")
+                    Target::Python => format!("    write(&root, \"{path}\", &emit::python(&schema))?;\n"),
+                    Target::Typescript => {
+                        format!("    write(&root, \"{path}\", &emit::typescript(&schema))?;\n")
                     }
-                    Target::Typescript => format!(
-                        "    write(&out, \"typescript/{}.ts\", &emit::typescript(&schema))?;\n",
-                        pkg.name
-                    ),
-                    Target::Go => format!(
-                        "    write(&out, \"go/{lib}/bindings.go\", &emit::go(&schema, \"{lib}\"))?;\n"
-                    ),
-                    Target::JsonSchema => format!(
-                        "    write(&out, \"schema/{}.schema.json\", &emit::json_schema(&schema))?;\n",
-                        pkg.name
-                    ),
+                    Target::Go => {
+                        format!("    write(&root, \"{path}\", &emit::go(&schema, \"{lib}\"))?;\n")
+                    }
+                    Target::JsonSchema => {
+                        format!("    write(&root, \"{path}\", &emit::json_schema(&schema))?;\n")
+                    }
                 };
                 s.push_str(&line);
             }
@@ -179,10 +218,11 @@ fn workflow(t: &Template, generators: &[(&Package, &GeneratorEntry)]) -> Rendere
         "      - uses: {}\n        with:\n          persist-credentials: false\n      - name: Install Rust\n        run: rustup toolchain install stable --profile minimal\n      - name: Generate the bindings\n        run: |\n",
         t.ci.checkout_action
     ));
-    for (pkg, _) in generators {
+    for (pkg, entry) in generators {
         s.push_str(&format!(
-            "          cargo run --locked --example gen_bindings -p {}\n",
-            pkg.name
+            "          cargo run --locked {}--example gen_bindings {}\n",
+            features_flag(entry),
+            package_selector(pkg)
         ));
     }
     let dir = t.output_dir.display();
