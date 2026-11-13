@@ -648,7 +648,9 @@ pub fn reconcile_with_lock(plan: &mut [(GitPin, Verdict)], packages: &[LockPacka
         let mut m: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
             std::collections::BTreeMap::new();
         for (pin, _) in plan.iter() {
-            m.entry(normalize_url(&pin.url)).or_default().insert(pin.package.clone());
+            m.entry(normalize_url(&pin.url))
+                .or_default()
+                .insert(pin.package.clone());
         }
         m
     };
@@ -732,7 +734,9 @@ fn converge_siblings(plan: &mut [(GitPin, Verdict)]) {
     for (pin, v) in plan.iter() {
         if let Verdict::Stale { to, .. } = v {
             if pin.kind == RefKind::Rev && to.commit.is_some() {
-                target.entry(normalize_url(&pin.url)).or_insert_with(|| to.clone());
+                target
+                    .entry(normalize_url(&pin.url))
+                    .or_insert_with(|| to.clone());
             }
         }
     }
@@ -740,11 +744,15 @@ fn converge_siblings(plan: &mut [(GitPin, Verdict)]) {
         if pin.kind != RefKind::Rev {
             continue;
         }
-        let Some(t) = target.get(&normalize_url(&pin.url)) else { continue };
+        let Some(t) = target.get(&normalize_url(&pin.url)) else {
+            continue;
+        };
         let ours = pin.value.as_deref().unwrap_or("");
         let moves = match v {
             Verdict::Stale { to, .. } => to.value != t.value,
-            Verdict::Current | Verdict::Held { .. } => !sha_matches(&t.value, ours) && !sha_matches(ours, &t.value),
+            Verdict::Current | Verdict::Held { .. } => {
+                !sha_matches(&t.value, ours) && !sha_matches(ours, &t.value)
+            }
             _ => false,
         };
         if moves {
@@ -1609,7 +1617,11 @@ mod sibling_tests {
     }
     fn stale(to: &str) -> Verdict {
         Verdict::Stale {
-            to: Update { kind: RefKind::Rev, value: to.into(), commit: Some(to.into()) },
+            to: Update {
+                kind: RefKind::Rev,
+                value: to.into(),
+                commit: Some(to.into()),
+            },
             why: "tip".into(),
         }
     }
@@ -1627,14 +1639,19 @@ mod sibling_tests {
         ];
         // The lock: the siblings depend on each other, as they do in reality.
         let src = |c: &str| format!("git+https://github.com/o/servelet?rev={c}#{c}");
-        let lock: Vec<LockPackage> = [("servelet-core", old), ("servelet-router", old), ("servelet-h1", old), ("servelet-tls", new)]
-            .iter()
-            .map(|(n, c)| LockPackage {
-                name: (*n).into(),
-                source: Some(src(c)),
-                dependencies: vec!["servelet-core".into()],
-            })
-            .collect();
+        let lock: Vec<LockPackage> = [
+            ("servelet-core", old),
+            ("servelet-router", old),
+            ("servelet-h1", old),
+            ("servelet-tls", new),
+        ]
+        .iter()
+        .map(|(n, c)| LockPackage {
+            name: (*n).into(),
+            source: Some(src(c)),
+            dependencies: vec!["servelet-core".into()],
+        })
+        .collect();
         reconcile_with_lock(&mut plan, &lock);
         for (p, v) in &plan {
             if p.package == "servelet-tls" {
