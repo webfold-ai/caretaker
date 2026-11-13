@@ -104,6 +104,12 @@ pub enum Verdict {
     },
     /// Tracks a branch (or the default); nothing to change.
     Floating,
+    /// Not changed because the lockfile shows another git crate in the graph pins the same source:
+    /// moving this pin alone would compile two copies of it (`Table<K, V>` from one would not be the
+    /// `Table<K, V>` of the other). Bump the crate that pins it first.
+    Held {
+        why: String,
+    },
     /// The remote could not be read (not found, no access, moved). Nothing is changed.
     Unreachable {
         detail: String,
@@ -428,6 +434,210 @@ pub async fn resolve(
             (pin, verdict)
         })
         .collect()
+}
+
+// ---------------------------------------------------------------- the lockfile
+
+/// One `[[package]]` of a `Cargo.lock`, reduced to what pin reconciliation needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockPackage {
+    pub name: String,
+    /// `git+https://…?rev=…#<commit>`, a registry, or `None` for a workspace member.
+    pub source: Option<String>,
+    /// Entries as Cargo writes them: `name`, `name version`, or `name version (source)`.
+    pub dependencies: Vec<String>,
+}
+
+/// The packages of the `Cargo.lock` at `path`.
+///
+/// # Errors
+/// [`PinError`] if the file cannot be read or is not TOML.
+#[instrument(err, skip_all, fields(lock = %path.display()))]
+pub fn read_lock(path: &Path) -> Result<Vec<LockPackage>, PinError> {
+    let doc = read_doc(path)?;
+    let Some(tables) = doc.as_item().get("package").and_then(Item::as_array_of_tables) else {
+        return Ok(Vec::new());
+    };
+    Ok(tables
+        .iter()
+        .filter_map(|t| {
+            let name = t.get("name")?.as_str()?.to_owned();
+            let source = t.get("source").and_then(Item::as_str).map(str::to_owned);
+            let dependencies = t
+                .get("dependencies")
+                .and_then(Item::as_array)
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default();
+            Some(LockPackage {
+                name,
+                source,
+                dependencies,
+            })
+        })
+        .collect())
+}
+
+/// The nearest `Cargo.lock` at or above `manifest`, not above `stop` when given. For a workspace
+/// member that is the workspace root's, not a sibling file.
+#[must_use]
+pub fn lockfile_for(manifest: &Path, stop: Option<&Path>) -> Option<PathBuf> {
+    let mut dir = manifest.parent()?.to_path_buf();
+    loop {
+        let candidate = dir.join("Cargo.lock");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if stop.is_some_and(|s| s == dir) || !dir.pop() {
+            return None;
+        }
+    }
+}
+
+/// `git+https://github.com/o/r.git?rev=x#sha` and `https://github.com/o/r` are the same source.
+#[must_use]
+pub fn normalize_url(url: &str) -> String {
+    let u = url.strip_prefix("git+").unwrap_or(url);
+    let u = u.split(['?', '#']).next().unwrap_or(u);
+    u.trim_end_matches('/').trim_end_matches(".git").to_owned()
+}
+
+fn source_commit(source: &str) -> Option<&str> {
+    source.split_once('#').map(|(_, c)| c)
+}
+
+fn is_git(p: &LockPackage) -> bool {
+    p.source.as_deref().is_some_and(|s| s.starts_with("git+"))
+}
+
+/// A git repository the lockfile resolves at more than one commit: two copies compile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DuplicateSource {
+    pub url: String,
+    pub commits: Vec<String>,
+}
+
+/// Every git source resolved at more than one commit.
+#[must_use]
+pub fn duplicate_git_sources(packages: &[LockPackage]) -> Vec<DuplicateSource> {
+    let mut by_url: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    for p in packages.iter().filter(|p| is_git(p)) {
+        if let Some(src) = &p.source {
+            if let Some(commit) = source_commit(src) {
+                by_url
+                    .entry(normalize_url(src))
+                    .or_default()
+                    .insert(commit.to_owned());
+            }
+        }
+    }
+    by_url
+        .into_iter()
+        .filter(|(_, c)| c.len() > 1)
+        .map(|(url, c)| DuplicateSource {
+            url,
+            commits: c.into_iter().collect(),
+        })
+        .collect()
+}
+
+/// Git crates (not workspace members, not registry crates) that depend on `package` as resolved
+/// from `url`: the ones whose own pin of it this workspace does not control.
+fn external_dependents<'a>(packages: &'a [LockPackage], package: &str, url: &str) -> Vec<&'a str> {
+    packages
+        .iter()
+        .filter(|p| is_git(p))
+        .filter(|p| {
+            p.dependencies.iter().any(|d| {
+                let mut parts = d.splitn(2, ' ');
+                if parts.next() != Some(package) {
+                    return false;
+                }
+                // `name version (source)` names the source when the name is ambiguous.
+                match d.split_once('(').and_then(|(_, rest)| rest.strip_suffix(')')) {
+                    Some(src) => normalize_url(src) == url,
+                    None => true,
+                }
+            })
+        })
+        .map(|p| p.name.as_str())
+        .collect()
+}
+
+/// Enforce one copy of every git source. A pin another git crate in the graph also pins is not
+/// bumped on its own:
+///
+/// - the other crate pins one different commit: move this pin to **that** commit (aligned), even
+///   if the remote's tip is newer or the pin looked current;
+/// - the other crate pins the same commit: a bump would split them, so it is [`Verdict::Held`];
+/// - several other commits: [`Verdict::Held`], the graph already has more than two copies.
+///
+/// Only `rev` pins are aligned (a tag or branch names no commit to align to).
+pub fn reconcile_with_lock(plan: &mut [(GitPin, Verdict)], packages: &[LockPackage]) {
+    for (pin, verdict) in plan.iter_mut() {
+        if matches!(
+            verdict,
+            Verdict::Skipped { .. } | Verdict::Unreachable { .. } | Verdict::Floating
+        ) {
+            continue;
+        }
+        let url = normalize_url(&pin.url);
+        let dependents = external_dependents(packages, &pin.package, &url);
+        if dependents.is_empty() {
+            continue;
+        }
+        let ours = pin.value.as_deref().unwrap_or("");
+        // The lockfile must actually contain this pin's commit, or "the others" are meaningless
+        // (the manifest was edited and the lock not refreshed): refuse to guess.
+        let in_lock = packages
+            .iter()
+            .filter(|p| p.name == pin.package && is_git(p))
+            .filter_map(|p| p.source.as_deref())
+            .filter(|src| normalize_url(src) == url)
+            .filter_map(source_commit)
+            .any(|c| sha_matches(ours, c));
+        if pin.kind == RefKind::Rev && !in_lock {
+            *verdict = Verdict::Held {
+                why: format!(
+                    "Cargo.lock does not contain {}; refresh the lockfile first",
+                    ours.get(..7).unwrap_or(ours)
+                ),
+            };
+            continue;
+        }
+        let others: std::collections::BTreeSet<&str> = packages
+            .iter()
+            .filter(|p| p.name == pin.package && is_git(p))
+            .filter_map(|p| p.source.as_deref())
+            .filter(|src| normalize_url(src) == url)
+            .filter_map(source_commit)
+            .filter(|c| !sha_matches(ours, c))
+            .collect();
+        let via = dependents.join(", ");
+        *verdict = match (pin.kind, others.len(), &*verdict) {
+            (RefKind::Rev, 1, _) => {
+                let other = others.iter().next().copied().unwrap_or_default().to_owned();
+                Verdict::Stale {
+                    to: Update {
+                        kind: RefKind::Rev,
+                        value: other.clone(),
+                        commit: Some(other.clone()),
+                    },
+                    why: format!(
+                        "aligned with {via}, which pins {} at {}",
+                        pin.package,
+                        other.get(..7).unwrap_or(&other)
+                    ),
+                }
+            }
+            (_, _, Verdict::Stale { .. }) => Verdict::Held {
+                why: format!(
+                    "{via} also pins {}; bump {via} first, or two copies would compile",
+                    pin.package
+                ),
+            },
+            _ => continue,
+        };
+    }
 }
 
 // ---------------------------------------------------------------- applying
@@ -770,6 +980,166 @@ mod tests {
             ),
             other => panic!("{other:?}"),
         }
+    }
+
+    const A_OLD: &str = "d0eda3226193542949306f767d7280404921546f";
+    const A_NEW: &str = "3e29f0368132b1b547259bffd3df384733997528";
+
+    /// Shaped like transport's real lockfile: a workspace member that pins `apeiron` directly at one
+    /// commit, and `wirefold` (a git crate) that pins it at another.
+    fn lock_with_two_apeirons() -> Vec<LockPackage> {
+        let src = |c: &str| format!("git+https://github.com/webfold-ai/apeiron?rev={c}#{c}");
+        vec![
+            LockPackage { name: "apeiron".into(), source: Some(src(A_NEW)), dependencies: vec![] },
+            LockPackage { name: "apeiron".into(), source: Some(src(A_OLD)), dependencies: vec![] },
+            LockPackage {
+                name: "transport".into(),
+                source: None,
+                dependencies: vec![format!("apeiron 0.1.0 ({})", src(A_NEW)), "relayfold".into()],
+            },
+            LockPackage {
+                name: "wirefold".into(),
+                source: Some("git+https://github.com/webfold-ai/wirefold?rev=ba9a712#ba9a71284844cd1a7f14ae3b7105ad972aaa9e07".into()),
+                dependencies: vec![format!("apeiron 0.1.0 ({})", src(A_OLD))],
+            },
+            LockPackage {
+                name: "relayfold".into(),
+                source: Some("git+https://github.com/Ptyktos/relayfold?rev=c8ffabe#c8ffabecd6aed43ac4806bb5da41b195689bcdd9".into()),
+                dependencies: vec!["wirefold".into()],
+            },
+        ]
+    }
+
+    fn apeiron_pin(rev: &str) -> GitPin {
+        GitPin {
+            manifest: "Cargo.toml".into(),
+            path: vec!["dependencies".into(), "apeiron".into()],
+            dep: "apeiron".into(),
+            package: "apeiron".into(),
+            url: "https://github.com/webfold-ai/apeiron".into(),
+            kind: RefKind::Rev,
+            value: Some(rev.into()),
+        }
+    }
+
+    fn stale_to_tip() -> Verdict {
+        Verdict::Stale {
+            to: Update {
+                kind: RefKind::Rev,
+                value: "f".repeat(40),
+                commit: Some("f".repeat(40)),
+            },
+            why: "behind".into(),
+        }
+    }
+
+    #[test]
+    fn two_commits_of_one_git_source_are_reported_as_a_duplicate() {
+        let dups = duplicate_git_sources(&lock_with_two_apeirons());
+        assert_eq!(dups.len(), 1, "{dups:?}");
+        assert_eq!(dups[0].url, "https://github.com/webfold-ai/apeiron");
+        assert_eq!(dups[0].commits.len(), 2);
+        assert!(duplicate_git_sources(&lock_with_two_apeirons()[..1]).is_empty());
+    }
+
+    #[test]
+    fn a_direct_pin_is_aligned_with_the_commit_another_git_crate_already_uses() {
+        // transport pins apeiron at A_NEW; wirefold pins A_OLD. Whatever the tip is, the one copy
+        // the graph can have is the one wirefold uses.
+        let mut plan = vec![(apeiron_pin(A_NEW), stale_to_tip())];
+        reconcile_with_lock(&mut plan, &lock_with_two_apeirons());
+        match &plan[0].1 {
+            Verdict::Stale { to, why } => {
+                assert_eq!(to.value, A_OLD);
+                assert_eq!(to.commit.as_deref(), Some(A_OLD));
+                assert!(why.contains("wirefold"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Even a pin that looked current is aligned.
+        let mut plan = vec![(apeiron_pin(A_NEW), Verdict::Current)];
+        reconcile_with_lock(&mut plan, &lock_with_two_apeirons());
+        assert!(matches!(&plan[0].1, Verdict::Stale { to, .. } if to.value == A_OLD));
+    }
+
+    #[test]
+    fn a_bump_that_would_split_a_shared_pin_is_held() {
+        // One copy, shared with wirefold: moving only transport's pin would create the second copy.
+        let mut lock = lock_with_two_apeirons();
+        lock.remove(0); // drop the A_NEW source: only A_OLD remains, used by transport and wirefold
+        lock[1].dependencies = vec![format!(
+            "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev={A_OLD}#{A_OLD})"
+        )];
+        let mut plan = vec![(apeiron_pin(A_OLD), stale_to_tip())];
+        reconcile_with_lock(&mut plan, &lock);
+        match &plan[0].1 {
+            Verdict::Held { why } => assert!(why.contains("wirefold"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // Not stale, nothing to hold.
+        let mut plan = vec![(apeiron_pin(A_OLD), Verdict::Current)];
+        reconcile_with_lock(&mut plan, &lock);
+        assert_eq!(plan[0].1, Verdict::Current);
+    }
+
+    #[test]
+    fn a_lockfile_that_does_not_contain_the_pin_is_not_trusted() {
+        // Cargo.toml says A_OLD but the lock only has A_NEW (edited by hand, lock not refreshed).
+        let mut lock = lock_with_two_apeirons();
+        lock.remove(1);
+        lock[1].dependencies = vec![];
+        let mut plan = vec![(apeiron_pin(A_OLD), stale_to_tip())];
+        reconcile_with_lock(&mut plan, &lock);
+        assert!(
+            matches!(&plan[0].1, Verdict::Held { why } if why.contains("Cargo.lock does not contain")),
+            "{:?}",
+            plan[0].1
+        );
+    }
+
+    #[test]
+    fn a_pin_nothing_else_in_the_graph_depends_on_is_left_to_the_normal_rules() {
+        let lock = lock_with_two_apeirons();
+        let relayfold = GitPin {
+            package: "relayfold".into(),
+            dep: "relayfold".into(),
+            url: "https://github.com/Ptyktos/relayfold".into(),
+            value: Some("c8ffabe".into()),
+            ..apeiron_pin("")
+        };
+        // Only a workspace member depends on it, and a workspace member is not an external pin.
+        let mut plan = vec![(relayfold, stale_to_tip())];
+        reconcile_with_lock(&mut plan, &lock);
+        assert!(matches!(plan[0].1, Verdict::Stale { .. }), "{:?}", plan[0].1);
+    }
+
+    #[test]
+    fn urls_are_compared_without_scheme_decoration() {
+        let a = normalize_url("git+https://github.com/o/r.git?rev=abc#def");
+        assert_eq!(a, "https://github.com/o/r");
+        assert_eq!(normalize_url("https://github.com/o/r/"), a);
+        assert_eq!(normalize_url("https://github.com/o/r"), a);
+    }
+
+    #[test]
+    fn a_lockfile_is_read_and_the_nearest_one_is_found_for_a_workspace_member() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("crates/app")).unwrap();
+        std::fs::write(
+            tmp.path().join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"apeiron\",\n]\n\n[[package]]\nname = \"apeiron\"\nversion = \"0.1.0\"\nsource = \"git+https://github.com/webfold-ai/apeiron?rev=abc#abc\"\n",
+        )
+        .unwrap();
+        let member = tmp.path().join("crates/app/Cargo.toml");
+        std::fs::write(&member, "[package]\nname = \"app\"\n").unwrap();
+        let lock = lockfile_for(&member, Some(tmp.path())).expect("the workspace root's lock");
+        assert_eq!(lock, tmp.path().join("Cargo.lock"));
+        let pkgs = read_lock(&lock).unwrap();
+        assert_eq!(pkgs.len(), 2);
+        assert_eq!(pkgs[0].dependencies, ["apeiron"]);
+        assert!(pkgs[0].source.is_none() && pkgs[1].source.is_some());
+        // Not above the stop directory.
+        assert!(lockfile_for(&member, Some(&tmp.path().join("crates"))).is_none());
     }
 }
 

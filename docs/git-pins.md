@@ -38,6 +38,23 @@ remote that cannot be read (not found, no access, moved) is reported `UNREACHABL
 never guessed at. It resolves with `git ls-remote`, so it uses whatever credentials and
 `url.<base>.insteadOf` rewrites git is already configured with, and never prompts.
 
+## One copy of every git source
+
+Two copies of one git crate in a graph (`Table<K, V>` from one is not the `Table<K, V>` of the other, and
+the Nix build layer maps each URL to a single input) is the failure that bumping pins one by one causes.
+So the tool reads the lockfile and keeps a single copy:
+
+- A pin that another **git** crate in the graph also pins is not bumped on its own. If that crate pins one
+  different commit, this pin is **aligned** to it (even when the remote's tip is newer). If they already
+  agree, a bump is **held** until the other crate moves first.
+- `check` reports every git source the lockfile resolves at more than one commit as `DUPLICATE` and exits
+  `4` when that is the only problem.
+- A lockfile that does not contain the pin's commit (a manifest edited by hand) is not trusted: the pin is
+  held until the lock is refreshed.
+- `--commit` implies `--update-lock`, and a failed refresh aborts the commit: a commit whose `Cargo.toml`
+  and `Cargo.lock` disagree is worse than none. When the lockfile already holds two copies,
+  `cargo update -p <crate>` is ambiguous, so the tool retries with the fully qualified spec Cargo lists.
+
 ## Every dependency change is a release
 
 `caretakers-bump` turns conventional commits into a semver bump, a changelog entry and a tag. Two

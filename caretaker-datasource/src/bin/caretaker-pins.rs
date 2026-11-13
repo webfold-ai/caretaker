@@ -7,7 +7,8 @@
 //! ```
 //!
 //! `check` exits 1 when any pin is stale (so CI and a scheduler can act on it), 2 when nothing is
-//! stale but a remote could not be read, 0 otherwise. `apply` rewrites the manifests, optionally
+//! stale but a remote could not be read, 4 when nothing else is wrong but a git source resolves at
+//! more than one commit (two copies compile), 0 otherwise. `apply` rewrites the manifests, optionally
 //! refreshes `Cargo.lock` for the bumped crates (`--update-lock`, as `cargo update -p … --precise
 //! <commit>`, the only resolver call `AGENTS.md` allows), and optionally commits as
 //! `fix(deps): …` (`--commit`) — a conventional commit that `caretakers-bump` turns into a patch
@@ -18,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use caretaker_datasource::gitref::GitRefDatasource;
-use caretaker_datasource::pins::{self, GitPin, Policy, Verdict};
+use caretaker_datasource::pins::{self, DuplicateSource, GitPin, Policy, Verdict};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -130,7 +131,33 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
         exclude: c.exclude.clone(),
         ..Policy::default()
     };
-    let plan = pins::resolve(all, &GitRefDatasource::with_git(c.git.clone()), &policy).await;
+    let mut plan = pins::resolve(all, &GitRefDatasource::with_git(c.git.clone()), &policy).await;
+
+    // One copy of every git source: read each lockfile once and reconcile the pins that use it.
+    let mut duplicates: Vec<(PathBuf, Vec<DuplicateSource>)> = Vec::new();
+    let locks: BTreeSet<PathBuf> = plan
+        .iter()
+        .filter_map(|(p, _)| pins::lockfile_for(&p.manifest, None))
+        .collect();
+    for lock in locks {
+        let packages = pins::read_lock(&lock).map_err(|e| e.to_string())?;
+        let mut mine: Vec<(GitPin, Verdict)> = Vec::new();
+        let mut rest: Vec<(GitPin, Verdict)> = Vec::new();
+        for item in plan.drain(..) {
+            if pins::lockfile_for(&item.0.manifest, None).as_ref() == Some(&lock) {
+                mine.push(item);
+            } else {
+                rest.push(item);
+            }
+        }
+        pins::reconcile_with_lock(&mut mine, &packages);
+        plan = rest;
+        plan.extend(mine);
+        let dups = pins::duplicate_git_sources(&packages);
+        if !dups.is_empty() {
+            duplicates.push((lock, dups));
+        }
+    }
 
     let stale = plan
         .iter()
@@ -140,6 +167,11 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
         .iter()
         .filter(|(_, v)| matches!(v, Verdict::Unreachable { .. }))
         .count();
+    let held = plan
+        .iter()
+        .filter(|(_, v)| matches!(v, Verdict::Held { .. }))
+        .count();
+    let duplicate_count: usize = duplicates.iter().map(|(_, d)| d.len()).sum();
 
     if c.json {
         let rows: Vec<_> = plan
@@ -154,7 +186,21 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
         for (pin, verdict) in &plan {
             print_row(pin, verdict);
         }
-        println!("{} pins: {stale} stale, {unreachable} unreachable", plan.len());
+        for (lock, dups) in &duplicates {
+            for d in dups {
+                println!(
+                    "DUPLICATE  {} resolves at {} in {}",
+                    d.url,
+                    d.commits
+                        .iter()
+                        .map(|c| c.get(..7).unwrap_or(c))
+                        .collect::<Vec<_>>()
+                        .join(" and "),
+                    lock.display()
+                );
+            }
+        }
+        println!("{} pins: {stale} stale, {held} held, {unreachable} unreachable, {duplicate_count} duplicate sources", plan.len());
     }
 
     if !apply {
@@ -162,6 +208,8 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
             ExitCode::from(1)
         } else if unreachable > 0 {
             ExitCode::from(2)
+        } else if duplicate_count > 0 {
+            ExitCode::from(4)
         } else {
             ExitCode::SUCCESS
         });
@@ -170,10 +218,15 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
     if commit {
         refuse_staged_work(&plan)?;
     }
+    // A commit whose Cargo.toml and Cargo.lock disagree is worse than no commit: `--locked` builds
+    // fail and the next run cannot tell what the graph looks like. So a commit always refreshes
+    // the lockfile, and a failed refresh aborts the commit.
+    let update_lock = update_lock || commit;
     let changed = pins::apply(&plan).map_err(|e| e.to_string())?;
     for m in &changed {
         eprintln!("rewrote {}", m.display());
     }
+    let mut lock_failed = false;
     if update_lock {
         let mut done = BTreeSet::new();
         for (pin, v) in &plan {
@@ -189,27 +242,79 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
                     "warning: no commit known for {}; refresh Cargo.lock yourself",
                     pin.package
                 );
+                lock_failed = true;
                 continue;
             };
-            let ok = Command::new("cargo")
-                .current_dir(dir_of(&pin.manifest))
-                .args(["update", "-p", &pin.package, "--precise", commit_sha])
-                .status()
-                .is_ok_and(|s| s.success());
-            if !ok {
-                eprintln!(
-                    "warning: `cargo update -p {} --precise {}` failed in {}; refresh Cargo.lock yourself",
-                    pin.package,
-                    commit_sha,
-                    dir_of(&pin.manifest).display()
-                );
+            if let Err(e) = cargo_update_precise(
+                &dir_of(&pin.manifest),
+                &pin.package,
+                pin.value.as_deref().unwrap_or(""),
+                commit_sha,
+            ) {
+                eprintln!("error: {e}");
+                lock_failed = true;
             }
         }
+    }
+    if lock_failed {
+        return Err(
+            "Cargo.lock could not be refreshed for every bumped pin; the manifests were rewritten but nothing was committed"
+                .to_owned(),
+        );
     }
     if commit {
         commit_changes(&plan, &changed)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `cargo update -p <crate> --precise <commit>`. When the lockfile holds two copies of the crate the
+/// plain name is ambiguous; cargo then lists the unambiguous specs, and the one naming the pin's old
+/// value is the copy this manifest was using.
+fn cargo_update_precise(dir: &Path, package: &str, old: &str, commit: &str) -> Result<(), String> {
+    let run = |spec: &str| -> Result<std::process::Output, String> {
+        Command::new("cargo")
+            .current_dir(dir)
+            .args(["update", "-p", spec, "--precise", commit])
+            .output()
+            .map_err(|e| format!("cannot run cargo: {e}"))
+    };
+    let first = run(package)?;
+    if first.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&first.stderr).into_owned();
+    if stderr.contains("is ambiguous") && !old.is_empty() {
+        let spec = stderr
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("git+") && l.contains(old))
+            .map(str::to_owned);
+        if let Some(spec) = spec {
+            let second = run(&spec)?;
+            if second.status.success() {
+                return Ok(());
+            }
+            return Err(format!(
+                "`cargo update -p {spec} --precise {commit}` failed in {}: {}",
+                dir.display(),
+                first_line(&second.stderr)
+            ));
+        }
+    }
+    Err(format!(
+        "`cargo update -p {package} --precise {commit}` failed in {}: {}",
+        dir.display(),
+        first_line(&first.stderr)
+    ))
+}
+
+fn first_line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .find(|l| l.trim_start().starts_with("error"))
+        .unwrap_or("")
+        .to_owned()
 }
 
 fn dir_of(manifest: &Path) -> PathBuf {
@@ -231,6 +336,7 @@ fn print_row(pin: &GitPin, verdict: &Verdict) {
             let new: String = to.value.chars().take(12).collect();
             println!("STALE      {at}  {from} -> {new}  ({why})");
         }
+        Verdict::Held { why } => println!("held       {at}  {from}  ({why})"),
         Verdict::Unreachable { detail } => println!("UNREACHABLE {at}  {detail}"),
         Verdict::Skipped { why } => println!("skipped    {at}  ({why})"),
     }
@@ -256,21 +362,6 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// The repository root containing `manifest`.
 fn toplevel(manifest: &Path) -> Result<PathBuf, String> {
     git(&dir_of(manifest), &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
-}
-
-/// The lockfile Cargo uses for `manifest`: the nearest `Cargo.lock` at or above it, not above the
-/// repository root. For a workspace member that is the workspace root's, not a sibling file.
-fn lockfile_for(manifest: &Path, repo: &Path) -> Option<PathBuf> {
-    let mut dir = dir_of(manifest);
-    loop {
-        let candidate = dir.join("Cargo.lock");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if dir == repo || !dir.pop() {
-            return None;
-        }
-    }
 }
 
 /// Refuse to commit on top of someone's staged work: a `fix(deps)` commit must contain the pin
@@ -323,7 +414,14 @@ fn commit_changes(plan: &[(GitPin, Verdict)], changed: &[PathBuf]) -> Result<(),
             }
         }
         let names: Vec<String> = names.into_iter().collect();
-        let subject = if names.len() > 4 {
+        let aligned = plan.iter().all(|(pin, v)| {
+            !manifests.contains(&&pin.manifest)
+                || !matches!(v, Verdict::Stale { .. })
+                || matches!(v, Verdict::Stale { why, .. } if why.starts_with("aligned"))
+        });
+        let subject = if aligned {
+            format!("fix(deps): align {} with the rest of the graph", names.join(", "))
+        } else if names.len() > 4 {
             format!("fix(deps): bump {} git dependencies to their latest", names.len())
         } else {
             format!("fix(deps): bump {} to latest", names.join(", "))
@@ -335,7 +433,7 @@ fn commit_changes(plan: &[(GitPin, Verdict)], changed: &[PathBuf]) -> Result<(),
         let mut paths: BTreeSet<String> = BTreeSet::new();
         for m in &manifests {
             paths.insert(m.display().to_string());
-            if let Some(lock) = lockfile_for(m, &repo) {
+            if let Some(lock) = pins::lockfile_for(m, Some(&repo)) {
                 paths.insert(lock.display().to_string());
             }
         }

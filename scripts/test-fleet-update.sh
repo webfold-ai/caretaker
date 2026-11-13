@@ -95,4 +95,31 @@ grep -q "staged changes" "$tmp/staged.log" || { cat "$tmp/staged.log"; fail "no 
 git diff --cached --name-only | grep -qx wip.txt || fail "the staged file was disturbed"
 [ "$(git log --oneline | wc -l)" = "1" ] || fail "a commit was made"
 echo "ok  staged work is refused, nothing modified"
+# --- one copy of every git source: a middle crate pins `upstream` at the OLD commit, the consumer
+# pins it directly at the NEW one, so the lockfile holds two copies. The tool must report that and
+# align the consumer's pin with the middle crate's, not bump anything on its own.
+mid="$tmp/mid"; mkdir -p "$mid/src"; cd "$mid"
+git init -q -b main
+printf '[package]\nname = "mid"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nupstream = { git = "file://%s", rev = "%s" }\n' "$up" "$old" > Cargo.toml
+echo 'pub fn m() -> u32 { upstream::f() }' > src/lib.rs
+git add . && git commit -q -m "feat: initial"; midhead="$(git rev-parse HEAD)"
+dup="$tmp/dup"; mkdir -p "$dup/src"; cd "$dup"
+git init -q -b main
+printf '[package]\nname = "dup"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nmid = { git = "file://%s", rev = "%s" }\nupstream = { git = "file://%s", rev = "%s" }\n' "$mid" "$midhead" "$up" "$newest" > Cargo.toml
+echo 'pub fn d() {}' > src/lib.rs
+cargo generate-lockfile -q 2>/dev/null || cargo generate-lockfile
+[ "$(grep -c '^name = "upstream"' Cargo.lock)" = "2" ] || fail "the fixture should start with two copies of upstream"
+git add . && git commit -q -m "feat: initial"
+set +e; "$CARETAKER_PINS" check --root . >"$tmp/dup.log" 2>&1; rc=$?; set -e
+grep -q "DUPLICATE" "$tmp/dup.log" || { cat "$tmp/dup.log"; fail "the duplicate source was not reported"; }
+grep -q "aligned with mid" "$tmp/dup.log" || { cat "$tmp/dup.log"; fail "the pin was not proposed for alignment with mid's"; }
+[ "$rc" = "1" ] || fail "check should exit 1 (stale), got $rc"
+"$CARETAKER_PINS" apply --root . --commit >"$tmp/dup2.log" 2>&1 || { cat "$tmp/dup2.log"; fail "aligning failed"; }
+grep -q "rev = \"$old\"" Cargo.toml || { cat Cargo.toml; fail "upstream was not aligned to mid's commit"; }
+[ "$(grep -c '^name = "upstream"' Cargo.lock)" = "1" ] || fail "the lockfile still holds two copies of upstream"
+[ -z "$(git status --porcelain)" ] || { git status --short; fail "the alignment left the tree dirty"; }
+set +e; "$CARETAKER_PINS" check --root . >"$tmp/dup3.log" 2>&1; rc=$?; set -e
+[ "$rc" = "0" ] || { cat "$tmp/dup3.log"; fail "after aligning, check should be clean (exit 0), got $rc"; }
+grep -q "held" "$tmp/dup3.log" || fail "the shared pin should now be held, not bumped on its own"
+echo "ok  duplicate source reported, pin aligned (not bumped), lockfile has one copy, then held"
 echo "ALL OK"
