@@ -41,9 +41,13 @@ repository = "https://github.com/Tasmanian-Cloud/lore-runner"
 publish = false
 
 [workspace.dependencies]
-# The pure pipeline decisions (intake, jobs, run machine, alias). Lives in the saga repo; a
-# sibling checkout, same pattern hosting-runtime uses for saga's crates.
-saga-pipeline = { path = "../saga/crates/saga-pipeline" }
+# The pure pipeline decisions (intake, jobs, run machine, alias). Lives in the saga repo.
+# Pinned by rev (the saga default branch) instead of the sibling path `../saga/crates/saga-pipeline`
+# this line used to name: a path outside the repository cannot be built hermetically (the Nix build,
+# docs/NIX.md, sees only this repository), and the committed Cargo.lock never contained it. To work on
+# saga and lore-runner together, add `[patch."https://github.com/Tasmanian-Cloud/saga"]` with the path
+# to your checkout in a local `.cargo/config.toml`, not here.
+saga-pipeline = { git = "https://github.com/Tasmanian-Cloud/saga", rev = "42890a089030e47e0bee4ea497fec6740ce15173" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 tokio = { version = "1", features = ["full"] }
