@@ -12,7 +12,8 @@
 //! with `net.git-fetch-with-cli`.
 
 use std::collections::BTreeMap;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use caretaker_cargo::SemVer;
@@ -36,17 +37,50 @@ pub struct RemoteRefs {
 impl RemoteRefs {
     /// The tags that are semantic versions (`v1.2.3` or `1.2.3`), parsed, highest last.
     /// Pre-releases are left out unless `include_pre` is set.
+    ///
+    /// This mixes every package's tags in a repository that versions several packages
+    /// independently (`foo-v1.0.0`, `bar-v9.0.0`); to pick a release for one pin use
+    /// [`Self::semver_tags_in`].
     #[must_use]
     pub fn semver_tags(&self, include_pre: bool) -> Vec<(SemVer, String)> {
+        self.semver_tags_matching(include_pre, |_| true)
+    }
+
+    /// As [`Self::semver_tags`], restricted to one tag namespace (see [`tag_prefix`]): a pin to
+    /// `foo-v1.0.0` is only ever offered `foo-v…` tags, never another package's release.
+    #[must_use]
+    pub fn semver_tags_in(&self, namespace: &str, include_pre: bool) -> Vec<(SemVer, String)> {
+        self.semver_tags_matching(include_pre, |t| tag_prefix(t) == namespace)
+    }
+
+    fn semver_tags_matching(&self, include_pre: bool, keep: impl Fn(&str) -> bool) -> Vec<(SemVer, String)> {
         let mut out: Vec<(SemVer, String)> = self
             .tags
             .keys()
+            .filter(|t| keep(t))
             .filter_map(|t| parse_tag(t).map(|v| (v, t.clone())))
             .filter(|(v, _)| include_pre || !v.is_pre())
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
+}
+
+/// The part of a version tag before the version: `"v"` for `v1.2.3`, `""` for `1.2.3`, and
+/// `"foo-v"` for `foo-v1.2.3` (a package-scoped tag). Two tags are the same line of releases only
+/// if their prefixes are equal. A tag that is not a version has no namespace worth comparing, and
+/// returns itself so it matches nothing else.
+#[must_use]
+pub fn tag_prefix(tag: &str) -> &str {
+    if let Some((pkg, _)) = tag.rsplit_once("-v") {
+        if parse_tag(tag).is_some() {
+            return &tag[..pkg.len() + 2];
+        }
+    }
+    if parse_tag(tag).is_some() {
+        return if tag.starts_with('v') { "v" } else { "" };
+    }
+    tag
 }
 
 /// `v1.2.3`, `1.2.3` and `pkg-v1.2.3` style tags. A tag that is not a version is `None`.
@@ -78,7 +112,9 @@ pub fn parse_ls_remote(output: &str) -> RemoteRefs {
             }
             continue;
         }
-        let Some((sha, name)) = line.split_once('\t') else { continue };
+        let Some((sha, name)) = line.split_once('\t') else {
+            continue;
+        };
         let sha = sha.trim().to_owned();
         if name == "HEAD" {
             refs.head = Some(sha);
@@ -114,7 +150,9 @@ impl Default for GitRefDatasource {
 impl GitRefDatasource {
     #[must_use]
     pub fn new() -> Self {
-        Self { git: "git".to_owned() }
+        Self {
+            git: "git".to_owned(),
+        }
     }
 
     /// Use a specific `git` executable.
@@ -123,40 +161,51 @@ impl GitRefDatasource {
         Self { git: git.into() }
     }
 
-    /// `git ls-remote` against `url` (a URL or a local path), blocking.
+    /// `git ls-remote` against `url` (a URL or a local path).
     ///
-    /// Never prompts for credentials (`GIT_TERMINAL_PROMPT=0`) and gives up on a stalled
-    /// transfer (`http.lowSpeedLimit`/`lowSpeedTime`), so an unreachable or private repository
-    /// fails fast and distinctly instead of hanging a fleet-wide run.
+    /// Never prompts for credentials (`GIT_TERMINAL_PROMPT=0`), gives up on a stalled transfer
+    /// (`http.lowSpeedLimit`/`lowSpeedTime`) and on a call that takes longer than a minute, so an
+    /// unreachable or private repository fails fast and distinctly instead of hanging a
+    /// fleet-wide run. It returns a future and schedules nothing: the caller decides how lookups
+    /// run (see `pins::resolve`).
     ///
     /// # Errors
     /// [`DatasourceError::NotFound`] when git cannot read the repository (not found, no access,
     /// moved), carrying git's own message so the cause is visible.
-    pub fn ls_remote_blocking(&self, url: &str) -> DatasourceResult<RemoteRefs> {
-        let out = Command::new(&self.git)
-            .args(["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30"])
-            .args(["ls-remote", "--symref", url, "HEAD", "refs/heads/*", "refs/tags/*"])
+    #[instrument(err, skip(self))]
+    pub async fn ls_remote(&self, url: &str) -> DatasourceResult<RemoteRefs> {
+        const LIMIT: Duration = Duration::from_secs(60);
+        let mut cmd = tokio::process::Command::new(&self.git);
+        cmd.args(["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30"])
+            .args([
+                "ls-remote",
+                "--symref",
+                url,
+                "HEAD",
+                "refs/heads/*",
+                "refs/tags/*",
+            ])
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())
-            .output()
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(LIMIT, cmd.output())
+            .await
+            .map_err(|_| {
+                DatasourceError::NotFound(format!(
+                    "{url}: git ls-remote took longer than {}s",
+                    LIMIT.as_secs()
+                ))
+            })?
             .map_err(|e| DatasourceError::NotFound(format!("{url}: cannot run git: {e}")))?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
-            let first = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("git ls-remote failed");
+            let first = err
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("git ls-remote failed");
             return Err(DatasourceError::NotFound(format!("{url}: {}", first.trim())));
         }
         Ok(parse_ls_remote(&String::from_utf8_lossy(&out.stdout)))
-    }
-
-    /// [`Self::ls_remote_blocking`] off the async executor.
-    ///
-    /// # Errors
-    /// As [`Self::ls_remote_blocking`].
-    pub async fn ls_remote(&self, url: &str) -> DatasourceResult<RemoteRefs> {
-        let (this, url) = (self.clone(), url.to_owned());
-        tokio::task::spawn_blocking(move || this.ls_remote_blocking(&url))
-            .await
-            .map_err(|e| DatasourceError::NotFound(format!("lookup task failed: {e}")))?
     }
 }
 
@@ -165,7 +214,9 @@ impl GitRefDatasource {
 fn tag_matches(pattern: &str, tag: &str) -> bool {
     match pattern {
         "" | "*" => true,
-        p => p.strip_suffix('*').map_or(p == tag, |prefix| tag.starts_with(prefix)),
+        p => p
+            .strip_suffix('*')
+            .map_or(p == tag, |prefix| tag.starts_with(prefix)),
     }
 }
 
@@ -178,7 +229,9 @@ impl Datasource for GitRefDatasource {
     #[instrument(skip(self))]
     async fn lookup(&self, key: &LookupKey) -> DatasourceResult<VersionSet> {
         let (clone_url, pattern) = match key {
-            LookupKey::GitTag { clone_url, pattern, .. } => (clone_url.clone(), pattern.clone()),
+            LookupKey::GitTag {
+                clone_url, pattern, ..
+            } => (clone_url.clone(), pattern.clone()),
             _ => return Err(DatasourceError::Unsupported),
         };
         let refs = self.ls_remote(&clone_url).await?;
@@ -195,7 +248,11 @@ impl Datasource for GitRefDatasource {
                 checksum: None,
             })
             .collect();
-        Ok(VersionSet { name: clone_url, versions, advisories: Vec::new() })
+        Ok(VersionSet {
+            name: clone_url,
+            versions,
+            advisories: Vec::new(),
+        })
     }
 }
 
@@ -217,7 +274,10 @@ mod tests {
     #[test]
     fn parses_head_branches_and_peeled_tags() {
         let r = parse_ls_remote(SAMPLE);
-        assert_eq!(r.head.as_deref(), Some("1111111111111111111111111111111111111111"));
+        assert_eq!(
+            r.head.as_deref(),
+            Some("1111111111111111111111111111111111111111")
+        );
         assert_eq!(r.head_branch.as_deref(), Some("main"));
         assert_eq!(r.branches.len(), 2);
         // The annotated tag maps to its commit, not to the tag object.
@@ -237,12 +297,57 @@ mod tests {
 
     #[test]
     fn tag_styles() {
-        assert_eq!(parse_tag("v1.2.3").map(|v| v.to_string()).as_deref(), Some("1.2.3"));
-        assert_eq!(parse_tag("1.2.3").map(|v| v.to_string()).as_deref(), Some("1.2.3"));
-        assert_eq!(parse_tag("pkg-v1.2.3").map(|v| v.to_string()).as_deref(), Some("1.2.3"));
+        assert_eq!(
+            parse_tag("v1.2.3").map(|v| v.to_string()).as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            parse_tag("1.2.3").map(|v| v.to_string()).as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            parse_tag("pkg-v1.2.3").map(|v| v.to_string()).as_deref(),
+            Some("1.2.3")
+        );
         assert!(parse_tag("latest").is_none());
         assert!(parse_tag("vNext").is_none());
         assert!(parse_tag("").is_none());
+    }
+
+    #[test]
+    fn a_package_scoped_pin_is_only_offered_its_own_releases() {
+        let refs = RemoteRefs {
+            tags: [
+                ("foo-v1.0.0", "a"),
+                ("foo-v1.1.0", "b"),
+                ("bar-v9.0.0", "c"),
+                ("v0.5.0", "d"),
+                ("2.0.0", "e"),
+            ]
+            .into_iter()
+            .map(|(t, c)| (t.to_owned(), c.to_owned()))
+            .collect(),
+            ..RemoteRefs::default()
+        };
+        let in_ns = |ns: &str| -> Vec<String> {
+            refs.semver_tags_in(ns, false)
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect()
+        };
+        assert_eq!(in_ns("foo-v"), ["foo-v1.0.0", "foo-v1.1.0"]);
+        assert_eq!(in_ns("bar-v"), ["bar-v9.0.0"]);
+        assert_eq!(in_ns("v"), ["v0.5.0"]);
+        assert_eq!(in_ns(""), ["2.0.0"]);
+        assert_eq!(
+            refs.semver_tags(false).len(),
+            5,
+            "the unscoped view still sees them all"
+        );
+        assert_eq!(tag_prefix("foo-v1.0.0"), "foo-v");
+        assert_eq!(tag_prefix("v1.0.0"), "v");
+        assert_eq!(tag_prefix("1.0.0"), "");
+        assert_eq!(tag_prefix("nightly"), "nightly");
     }
 
     #[test]
@@ -255,10 +360,10 @@ mod tests {
         assert!(!tag_matches("v1.0.0", "v1.0.1"));
     }
 
-    #[test]
-    fn unreachable_remote_is_an_error_not_an_empty_set() {
+    #[tokio::test]
+    async fn unreachable_remote_is_an_error_not_an_empty_set() {
         let ds = GitRefDatasource::new();
-        let err = ds.ls_remote_blocking("/nonexistent/definitely/not/a/repo");
+        let err = ds.ls_remote("/nonexistent/definitely/not/a/repo").await;
         assert!(matches!(err, Err(DatasourceError::NotFound(_))), "{err:?}");
     }
 }

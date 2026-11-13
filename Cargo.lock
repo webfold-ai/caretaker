@@ -670,6 +670,7 @@ dependencies = [
  "caretaker-domain",
  "chrono",
  "clap",
+ "futures",
  "hex",
  "once_cell",
  "parking_lot",

@@ -233,15 +233,30 @@ mod tests {
 
     #[test]
     fn things_that_do_not_change_what_the_crate_builds_against_are_not_a_release() {
-        for h in ["chore: tidy", "ci(deps): bump actions/checkout", "docs(deps): explain", "chore(release): 0.2.0", "test: more"] {
+        for h in [
+            "chore: tidy",
+            "ci(deps): bump actions/checkout",
+            "docs(deps): explain",
+            "chore(release): 0.2.0",
+            "test: more",
+        ] {
             assert_eq!(bump_for(&[h]), BumpKind::None, "{h}");
         }
     }
 
     #[test]
     fn a_dependency_bump_never_outranks_a_feature_or_breaking_change() {
-        assert_eq!(bump_for(&["chore(deps): bump x", "feat: new thing"]), BumpKind::Minor);
-        assert_eq!(bump_for(&["chore(deps): bump x", "feat!: break"]), BumpKind::Major);
-        assert_eq!(bump_for(&["chore(deps)!: bump x past a breaking change"]), BumpKind::Major);
+        assert_eq!(
+            bump_for(&["chore(deps): bump x", "feat: new thing"]),
+            BumpKind::Minor
+        );
+        assert_eq!(
+            bump_for(&["chore(deps): bump x", "feat!: break"]),
+            BumpKind::Major
+        );
+        assert_eq!(
+            bump_for(&["chore(deps)!: bump x past a breaking change"]),
+            BumpKind::Major
+        );
     }
 }

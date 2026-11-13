@@ -13,6 +13,7 @@ caretaker-cargo = { path = "../caretaker-cargo" }
 
 async-trait = { workspace = true }
 toml_edit = { workspace = true }
+futures = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

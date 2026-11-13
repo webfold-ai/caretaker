@@ -329,7 +329,11 @@ mod tests {
         git(d, &["commit", "-q", "--allow-empty", "-m", "fix(deps): bump x"]);
         assert_eq!(release_range(d, None).unwrap(), "v0.1.0..HEAD");
         let log = git_log(d, &release_range(d, None).unwrap()).unwrap();
-        assert_eq!(log.len(), 1, "the feat before the tag must not be counted again: {log:?}");
+        assert_eq!(
+            log.len(),
+            1,
+            "the feat before the tag must not be counted again: {log:?}"
+        );
 
         // An explicit range always wins.
         assert_eq!(release_range(d, Some("HEAD".into())).unwrap(), "HEAD");
