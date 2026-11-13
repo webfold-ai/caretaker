@@ -448,6 +448,67 @@ pub struct LockPackage {
     pub dependencies: Vec<String>,
 }
 
+/// One `flake.nix` git input whose `rev=` differs from the commit `Cargo.lock` builds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FlakeSync {
+    pub url: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// The git sources a lockfile builds: `(normalized url, commit)`, only those at exactly one commit
+/// (a source locked at two commits is a duplicate; which one the flake should name is not decidable).
+#[must_use]
+pub fn locked_git_commits(packages: &[LockPackage]) -> Vec<(String, String)> {
+    let mut by_url: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for p in packages.iter().filter(|p| is_git(p)) {
+        if let Some(src) = &p.source {
+            if let Some(c) = source_commit(src) {
+                by_url.entry(normalize_url(src)).or_default().insert(c.to_owned());
+            }
+        }
+    }
+    by_url
+        .into_iter()
+        .filter_map(|(u, c)| (c.len() == 1).then(|| (u, c.into_iter().next().unwrap_or_default())))
+        .collect()
+}
+
+/// Rewrite `flake.nix` git inputs (`git+https://…?…rev=<40 hex>…`) so each names the commit the
+/// lockfile builds. A flake input that does not match a locked source (the toolchain flake, say) is
+/// left alone. Pure: returns the new text and what changed.
+#[must_use]
+pub fn sync_flake(src: &str, locked: &[(String, String)]) -> (String, Vec<FlakeSync>) {
+    let mut out = String::with_capacity(src.len());
+    let mut changes = Vec::new();
+    let mut rest = src;
+    while let Some(pos) = rest.find("git+") {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        // The URL ends at the closing quote (or whitespace).
+        let end = tail.find(['"', '\'', ' ', '\n', ';']).unwrap_or(tail.len());
+        let url = &tail[..end];
+        let mut piece = url.to_owned();
+        if let Some(rpos) = url.find("rev=") {
+            let from: String = url[rpos + 4..].chars().take_while(char::is_ascii_hexdigit).collect();
+            if from.len() == 40 {
+                let norm = normalize_url(url);
+                if let Some((_, to)) = locked.iter().find(|(u, _)| *u == norm) {
+                    if *to != from {
+                        piece = url.replacen(&from, to, 1);
+                        changes.push(FlakeSync { url: norm, from, to: to.clone() });
+                    }
+                }
+            }
+        }
+        out.push_str(&piece);
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    (out, changes)
+}
+
 /// The packages of the `Cargo.lock` at `path`.
 ///
 /// # Errors
@@ -1425,5 +1486,38 @@ patched = { git = "URL", rev = "1234567" }
             None,
             "a virtual workspace root has none"
         );
+    }
+}
+
+#[cfg(test)]
+mod flake_sync_tests {
+    use super::*;
+
+    #[test]
+    fn flake_inputs_follow_the_lockfile_and_unrelated_inputs_are_untouched() {
+        let flake = "inputs = {\n  a.url = \"git+https://github.com/o/a?rev=1111111111111111111111111111111111111111&shallow=1\";\n  tas.url = \"git+https://github.com/o/caretaker?dir=nix&rev=2222222222222222222222222222222222222222\";\n  b.url = \"git+https://github.com/o/b.git?ref=main&rev=3333333333333333333333333333333333333333\";\n};\n";
+        let locked = vec![
+            ("https://github.com/o/a".to_owned(), "4444444444444444444444444444444444444444".to_owned()),
+            ("https://github.com/o/b".to_owned(), "3333333333333333333333333333333333333333".to_owned()),
+        ];
+        let (new, ch) = sync_flake(flake, &locked);
+        assert_eq!(ch.len(), 1, "{ch:?}");
+        assert_eq!(ch[0].from, "1111111111111111111111111111111111111111");
+        assert!(new.contains("o/a?rev=4444444444444444444444444444444444444444&shallow=1"));
+        assert!(new.contains("2222222222222222222222222222222222222222"), "not in the lockfile: untouched");
+        assert!(new.contains("3333333333333333333333333333333333333333"), "already equal: untouched");
+        assert_eq!(sync_flake(&new, &locked).1.len(), 0, "idempotent");
+    }
+
+    #[test]
+    fn a_source_locked_at_two_commits_is_not_guessed() {
+        let pkg = |c: &str| LockPackage {
+            name: "x".into(),
+            source: Some(format!("git+https://github.com/o/x?rev={c}#{c}")),
+            dependencies: vec![],
+        };
+        let two = [pkg("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), pkg("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")];
+        assert!(locked_git_commits(&two).is_empty());
+        assert_eq!(locked_git_commits(&two[..1]).len(), 1);
     }
 }

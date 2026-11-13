@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use caretaker_datasource::gitref::GitRefDatasource;
-use caretaker_datasource::pins::{self, DuplicateSource, GitPin, Policy, Verdict};
+use caretaker_datasource::pins::{self, DuplicateSource, GitPin, Policy, RefKind, Verdict};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -38,6 +38,22 @@ enum Cmd {
         /// A directory (its Cargo.toml) or a Cargo.toml.
         #[arg(long, default_value = ".")]
         root: PathBuf,
+    },
+    /// Make `Cargo.lock` current for branch/default-tracking git dependencies, and make the
+    /// `flake.nix` git inputs name the commits `Cargo.lock` builds.
+    Sync {
+        /// A repository directory.
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Write the changes (default: report; exit 1 when out of sync).
+        #[arg(long)]
+        apply: bool,
+        /// Commit as `build(deps): …` (implies --apply).
+        #[arg(long)]
+        commit: bool,
+        /// The git executable.
+        #[arg(long, env = "CARETAKER_GIT", default_value = "git")]
+        git: String,
     },
     /// Rewrite stale pins in their manifests.
     Apply {
@@ -76,6 +92,15 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     let (common, apply, update_lock, commit) = match cli.cmd {
         Cmd::Package { root } => return package(&root),
+        Cmd::Sync { root, apply, commit, git } => {
+            return match sync(&root, apply || commit, commit, &git).await {
+                Ok(code) => code,
+                Err(e) => {
+                    eprintln!("caretaker-pins: {e}");
+                    ExitCode::from(3)
+                }
+            };
+        }
         Cmd::Check(c) => (c, false, false, false),
         Cmd::Apply {
             common,
@@ -90,6 +115,104 @@ async fn main() -> ExitCode {
             ExitCode::from(3)
         }
     }
+}
+
+/// Floating git dependencies (a `branch`, or no ref at all) are not pinned by the manifest, so
+/// `Cargo.lock` is the only thing that fixes what builds, and it goes stale as the branch moves. And
+/// a `flake.nix` input pinned by `rev=` must name the commit `Cargo.lock` builds or the Nix build and
+/// the Cargo build are different programs. This brings both in line.
+async fn sync(root: &Path, apply: bool, commit: bool, git_bin: &str) -> Result<ExitCode, String> {
+    let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+    let lock = root.join("Cargo.lock");
+    if !lock.is_file() {
+        // A library that commits no lockfile has nothing that can be stale.
+        println!("no Cargo.lock; nothing to sync");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let packages = pins::read_lock(&lock).map_err(|e| e.to_string())?;
+    let mut drift = 0usize;
+    let mut files: BTreeSet<PathBuf> = BTreeSet::new();
+
+    // 1. Floating dependencies whose locked commit is behind the branch tip.
+    let ds = GitRefDatasource::with_git(git_bin.to_owned());
+    let found = pins::scan_tree(&root).map_err(|e| e.to_string())?;
+    let mut done = BTreeSet::new();
+    for pin in found.iter().filter(|p| matches!(p.kind, RefKind::Branch | RefKind::Floating)) {
+        if !done.insert((pin.url.clone(), pin.package.clone())) {
+            continue;
+        }
+        let refs = match ds.ls_remote(&pin.url).await {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("unreachable {}: {e}", pin.url);
+                continue;
+            }
+        };
+        let tip = match (&pin.kind, &pin.value) {
+            (RefKind::Branch, Some(b)) => refs.branches.get(b).cloned(),
+            _ => refs.head.clone(),
+        };
+        let Some(tip) = tip else { continue };
+        let url = pins::normalize_url(&pin.url);
+        let locked: Vec<&pins::LockPackage> = packages
+            .iter()
+            .filter(|p| p.name == pin.package && p.source.as_deref().is_some_and(|s| s.starts_with("git+") && pins::normalize_url(s) == url))
+            .collect();
+        if locked.len() != 1 {
+            continue; // not locked, or a duplicate: `check` reports those
+        }
+        let at = locked[0].source.as_deref().and_then(|s| s.split_once('#')).map_or("", |(_, c)| c);
+        if at == tip {
+            continue;
+        }
+        drift += 1;
+        println!("lock   {} {} -> {}", pin.package, at.chars().take(12).collect::<String>(), tip.chars().take(12).collect::<String>());
+        if apply {
+            cargo_update_precise(&root, &pin.package, "", &tip)?;
+            files.insert(lock.clone());
+        }
+    }
+
+    // 2. flake.nix inputs against the (possibly just refreshed) lock.
+    let flake = root.join("flake.nix");
+    if flake.is_file() {
+        let packages = pins::read_lock(&lock).map_err(|e| e.to_string())?;
+        let src = std::fs::read_to_string(&flake).map_err(|e| format!("{}: {e}", flake.display()))?;
+        let (new, changes) = pins::sync_flake(&src, &pins::locked_git_commits(&packages));
+        for c in &changes {
+            drift += 1;
+            println!("flake  {} {} -> {}", c.url, &c.from[..12], &c.to[..12]);
+        }
+        if apply && !changes.is_empty() {
+            std::fs::write(&flake, new).map_err(|e| format!("{}: {e}", flake.display()))?;
+            files.insert(flake.clone());
+            // `nix flake lock` re-locks exactly the inputs whose URL changed.
+            if root.join("flake.lock").is_file() {
+                match Command::new("nix").current_dir(&root).args(["flake", "lock"]).output() {
+                    Ok(o) if o.status.success() => {
+                        files.insert(root.join("flake.lock"));
+                    }
+                    Ok(o) => return Err(format!("`nix flake lock` failed: {}", String::from_utf8_lossy(&o.stderr).trim())),
+                    Err(e) => return Err(format!("flake.nix changed but `nix` cannot run ({e}); run `nix flake lock`")),
+                }
+            }
+        }
+    }
+
+    if drift == 0 {
+        println!("in sync");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !apply {
+        return Ok(ExitCode::from(1));
+    }
+    if commit && !files.is_empty() {
+        let mut args = vec!["commit", "-q", "--only", "-m", "build(deps): sync Cargo.lock and flake inputs to the dependency graph", "--"]
+            .into_iter().map(str::to_owned).collect::<Vec<_>>();
+        args.extend(files.iter().map(|f| f.display().to_string()));
+        git(&root, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn package(root: &Path) -> ExitCode {

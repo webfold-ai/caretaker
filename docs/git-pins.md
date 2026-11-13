@@ -94,3 +94,17 @@ throwaway repositories.
   subcommand.
 - Several fleet repositories need `cargo update` credentials to refresh `Cargo.lock`; where that
   fails `--update-lock` warns and leaves the lockfile for the next build.
+
+## `caretaker-pins sync` — locks and flake inputs follow the graph
+
+```text
+caretaker-pins sync [--root DIR] [--apply] [--commit]     exit 1 when out of sync (report mode)
+```
+
+* A `branch =` (or ref-less) git dependency is not pinned by its manifest; `Cargo.lock` is the only thing
+  that fixes what builds, and it goes stale as the branch moves. `sync` moves the locked commit to the
+  branch tip with `cargo update -p … --precise <tip>`.
+* A `flake.nix` input pinned by `rev=` must name the commit `Cargo.lock` builds, or the Nix build and the
+  Cargo build are different programs. `sync` rewrites the `rev=` of every input that matches a locked git
+  source (a source locked at two commits is left alone) and runs `nix flake lock`.
+* `--commit` makes one `build(deps): …` commit (a patch release under `caretakers-bump`).

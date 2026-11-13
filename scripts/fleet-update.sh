@@ -3,6 +3,8 @@
 #
 #   1. caretaker-pins    moves every stale `git` dependency pin to what its remote offers now
 #                        and commits it as `fix(deps): ...`
+#      then `caretaker-pins sync` refreshes the locked commit of branch-tracking git dependencies and
+#      makes flake.nix's `rev=` inputs name the commits Cargo.lock builds (`build(deps): ...`)
 #   2. caretaker-toolchain  makes every compiler pin (rust-toolchain.toml, Dockerfile, flake.nix,
 #                        workflows) agree and never lower than the dependency graph needs
 #                        (rust-version of the locked crates), `chore(toolchain): ...`. It runs after
@@ -64,6 +66,10 @@ for repo in "${repos[@]}"; do
   elif [ "$status" -ge 3 ]; then
     echo "   could not read the manifests"; failed=1; continue
   fi
+
+  # Floating git dependencies' locked commits, and flake.nix inputs, follow the graph. Exit 1 only
+  # means "out of sync" for the report mode, so apply directly.
+  "$PINS" sync --root "$repo" --commit || { echo "   lock/flake sync failed"; failed=1; continue; }
 
   # Compiler pins: consistent, and never below what the (possibly just updated) graph needs.
   # Exit 1 means "would change" for `check`; `apply` is idempotent, so just apply.
