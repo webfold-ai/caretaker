@@ -85,6 +85,11 @@ struct Common {
     /// The git executable.
     #[arg(long, env = "CARETAKER_GIT", default_value = "git")]
     git: String,
+    /// `apply` only: before keeping a bump, check that the dependency graph still resolves with it
+    /// (`cargo metadata`), and hold back any pin that breaks it (a crate removed upstream, a
+    /// requirement that no longer unifies). A graph that does not resolve is never committed.
+    #[arg(long)]
+    verify: bool,
 }
 
 #[tokio::main]
@@ -391,6 +396,10 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
     // fail and the next run cannot tell what the graph looks like. So a commit always refreshes
     // the lockfile, and a failed refresh aborts the commit.
     let update_lock = update_lock || commit;
+    if c.verify {
+        hold_back_pins_that_break_the_graph(&mut plan);
+    }
+    let snapshot = snapshot_of(&plan);
     let changed = pins::apply(&plan).map_err(|e| e.to_string())?;
     for m in &changed {
         eprintln!("rewrote {}", m.display());
@@ -431,10 +440,99 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
                 .to_owned(),
         );
     }
+    if c.verify {
+        // The pins were each checked alone; check the set together before anything is committed.
+        for dir in changed.iter().map(|m| dir_of(m)).collect::<BTreeSet<_>>() {
+            if let Err(e) = resolves(&dir) {
+                restore(&snapshot);
+                return Err(format!(
+                    "the dependency graph in {} does not resolve with these bumps ({e}); everything was restored",
+                    dir.display()
+                ));
+            }
+        }
+    }
     if commit {
         commit_changes(&plan, &changed)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Every file `apply` may rewrite for this plan (manifests and their lockfiles), as they are now.
+fn snapshot_of(plan: &[(GitPin, Verdict)]) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut files: BTreeSet<PathBuf> = BTreeSet::new();
+    for (pin, v) in plan {
+        if matches!(v, Verdict::Stale { .. }) {
+            files.insert(pin.manifest.clone());
+            files.insert(dir_of(&pin.manifest).join("Cargo.lock"));
+            if let Some(l) = pins::lockfile_for(&pin.manifest, None) {
+                files.insert(l);
+            }
+        }
+    }
+    files
+        .into_iter()
+        .map(|f| {
+            let bytes = std::fs::read(&f).ok();
+            (f, bytes)
+        })
+        .collect()
+}
+
+/// Put the files back as they were; a file that did not exist is removed again.
+fn restore(snapshot: &[(PathBuf, Option<Vec<u8>>)]) {
+    for (f, bytes) in snapshot {
+        match bytes {
+            Some(b) => {
+                let _ = std::fs::write(f, b);
+            }
+            None => {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+    }
+}
+
+/// Does the dependency graph at `dir` resolve? (`cargo metadata` locks it, fetching what it must.)
+fn resolves(dir: &Path) -> Result<(), String> {
+    let out = Command::new("cargo")
+        .current_dir(dir)
+        .args(["metadata", "--format-version", "1", "--quiet"])
+        .output()
+        .map_err(|e| format!("cannot run cargo: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        Err(err
+            .lines()
+            .find(|l| l.starts_with("error"))
+            .unwrap_or("cargo metadata failed")
+            .to_owned())
+    }
+}
+
+/// Try each stale pin alone. A pin whose bump leaves the graph unresolvable (the new revision no
+/// longer has a crate this one names, say) becomes `Held`; the rest proceed.
+fn hold_back_pins_that_break_the_graph(plan: &mut [(GitPin, Verdict)]) {
+    for i in 0..plan.len() {
+        if !matches!(plan[i].1, Verdict::Stale { .. }) {
+            continue;
+        }
+        let one = vec![plan[i].clone()];
+        let snap = snapshot_of(&one);
+        let verdict = match pins::apply(&one) {
+            Ok(_) => resolves(&dir_of(&plan[i].0.manifest)),
+            Err(e) => Err(e.to_string()),
+        };
+        restore(&snap);
+        if let Err(why) = verdict {
+            eprintln!("held back {}: {why}", plan[i].0.package);
+            plan[i].1 = Verdict::Held {
+                why: format!("the graph does not resolve with this bump: {why}"),
+            };
+        }
+    }
 }
 
 /// `cargo update -p <crate> --precise <commit>`. When the lockfile holds two copies of the crate the
@@ -629,7 +727,17 @@ fn commit_changes(plan: &[(GitPin, Verdict)], changed: &[PathBuf]) -> Result<(),
                 paths.insert(lock.display().to_string());
             }
         }
-        let paths: Vec<String> = paths.into_iter().collect();
+        // A lockfile the repository ignores (a library) is not committed.
+        let paths: Vec<String> = paths
+            .into_iter()
+            .filter(|p| {
+                !Command::new("git")
+                    .current_dir(&repo)
+                    .args(["check-ignore", "-q", "--", p])
+                    .status()
+                    .is_ok_and(|s| s.success())
+            })
+            .collect();
         let mut add = vec!["add", "--"];
         add.extend(paths.iter().map(String::as_str));
         git(&repo, &add)?;

@@ -641,6 +641,20 @@ fn external_dependents<'a>(packages: &'a [LockPackage], package: &str, url: &str
 ///
 /// Only `rev` pins are aligned (a tag or branch names no commit to align to).
 pub fn reconcile_with_lock(plan: &mut [(GitPin, Verdict)], packages: &[LockPackage]) {
+    // Crates of one git source that are all pinned here (`servelet-core`, `servelet-h1`, ... from one
+    // repository) depend on each other; they are one thing and must move together, so they are not
+    // each other's "other dependents", and a bump of one is a bump of all (below).
+    let siblings: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> = {
+        let mut m: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+            std::collections::BTreeMap::new();
+        for (pin, _) in plan.iter() {
+            m.entry(normalize_url(&pin.url))
+                .or_default()
+                .insert(pin.package.clone());
+        }
+        m
+    };
+    converge_siblings(plan);
     for (pin, verdict) in plan.iter_mut() {
         if matches!(
             verdict,
@@ -649,7 +663,10 @@ pub fn reconcile_with_lock(plan: &mut [(GitPin, Verdict)], packages: &[LockPacka
             continue;
         }
         let url = normalize_url(&pin.url);
-        let dependents = external_dependents(packages, &pin.package, &url);
+        let mut dependents = external_dependents(packages, &pin.package, &url);
+        if let Some(group) = siblings.get(&url) {
+            dependents.retain(|d| !group.contains(*d));
+        }
         if dependents.is_empty() {
             continue;
         }
@@ -705,6 +722,45 @@ pub fn reconcile_with_lock(plan: &mut [(GitPin, Verdict)], packages: &[LockPacka
             },
             _ => continue,
         };
+    }
+}
+
+/// Pins of one git source (the same URL) in one manifest-set move together: when any of them is to
+/// move to a commit, the others that name a different commit move to it too, or two revisions of the
+/// repository compile and its types stop being the same type.
+fn converge_siblings(plan: &mut [(GitPin, Verdict)]) {
+    use std::collections::BTreeMap;
+    let mut target: BTreeMap<String, Update> = BTreeMap::new();
+    for (pin, v) in plan.iter() {
+        if let Verdict::Stale { to, .. } = v {
+            if pin.kind == RefKind::Rev && to.commit.is_some() {
+                target
+                    .entry(normalize_url(&pin.url))
+                    .or_insert_with(|| to.clone());
+            }
+        }
+    }
+    for (pin, v) in plan.iter_mut() {
+        if pin.kind != RefKind::Rev {
+            continue;
+        }
+        let Some(t) = target.get(&normalize_url(&pin.url)) else {
+            continue;
+        };
+        let ours = pin.value.as_deref().unwrap_or("");
+        let moves = match v {
+            Verdict::Stale { to, .. } => to.value != t.value,
+            Verdict::Current | Verdict::Held { .. } => {
+                !sha_matches(&t.value, ours) && !sha_matches(ours, &t.value)
+            }
+            _ => false,
+        };
+        if moves {
+            *v = Verdict::Stale {
+                to: t.clone(),
+                why: "moved with the other crates of the same git source".to_owned(),
+            };
+        }
     }
 }
 
@@ -1541,5 +1597,71 @@ mod flake_sync_tests {
         ];
         assert!(locked_git_commits(&two).is_empty());
         assert_eq!(locked_git_commits(&two[..1]).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod sibling_tests {
+    use super::*;
+
+    fn pin(package: &str, rev: &str) -> GitPin {
+        GitPin {
+            manifest: PathBuf::from("/x/Cargo.toml"),
+            path: vec!["dependencies".into(), package.into()],
+            dep: package.into(),
+            package: package.into(),
+            url: "https://github.com/o/servelet".into(),
+            kind: RefKind::Rev,
+            value: Some(rev.into()),
+        }
+    }
+    fn stale(to: &str) -> Verdict {
+        Verdict::Stale {
+            to: Update {
+                kind: RefKind::Rev,
+                value: to.into(),
+                commit: Some(to.into()),
+            },
+            why: "tip".into(),
+        }
+    }
+
+    #[test]
+    fn crates_of_one_source_move_together_and_do_not_hold_each_other() {
+        let old = "9c3dbaa5091b3565ef056c702d560d04da19a978";
+        let new = "ad8a0d88cb7867cffcdaa83ccf9afabd87730e65";
+        // servelet-tls already moved; core/router/h1 sit on the old commit (one held, one stale, one current).
+        let mut plan = vec![
+            (pin("servelet-tls", new), Verdict::Current),
+            (pin("servelet-core", old), Verdict::Held { why: "x".into() }),
+            (pin("servelet-router", old), stale(new)),
+            (pin("servelet-h1", old), Verdict::Current),
+        ];
+        // The lock: the siblings depend on each other, as they do in reality.
+        let src = |c: &str| format!("git+https://github.com/o/servelet?rev={c}#{c}");
+        let lock: Vec<LockPackage> = [
+            ("servelet-core", old),
+            ("servelet-router", old),
+            ("servelet-h1", old),
+            ("servelet-tls", new),
+        ]
+        .iter()
+        .map(|(n, c)| LockPackage {
+            name: (*n).into(),
+            source: Some(src(c)),
+            dependencies: vec!["servelet-core".into()],
+        })
+        .collect();
+        reconcile_with_lock(&mut plan, &lock);
+        for (p, v) in &plan {
+            if p.package == "servelet-tls" {
+                continue;
+            }
+            assert!(
+                matches!(v, Verdict::Stale { to, .. } if to.value == new),
+                "{} should move to the new commit with its siblings: {v:?}",
+                p.package
+            );
+        }
     }
 }
