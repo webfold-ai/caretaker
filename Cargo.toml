@@ -42,7 +42,6 @@ categories = ["development-tools", "version-control"]
 sangsec = { git = "https://github.com/webfold-ai/talon", rev = "b435eb3f17fad34093042cd6be004701e1f0dd79" }
 sangdb = { git = "https://github.com/Ptyktos/sangdb" }
 telos-policy = { git = "https://github.com/webfold-ai/telos", rev = "249ec25170bb38fc920eb417601cbab6d4b2f7f7" }
-hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "4dbdf4045791097f3c76c8e30e024a8361cb7b20", default-features = false, features = ["hex", "base64"] }
 
 tokio = { version = "1.40", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
