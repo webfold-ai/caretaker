@@ -1,0 +1,74 @@
+# The scheduled fleet update. Every run, for each repository in FLEET_REPOS: refresh stale git pins,
+# make every Rust compiler pin agree (and clear the graph's MSRV), and push the result to the
+# `caretaker/fleet-update` branch for review. It never touches a default branch.
+#
+#   kubectl create namespace caretaker
+#   kubectl -n caretaker create secret generic fleet-update-git --from-literal=token=<github token>
+#   kubectl apply -f deploy/k8s/fleet-update.yaml
+#
+# Set `image:` to the digest of the image built from Dockerfile.fleet-update.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fleet-update
+  namespace: caretaker
+data:
+  FLEET_REPOS: "Ptyktos/transport Ptyktos/fleet-daemon Ptyktos/fleet-health Ptyktos/sre-alerting Ptyktos/ai-gateway"
+  FLEET_BRANCH: "caretaker/fleet-update"
+  # CARETAKER_RUST_CHANNEL: "latest"   # move the fleet to the newest stable; unset keeps each pin
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: fleet-update
+  namespace: caretaker
+spec:
+  schedule: "17 4 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3000
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: fleet-update
+              image: caretaker-fleet-update
+              imagePullPolicy: IfNotPresent
+              envFrom:
+                - configMapRef:
+                    name: fleet-update
+              env:
+                - name: GIT_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: fleet-update-git
+                      key: token
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests: { cpu: 250m, memory: 512Mi }
+                limits: { memory: 4Gi }
+              volumeMounts:
+                - { name: work, mountPath: /work }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: work
+              emptyDir: { sizeLimit: 8Gi }
+            - name: tmp
+              emptyDir: { sizeLimit: 1Gi }
