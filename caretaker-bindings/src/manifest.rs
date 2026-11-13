@@ -38,6 +38,10 @@ pub struct GeneratorEntry {
     /// `--features` when it runs.
     #[serde(default)]
     pub features: Vec<String>,
+    /// Run the generator with `cargo --locked`. Turn off for a repository that does not commit its
+    /// `Cargo.lock` (a library's, usually), where `--locked` would fail in CI.
+    #[serde(default = "locked_default")]
+    pub locked: bool,
     /// Where to write a target, relative to the repository root, instead of under the template's
     /// output directory. Facet generators only: an SDK keeps its Python types inside its package.
     #[serde(default)]
@@ -46,6 +50,10 @@ pub struct GeneratorEntry {
     pub roots: Vec<TypePath>,
     #[serde(default)]
     pub exclude: Vec<TypePath>,
+}
+
+fn locked_default() -> bool {
+    true
 }
 
 /// Per-target output paths for a Facet generator.
@@ -67,6 +75,13 @@ impl Outputs {
             .into_iter()
             .flatten()
     }
+}
+
+fn is_safe_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'@' | b'+' | b'-'))
 }
 
 impl GeneratorEntry {
@@ -100,6 +115,17 @@ impl Manifest {
                 return Err(BindingsError::parse(
                     origin,
                     format!("output {} must be a relative path without `..`", bad.display()),
+                ));
+            }
+            // The path is written into a workflow's `paths:` list and a shell step, so it is
+            // limited to characters that need no quoting in either.
+            if let Some(bad) = g.outputs.all().find(|p| !p.to_str().is_some_and(is_safe_path)) {
+                return Err(BindingsError::parse(
+                    origin,
+                    format!(
+                        "output {} may only contain letters, digits and `. _ / @ + -`",
+                        bad.display()
+                    ),
                 ));
             }
         }
@@ -287,6 +313,13 @@ mod tests {
         assert!(Manifest::parse(&bad, std::path::Path::new("m")).is_err());
         let abs = text.replace("python/x/types.py", "/etc/passwd");
         assert!(Manifest::parse(&abs, std::path::Path::new("m")).is_err());
+        for shell in ["a b.py", "a;rm.py", "$(x).py", "a'b.py", "a\\\"b.py", "a*.py"] {
+            let unsafe_path = text.replace("python/x/types.py", &shell.replace('\\', "\\\\"));
+            assert!(
+                Manifest::parse(&unsafe_path, std::path::Path::new("m")).is_err(),
+                "{shell} accepted"
+            );
+        }
     }
 
     #[test]

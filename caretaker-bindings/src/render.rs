@@ -158,7 +158,8 @@ fn generator(t: &Template, pkg: &Package, entry: &GeneratorEntry) -> Rendered {
             s.push_str(
                 "use std::path::Path;\nuse std::{fs, io};\n\nuse wirefold_facet::{emit, Schema};\n\nfn write(out: &Path, rel: &str, body: &str) -> io::Result<()> {\n    let path = out.join(rel);\n    if let Some(dir) = path.parent() {\n        fs::create_dir_all(dir)?;\n    }\n    fs::write(path, body)\n}\n\n",
             );
-            s.push_str("fn main() -> Result<(), Box<dyn std::error::Error>> {\n");
+            // The call widths depend on the paths, which rustfmt would rewrap; the file is generated.
+            s.push_str("#[rustfmt::skip]\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n");
             let root_rel = relative_to_root(&pkg.dir, Path::new(""));
             let root_rel = root_rel.to_string_lossy().replace('\\', "/");
             s.push_str(&format!(
@@ -189,7 +190,8 @@ fn generator(t: &Template, pkg: &Package, entry: &GeneratorEntry) -> Rendered {
         }
         GeneratorKind::Schemars => {
             s.push_str("use std::fs;\nuse std::path::Path;\n\n");
-            s.push_str("fn main() -> Result<(), Box<dyn std::error::Error>> {\n");
+            // The call widths depend on the paths, which rustfmt would rewrap; the file is generated.
+            s.push_str("#[rustfmt::skip]\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n");
             s.push_str(&format!(
                 "    let out = Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"{rel}\").join(\"schema\").join(\"{lib}\");\n    // This directory belongs to this generator: drop schemas of roots that were removed or excluded.\n    if out.exists() {{\n        fs::remove_dir_all(&out)?;\n    }}\n    fs::create_dir_all(&out)?;\n"
             ));
@@ -220,14 +222,28 @@ fn workflow(t: &Template, generators: &[(&Package, &GeneratorEntry)]) -> Rendere
     ));
     for (pkg, entry) in generators {
         s.push_str(&format!(
-            "          cargo run --locked {}--example gen_bindings {}\n",
+            "          cargo run {}{}--example gen_bindings {}\n",
+            if entry.locked { "--locked " } else { "" },
             features_flag(entry),
             package_selector(pkg)
         ));
     }
-    let dir = t.output_dir.display();
+    // Everything the generators write: the output directory, plus any target the manifest routed
+    // elsewhere (an SDK keeps its Python and TypeScript types inside its own packages).
+    let mut watched: Vec<String> = vec![t.output_dir.to_string_lossy().replace('\\', "/")];
+    for (pkg, entry) in generators {
+        for o in outputs(t, pkg, entry) {
+            if !o.path.starts_with(&t.output_dir) {
+                let p = o.path.to_string_lossy().replace('\\', "/");
+                if !watched.contains(&p) {
+                    watched.push(p);
+                }
+            }
+        }
+    }
+    let dir = watched.join(" ");
     s.push_str(&format!(
-        "      - name: Fail if the committed bindings are stale\n        run: |\n          if [ -n \"$(git status --porcelain -- {dir})\" ]; then\n            git status --porcelain -- {dir}\n            git --no-pager diff -- {dir} | head -200\n            echo \"::error::bindings are stale; run the generators and commit {dir}/\"\n            exit 1\n          fi\n"
+        "      - name: Fail if the committed bindings are stale\n        run: |\n          if [ -n \"$(git status --porcelain -- {dir})\" ]; then\n            git status --porcelain -- {dir}\n            git --no-pager diff -- {dir} | head -200\n            echo \"::error::bindings are stale; run the generators and commit: {dir}\"\n            exit 1\n          fi\n"
     ));
     Rendered {
         path: t.workflow_path.clone(),
