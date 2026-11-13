@@ -6,6 +6,37 @@ CycloneDX SBOM and an OCI image, and ships a script that rebuilds twice and comp
 **reusable half of `tas-nix-build`**, moved here from `Tasmanian-Cloud/hosting-runtime` so that every
 repository can take it as one flake input without depending on the platform repository it was born in.
 
+## Why this layer exists
+
+The point is that the gates are defined once, in the flake, and do not depend on a hosted CI service to
+mean anything.
+
+* **Any machine can run any gate.** `nix build .#checks.<system>.<gate>` runs the same derivation on a
+  laptop, in a container, or on a server. Its result depends on the flake's locked inputs, not on a runner's
+  image, its cache, or whether a hosted service is up. A gate that fails here fails the same way everywhere.
+* **Hosted CI is not the source of truth.** The GitHub Actions workflows in this repository run overlapping
+  checks (cargo check, test, fmt, clippy), but the gates themselves are defined in the flake. When a hosted
+  runner does not start a job, the flake's gates can still be run locally with the same inputs.
+* **Reproducibility is measured, not assumed.** `nix/scripts/repro-check.sh` rebuilds a binary twice and
+  compares the bytes. The fixture's `fixture-canary` (which embeds the wall clock) is there to show the check
+  rejects a non-deterministic build.
+* **Each gate is its own derivation.** A failing clippy run does not hide the test results, and one gate can
+  be rerun alone. `nix build` caches each derivation, so unchanged gates do not rerun.
+* **The SBOM and the OCI image come from the same build graph.** They are outputs of the flake, not files
+  generated afterwards in a separate job.
+
+The limits, stated plainly:
+
+* Nix must be installed on whatever does the build. The Nix sandbox must be on. Production builders must
+  run Nix 2.34.5 or later (CVE-2026-39860); the rig described under *Status* ran Nix 2.26.3, for evaluation
+  and testing only.
+* Private git inputs must be reachable and pinned to a `rev`. A missing or unreachable input fails
+  evaluation. It is never silently replaced.
+* Docker is a delivery format here (the OCI image), not the build environment.
+
+The full rationale is the decision record `Tasmanian-Cloud/tasmanian-cloud`
+`docs/decisions/2026-10-21-tas-nix-build.md`. This section summarises the facts above from this repository.
+
 ## Use
 
 ```nix
