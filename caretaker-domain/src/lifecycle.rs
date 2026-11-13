@@ -7,9 +7,10 @@
 use serde::{Deserialize, Serialize};
 
 /// The lifecycle of a `Change` aggregate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LifecycleState {
+    #[default]
     Draft,
     Open,
     Closed,
@@ -18,30 +19,19 @@ pub enum LifecycleState {
     Reverted,
 }
 
-impl Default for LifecycleState {
-    fn default() -> Self {
-        Self::Draft
-    }
-}
-
 /// The state of an evaluation against an `EvaluationSubject`. Once
 /// `Passed`, it remains *valid only* for the precise (head, base, policy,
 /// profile) tuple it was observed against; any mutation invalidates it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EvaluationState {
+    #[default]
     Pending,
     Running,
     Passed,
     Failed,
     Expired,
     Cancelled,
-}
-
-impl Default for EvaluationState {
-    fn default() -> Self {
-        Self::Pending
-    }
 }
 
 impl EvaluationState {

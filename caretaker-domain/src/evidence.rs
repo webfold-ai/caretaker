@@ -89,9 +89,10 @@ pub enum EvidenceKind {
 }
 
 /// The status of an evidence run. `Failed` ≠ `InfrastructureError`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceStatus {
+    #[default]
     Pending,
     Running,
     Passed,
@@ -101,12 +102,6 @@ pub enum EvidenceStatus {
     Cancelled,
     TimedOut,
     InfrastructureError,
-}
-
-impl Default for EvidenceStatus {
-    fn default() -> Self {
-        Self::Pending
-    }
 }
 
 impl EvidenceStatus {

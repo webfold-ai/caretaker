@@ -102,11 +102,7 @@ impl Datasource for OsvDatasource {
                 name,
                 ..
             } => (name.clone(), "crates.io"),
-            LookupKey::Advisory {
-                ecosystem: _,
-                name: _,
-                ..
-            } => {
+            LookupKey::Advisory { .. } => {
                 return Err(DatasourceError::Unsupported);
             }
             _ => return Err(DatasourceError::Unsupported),
