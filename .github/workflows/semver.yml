@@ -1,0 +1,79 @@
+name: semver
+
+# Self-enforcement. `caretaker-bump` implements semver-driven release for
+# this workspace's own dependents, but until this gate existed nothing
+# enforced semver *on caretaker itself*: every crate sat at 0.1.0 while
+# `ci.yml` triggered on a `main` branch that did not exist.
+#
+# The gate: conventional commits since the last release tag are inspected by
+# caretaker's own `caretakers-bump plan`. If that plan computes a next
+# version different from the one in Cargo.toml, the commit under test has
+# earned a bump that was not applied, and the job fails.
+#
+# Escape hatch: a `skip-semver` label on the PR, or `[meta]`-scoped commits
+# (already filtered by caretakers-bump, see its plan.rs).
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+jobs:
+  semver:
+    name: semver bump owed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Full history + tags: caretakers-bump diffs against the last tag.
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+
+      - name: Skip when labelled
+        id: skip
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const labels = (context.payload.pull_request?.labels ?? []).map(l => l.name);
+            return labels.includes('skip-semver');
+
+      - name: Build caretakers-bump
+        if: steps.skip.outputs.result != 'true'
+        run: cargo build --release -p caretaker-bump
+
+      - name: Compute the owed bump
+        id: plan
+        if: steps.skip.outputs.result != 'true'
+        run: |
+          set -euo pipefail
+          ./target/release/caretakers-bump --package caretaker plan \
+            --range "$(git describe --tags --abbrev=0 2>/dev/null || echo HEAD~50)..HEAD" \
+            --json > plan.json
+          echo "plan=$(cat plan.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Enforce
+        if: steps.skip.outputs.result != 'true'
+        run: |
+          set -euo pipefail
+          read -r current next bump < <(python3 - <<'PY'
+          import json
+          p = json.load(open("plan.json"))
+          v = lambda d: f"{d['major']}.{d['minor']}.{d['patch']}"
+          print(v(p["current"]), v(p["next"]), p["bump"])
+          PY
+          )
+          if [ "$current" != "$next" ]; then
+            echo "::error::semver $bump bump owed: Cargo.toml says $current, these commits warrant $next."
+            echo "::error::Fix: cargo run --release -p caretaker-bump -- --package caretaker apply"
+            exit 1
+          fi
+          echo "semver OK: $current is correct for this commit range."
+
+      - name: Report (skip)
+        if: steps.skip.outputs.result == 'true'
+        run: echo "semver gate skipped via skip-semver label"

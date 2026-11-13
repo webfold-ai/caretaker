@@ -88,14 +88,7 @@ impl Site {
 }
 
 /// Find the version token on lines for which `pick` returns the text after the key.
-fn scan_lines(
-    file: &Path,
-    src: &str,
-    kind: SiteKind,
-    key: &str,
-    sep: char,
-    out: &mut Vec<Site>,
-) {
+fn scan_lines(file: &Path, src: &str, kind: SiteKind, key: &str, sep: char, out: &mut Vec<Site>) {
     let mut offset = 0;
     for line in src.split_inclusive('\n') {
         let t = line.trim_start();
@@ -105,7 +98,7 @@ fn scan_lines(
                 let boundary = line[..kpos]
                     .chars()
                     .last()
-                    .map_or(true, |c| !(c.is_alphanumeric() || c == '_' || c == '-'));
+                    .is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '-'));
                 let rest = &line[kpos + key.len()..];
                 let after = rest.trim_start();
                 if boundary && after.starts_with(sep) {
@@ -174,7 +167,10 @@ pub fn scan_tree(root: &Path) -> Vec<Site> {
             let name = name.to_string_lossy();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
-                if matches!(name.as_ref(), "target" | ".git" | "node_modules" | "vendor" | "result") {
+                if matches!(
+                    name.as_ref(),
+                    "target" | ".git" | "node_modules" | "vendor" | "result"
+                ) {
                     continue;
                 }
                 walk(&p, out, depth + 1);
@@ -212,7 +208,10 @@ pub struct Plan {
 impl Plan {
     #[must_use]
     pub fn changes(&self) -> usize {
-        self.actions.iter().filter(|(_, a)| matches!(a, Action::Set(_))).count()
+        self.actions
+            .iter()
+            .filter(|(_, a)| matches!(a, Action::Set(_)))
+            .count()
     }
 }
 
@@ -251,7 +250,11 @@ pub fn decide(sites: &[Site], needed: Option<Rustc>, policy: Option<Rustc>) -> O
             (s.clone(), a)
         })
         .collect();
-    Some(Plan { target, needed, actions })
+    Some(Plan {
+        target,
+        needed,
+        actions,
+    })
 }
 
 /// Rewrite the files a plan changes. Returns the files written. Edits within a file are applied
@@ -273,7 +276,10 @@ pub fn apply(plan: &Plan) -> Result<Vec<PathBuf>, String> {
         edits.sort_by_key(|(s, _)| std::cmp::Reverse(s.range.0));
         for (s, v) in edits {
             if src.get(s.range.0..s.range.1) != Some(s.text.as_str()) {
-                return Err(format!("{} changed since it was scanned; nothing written for it", file.display()));
+                return Err(format!(
+                    "{} changed since it was scanned; nothing written for it",
+                    file.display()
+                ));
             }
             src.replace_range(s.range.0..s.range.1, v);
         }
@@ -316,7 +322,12 @@ mod tests {
     use super::*;
 
     fn site(kind: SiteKind, text: &str) -> Site {
-        Site { file: PathBuf::from("f"), kind, range: (0, text.len()), text: text.into() }
+        Site {
+            file: PathBuf::from("f"),
+            kind,
+            range: (0, text.len()),
+            text: text.into(),
+        }
     }
     fn v(s: &str) -> Rustc {
         Rustc::parse(s).unwrap()
@@ -346,16 +357,32 @@ mod tests {
         assert_eq!(acts[0], Action::Set("1.99.0".into()));
         assert_eq!(acts[1], Action::Set("1.99.0".into()));
         assert_eq!(acts[2], Action::Set("1.99.0".into()));
-        assert_eq!(acts[3], Action::Floating, "a floating channel is reported, not rewritten");
-        assert_eq!(acts[4], Action::Set("1.99".into()), "an MSRV below what the graph needs is raised");
+        assert_eq!(
+            acts[3],
+            Action::Floating,
+            "a floating channel is reported, not rewritten"
+        );
+        assert_eq!(
+            acts[4],
+            Action::Set("1.99".into()),
+            "an MSRV below what the graph needs is raised"
+        );
     }
 
     #[test]
     fn a_pin_is_never_lowered_and_the_msrv_is_never_set_to_the_toolchain() {
-        let sites = [site(SiteKind::ToolchainFile, "1.97.0"), site(SiteKind::DockerArg, "1.97.0"), site(SiteKind::Msrv, "1.80")];
+        let sites = [
+            site(SiteKind::ToolchainFile, "1.97.0"),
+            site(SiteKind::DockerArg, "1.97.0"),
+            site(SiteKind::Msrv, "1.80"),
+        ];
         let p = decide(&sites, Some(v("1.75")), Some(v("1.90"))).unwrap();
         assert_eq!(p.target, v("1.97.0"));
-        assert_eq!(p.changes(), 0, "already consistent and above the need: nothing to do");
+        assert_eq!(
+            p.changes(),
+            0,
+            "already consistent and above the need: nothing to do"
+        );
     }
 
     #[test]
@@ -375,24 +402,57 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".github/workflows")).unwrap();
-        std::fs::write(dir.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.88.0\"\ncomponents = [\"clippy\"]\n").unwrap();
-        std::fs::write(dir.join("Cargo.toml"), "[package]\nname=\"x\"\nrust-version = \"1.70\"\n# rust-version = \"9.9\"\n").unwrap();
-        std::fs::write(dir.join("Dockerfile"), "ARG RUST_VERSION=1.85.0\nFROM rust:${RUST_VERSION}\n").unwrap();
+        std::fs::write(
+            dir.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"1.88.0\"\ncomponents = [\"clippy\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname=\"x\"\nrust-version = \"1.70\"\n# rust-version = \"9.9\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Dockerfile"),
+            "ARG RUST_VERSION=1.85.0\nFROM rust:${RUST_VERSION}\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("flake.nix"), "  rustChannel = \"1.88.0\";\n").unwrap();
-        std::fs::write(dir.join(".github/workflows/ci.yml"), "      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.88.0\n").unwrap();
+        std::fs::write(
+            dir.join(".github/workflows/ci.yml"),
+            "      - uses: dtolnay/rust-toolchain@stable\n        with:\n          toolchain: 1.88.0\n",
+        )
+        .unwrap();
         let sites = scan_tree(&dir);
         assert_eq!(sites.len(), 5, "{sites:#?}");
         let p = decide(&sites, Some(v("1.90")), None).unwrap();
         assert_eq!(p.target, v("1.90.0"));
         let written = apply(&p).unwrap();
         assert_eq!(written.len(), 5);
-        assert_eq!(std::fs::read_to_string(dir.join("rust-toolchain.toml")).unwrap(), "[toolchain]\nchannel = \"1.90.0\"\ncomponents = [\"clippy\"]\n");
-        assert_eq!(std::fs::read_to_string(dir.join("Cargo.toml")).unwrap(), "[package]\nname=\"x\"\nrust-version = \"1.90\"\n# rust-version = \"9.9\"\n");
-        assert_eq!(std::fs::read_to_string(dir.join("Dockerfile")).unwrap(), "ARG RUST_VERSION=1.90.0\nFROM rust:${RUST_VERSION}\n");
-        assert_eq!(std::fs::read_to_string(dir.join("flake.nix")).unwrap(), "  rustChannel = \"1.90.0\";\n");
-        assert!(std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap().contains("toolchain: 1.90.0\n"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("rust-toolchain.toml")).unwrap(),
+            "[toolchain]\nchannel = \"1.90.0\"\ncomponents = [\"clippy\"]\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Cargo.toml")).unwrap(),
+            "[package]\nname=\"x\"\nrust-version = \"1.90\"\n# rust-version = \"9.9\"\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("Dockerfile")).unwrap(),
+            "ARG RUST_VERSION=1.90.0\nFROM rust:${RUST_VERSION}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("flake.nix")).unwrap(),
+            "  rustChannel = \"1.90.0\";\n"
+        );
+        assert!(std::fs::read_to_string(dir.join(".github/workflows/ci.yml"))
+            .unwrap()
+            .contains("toolchain: 1.90.0\n"));
         // And it is idempotent.
-        assert_eq!(decide(&scan_tree(&dir), Some(v("1.90")), None).unwrap().changes(), 0);
+        assert_eq!(
+            decide(&scan_tree(&dir), Some(v("1.90")), None).unwrap().changes(),
+            0
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

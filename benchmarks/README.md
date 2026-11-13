@@ -21,31 +21,61 @@ Forgemark is external; you bring a forge to point it at. The Ptyktos-owned
 forges (`sanguinehost`, `TWN-Systems`, `Tasmanian-Cloud`) can be used for
 internal benchmarking once the operator grants load-test authorisation.
 
-```bash
-# one-time
-git clone --depth 1 https://github.com/entireio/forgemark.git /tmp/forgemark
+`docs/forgemark-integration.md` is the long-form version of this
+section: what the Entire side needs (native vs mirror mode, the
+`-token-url` + `-jurisdiction` pair, account access tokens), a measured
+github.com run, and a correction table for the invocations that used to
+be documented here and could not have run (`GITEA_TOKEN` / `ENTIRE_TOKEN`
+are not forgemark inputs; the secret comes from `-token-file` or
+`$ACCESS_TOKEN`).
 
-# headline single-repo throughput against the local Gitea instance
-GITEA_TOKEN=… \
-go run github.com/entireio/forgemark/cmd/forgemark@latest \
+```bash
+# one-time: build outside the repo, never in /tmp
+git clone --depth 1 https://github.com/entireio/forgemark.git "$HOME/.cache/forgemark"
+go build -o "$HOME/.cache/bin/forgemark" "$HOME/.cache/forgemark/cmd/forgemark"
+
+# headline single-repo throughput against a local Gitea instance.
+# The secret goes through the file/stdin channel, never argv.
+gh auth token | "$HOME/.cache/bin/forgemark" \
     -remote https://gitea.example \
     -token-file - \
     -repos org/forgemark-target \
     -concurrency 1,8,32 -duration 2m
 
-# Compare against Ptyktos infrastructure (mirror mode) once authorised
-GITEA_TOKEN=… \
-ENTIRE_TOKEN=… \
-/tmp/forgemark/scripts/compare-local.sh
+# Entire, native mode: both flags together select the Entire path, and
+# the credential is an account access token, not a forge PAT.
+# UNVERIFIED from this workspace — no Entire account/cluster is
+# configured here; see docs/forgemark-integration.md#entire.
+"$HOME/.cache/bin/forgemark" \
+    -remote https://<cluster>.entire.io \
+    -token-url https://<region>.auth.entire.io/oauth/token \
+    -jurisdiction https://<region>.entire.io \
+    -token-file "$HOME/.entire-subject-token" \
+    -repos et/<project>/<repo> -concurrency 1,8,32,128 -duration 2m
+
+# Compare against Ptyktos infrastructure (mirror mode) once authorised:
+# forgemark's own scripts read the gh / entire CLI logins, so no token is
+# ever pasted between machines.
+"$HOME/.cache/forgemark/scripts/compare-local.sh"
 ```
 
-The output goes to `results/forgemark-<id>.json` — version it; the bench
-sweep is exactly the comparison caretakers needs to justify per-tenant rate
-limits in `caretaker-datasource`.
+The result document defaults to `results/forgemark-<id>.json`; `-out`
+overrides it. Version it, and project it onto the evidence stream:
 
-Forgemark's own AGENTS files (`/tmp/forgemark/.claude`,
-`/tmp/forgemark/.codex`) forbid running it against forges you don't own.
-Read them before pointing it at anything.
+```bash
+benchmarks/forgemark_evidence.sh --ingest results/forgemark-<id>.json
+```
+
+That emits one `forge_bench` event per measured concurrency level
+(§3.13 of `docs/COMPLIANCE.md`), which is the forge-side half of the
+attribution `caretaker-bench` completes. The sweep is exactly the
+comparison caretakers needs to justify per-tenant rate limits in
+`caretaker-datasource`.
+
+Forgemark's README warns that a tight push loop is abusive traffic to a
+host that has not agreed to it, and that github.com specifically applies
+abuse detection to high-volume content writes. Read it before pointing
+it at anything.
 
 ## Run `caretaker-bench`
 
@@ -102,13 +132,14 @@ Forgemark has a `#race/<run-id>` mode that would slot in cleanly as the
 
 ## Evidence collection
 
-Two shell scripts in this directory also produce the §3 compliance
+Three shell scripts in this directory also produce the §3 compliance
 evidence stream:
 
 | Script | Purpose | When |
 |---|---|---|
 | `collect_evidence.sh` | runs the rank-0 merge gates + `cargo audit` + `cargo deny`; emits one `Rank0GateResult` + `CargoAuditResult` + `CargoDenyResult` per run | every PR; every protected-branch commit; on demand by an auditor |
 | `record_bench_evidence.sh` | runs `cargo bench` then parses criterion's `target/criterion/*/new/estimates.json`; emits one `BenchResult` per bench | weekly cadence; after every merge-queue change |
+| `forgemark_evidence.sh` | runs (or ingests) the external forge-transport benchmark; emits one `ForgeBenchResult` per measured concurrency level | after a forge adapter / transport change; before justifying a per-tenant rate limit |
 
 Both scripts accept the same env vars:
 

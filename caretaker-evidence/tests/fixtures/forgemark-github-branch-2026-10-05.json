@@ -1,0 +1,65 @@
+{
+  "run_id": "fmdlwovyx1gxc9",
+  "strategy": "branch",
+  "duration": "30s",
+  "warmup": "5s",
+  "commit": "1-10 x 2048B",
+  "target": "https://github.com",
+  "repo_count": 1,
+  "levels": [
+    {
+      "concurrency": 1,
+      "strategy": "branch",
+      "repos": 1,
+      "nodes": 1,
+      "window_sec": 30,
+      "pushes": 23,
+      "ok": 23,
+      "cas_failures": 0,
+      "other_errors": 0,
+      "ops_per_sec": 0.7666666666666667,
+      "p50_ms": 1200.383748,
+      "p95_ms": 1275.960425,
+      "p99_ms": 1397.026156,
+      "p999_ms": 1397.026156,
+      "max_ms": 1397.026156,
+      "commit_files": "1-10 x 2048B"
+    },
+    {
+      "concurrency": 4,
+      "strategy": "branch",
+      "repos": 1,
+      "nodes": 1,
+      "window_sec": 30,
+      "pushes": 99,
+      "ok": 58,
+      "cas_failures": 0,
+      "other_errors": 41,
+      "ops_per_sec": 1.9333333333333333,
+      "p50_ms": 1190.143496,
+      "p95_ms": 1261.419892,
+      "p99_ms": 1301.902669,
+      "p999_ms": 1301.902669,
+      "max_ms": 1301.902669,
+      "commit_files": "1-10 x 2048B",
+      "error_messages": [
+        {
+          "message": "push: command error on \u003cref\u003e failed",
+          "count": 35
+        },
+        {
+          "message": "push: command error on \u003cref\u003e failure",
+          "count": 3
+        },
+        {
+          "message": "push: command error on \u003cref\u003e missing necessary objects",
+          "count": 2
+        },
+        {
+          "message": "push: decode report-status: malformed unpack status: \u0001001dunpack index-pack failed",
+          "count": 1
+        }
+      ]
+    }
+  ]
+}

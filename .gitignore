@@ -34,5 +34,15 @@ scratch/
 fixtures/private/
 vendor/
 
-# Local agent harness state: machine-specific, never committed.
-/.harness/
+# caretakers-bump scratch output
+plan.json
+evidence.jsonl
+
+# Agent scratch - never commit
+.harness/
+.box/
+.cache/
+__pycache__/
+*.pyc
+*.log
+

@@ -19,7 +19,11 @@ use caretaker_datasource::toolchain::{self as tc, Action, Plan, Rustc};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "caretaker-toolchain", version, about = "Keep Rust compiler pins consistent")]
+#[command(
+    name = "caretaker-toolchain",
+    version,
+    about = "Keep Rust compiler pins consistent"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -83,13 +87,21 @@ fn graph_need(root: &Path) -> Option<Rustc> {
             return tc::needed_from_metadata(&String::from_utf8_lossy(&out.stdout));
         }
     }
-    eprintln!("warning: {}: could not read the dependency graph; MSRV is not checked", root.display());
+    eprintln!(
+        "warning: {}: could not read the dependency graph; MSRV is not checked",
+        root.display()
+    );
     None
 }
 
 fn fetch_latest() -> Result<Rustc, String> {
     let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "30", "https://static.rust-lang.org/dist/channel-rust-stable.toml"])
+        .args([
+            "-fsSL",
+            "--max-time",
+            "30",
+            "https://static.rust-lang.org/dist/channel-rust-stable.toml",
+        ])
         .output()
         .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
@@ -100,7 +112,11 @@ fn fetch_latest() -> Result<Rustc, String> {
 }
 
 fn plans(c: &Common) -> Result<Vec<(PathBuf, Option<Plan>)>, String> {
-    let roots = if c.roots.is_empty() { vec![PathBuf::from(".")] } else { c.roots.clone() };
+    let roots = if c.roots.is_empty() {
+        vec![PathBuf::from(".")]
+    } else {
+        c.roots.clone()
+    };
     let mut scanned = Vec::new();
     for r in &roots {
         let r = r.canonicalize().map_err(|e| format!("{}: {e}", r.display()))?;
@@ -118,7 +134,10 @@ fn plans(c: &Common) -> Result<Vec<(PathBuf, Option<Plan>)>, String> {
         policy = scanned
             .iter()
             .flat_map(|(_, s, n)| {
-                s.iter().filter(|x| x.kind != tc::SiteKind::Msrv).filter_map(tc::Site::version).chain(*n)
+                s.iter()
+                    .filter(|x| x.kind != tc::SiteKind::Msrv)
+                    .filter_map(tc::Site::version)
+                    .chain(*n)
             })
             .max();
     }
@@ -140,14 +159,18 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     let mut changes = 0;
     for (root, plan) in &plans {
         let Some(plan) = plan else {
-            println!("{}: no exact compiler pin; nothing to keep consistent", root.display());
+            println!(
+                "{}: no exact compiler pin; nothing to keep consistent",
+                root.display()
+            );
             continue;
         };
         println!(
             "{}: target {}{}",
             root.display(),
             plan.target,
-            plan.needed.map_or(String::new(), |n| format!(" (graph needs {n})"))
+            plan.needed
+                .map_or(String::new(), |n| format!(" (graph needs {n})"))
         );
         for (s, a) in &plan.actions {
             let rel = s.file.strip_prefix(root).unwrap_or(&s.file).display().to_string();
@@ -173,31 +196,57 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 .collect();
             println!("{}", serde_json::Value::Array(v));
         }
-        return Ok(if changes > 0 { ExitCode::from(1) } else { ExitCode::SUCCESS });
+        return Ok(if changes > 0 {
+            ExitCode::from(1)
+        } else {
+            ExitCode::SUCCESS
+        });
     }
     // Refuse before writing anything: a commit must hold the rewrite and nothing else.
     if commit {
         for (root, plan) in &plans {
-            let Some(plan) = plan.as_ref().filter(|p| p.changes() > 0) else { continue };
+            let Some(plan) = plan.as_ref().filter(|p| p.changes() > 0) else {
+                continue;
+            };
             let files: Vec<_> = touched(plan);
-            let st = git(root, &["status", "--porcelain", "--"].iter().map(|s| (*s).to_owned()).chain(files.iter().map(|f| f.display().to_string())).collect::<Vec<_>>())?;
+            let st = git(
+                root,
+                &["status", "--porcelain", "--"]
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .chain(files.iter().map(|f| f.display().to_string()))
+                    .collect::<Vec<_>>(),
+            )?;
             if !st.is_empty() {
-                return Err(format!("{} has uncommitted edits in files this would rewrite:\n{st}(nothing was modified)", root.display()));
+                return Err(format!(
+                    "{} has uncommitted edits in files this would rewrite:\n{st}(nothing was modified)",
+                    root.display()
+                ));
             }
             if !git(root, &["diff".into(), "--cached".into(), "--name-only".into()])?.is_empty() {
-                return Err(format!("{} has staged changes; commit or unstage them first (nothing was modified)", root.display()));
+                return Err(format!(
+                    "{} has staged changes; commit or unstage them first (nothing was modified)",
+                    root.display()
+                ));
             }
         }
     }
     for (root, plan) in &plans {
-        let Some(plan) = plan.as_ref().filter(|p| p.changes() > 0) else { continue };
+        let Some(plan) = plan.as_ref().filter(|p| p.changes() > 0) else {
+            continue;
+        };
         let written = tc::apply(plan)?;
         for f in &written {
             eprintln!("rewrote {}", f.display());
         }
         if commit {
-            let mut args = vec!["commit".to_owned(), "-q".into(), "--only".into(), "-m".into(),
-                format!("chore(toolchain): pin Rust {}", plan.target)];
+            let mut args = vec![
+                "commit".to_owned(),
+                "-q".into(),
+                "--only".into(),
+                "-m".into(),
+                format!("chore(toolchain): pin Rust {}", plan.target),
+            ];
             args.push("--".into());
             args.extend(written.iter().map(|f| f.display().to_string()));
             git(root, &args)?;
@@ -219,9 +268,17 @@ fn touched(plan: &Plan) -> Vec<PathBuf> {
 }
 
 fn git(dir: &Path, args: &[String]) -> Result<String, String> {
-    let out = Command::new("git").current_dir(dir).args(args).output().map_err(|e| e.to_string())?;
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }

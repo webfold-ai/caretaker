@@ -25,11 +25,26 @@ members = [
     "caretaker-ossf",
     "caretaker-bump",
     "caretaker-bindings",
+    "caretaker-emit",
+    "caretaker-harness",
 ]
-exclude = ["vendor/invokr"]
+exclude = [
+    "vendor/invokr",
+    # Workflow templates carry `{{CRATE_NAME}}` placeholders and are rendered into a real crate
+    # before use — they are not manifests. Cargo parses every `Cargo.toml` beneath a member's
+    # directory, so `caretaker-ossf/templates/fuzz/Cargo.toml` was read as a package and failed with
+    #   error: invalid key-value pair, expected key
+    #   --> caretaker-ossf/templates/fuzz/Cargo.toml:12:1
+    #    |
+    # 12 | {{CRATE_NAME}} = { path = ".." }
+    # This bites any consumer that depends on one crate from this repo by git: cargo loads the whole
+    # workspace to resolve it. Discovered via ptyktos-coding-agent, whose `caretaker-emit` dep
+    # could not resolve until this was excluded.
+    "caretaker-ossf/templates/**",
+]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"

@@ -40,7 +40,7 @@ use chrono::{DateTime, Utc};
 use http::HeaderMap;
 use reqwest::Client;
 use serde::Deserialize;
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 #[allow(unused_imports)]
 use url::Url;
 
@@ -52,6 +52,7 @@ use caretaker_forge::{
     ForgeCapabilities, ForgeError, ListingScope, MergeRequest, NativeChangeRef, NativeChangeSnapshot,
     NativeCheck, NativeCommentRef, NativeInlineReviewComment, NativeRepositoryRef, NativeReview,
     NativeStatus, NormalisedEvent, NormalisedPayload, RebaseOutcome, UpdateNativeChange, VerifiedWebhook,
+    MIN_WEBHOOK_SECRET_BYTES,
 };
 
 mod oauth;
@@ -122,6 +123,19 @@ impl std::fmt::Debug for GitLabAdapter {
     }
 }
 
+/// Warn once, at construction, if the configured webhook secret cannot
+/// pass verification (it is set but below `MIN_WEBHOOK_SECRET_BYTES`).
+/// Length only — the value itself is never logged.
+fn warn_if_secret_too_short(secret: &str) {
+    if !secret.is_empty() && secret.len() < MIN_WEBHOOK_SECRET_BYTES {
+        warn!(
+            secret_len = secret.len(),
+            minimum = MIN_WEBHOOK_SECRET_BYTES,
+            "GitLab webhook secret is shorter than the minimum; every inbound delivery will be refused"
+        );
+    }
+}
+
 impl GitLabAdapter {
     /// Construct a GitLab adapter pointed at `base_url` (e.g.
     /// `https://gitlab.example.com`).
@@ -137,12 +151,14 @@ impl GitLabAdapter {
         bearer_token: impl Into<String>,
         webhook_secret: impl Into<String>,
     ) -> Self {
+        let webhook_secret = webhook_secret.into();
+        warn_if_secret_too_short(&webhook_secret);
         Self {
             inner: Arc::new(Inner {
                 instance: instance.into(),
                 base_url,
                 auth: AuthMethod::Bearer(bearer_token.into()),
-                webhook_secret: webhook_secret.into(),
+                webhook_secret,
                 http: Client::builder()
                     .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
                     .build()
@@ -165,12 +181,14 @@ impl GitLabAdapter {
         let http = Client::builder()
             .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
             .build()?;
+        let webhook_secret = webhook_secret.into();
+        warn_if_secret_too_short(&webhook_secret);
         Ok(Self {
             inner: Arc::new(Inner {
                 instance: instance.into(),
                 base_url,
                 auth: AuthMethod::OAuth(token_provider),
-                webhook_secret: webhook_secret.into(),
+                webhook_secret,
                 http,
             }),
         })
@@ -201,6 +219,14 @@ impl GitLabAdapter {
             return Err(ForgeError::WebhookSignature(
                 "no webhook secret configured; refusing all deliveries".to_owned(),
             ));
+        }
+        // Fail closed on a too-short secret: a guessable token is no
+        // token at all. Same error as a mismatch — caretakerd maps both
+        // to 401.
+        if self.inner.webhook_secret.len() < MIN_WEBHOOK_SECRET_BYTES {
+            return Err(ForgeError::WebhookSignature(format!(
+                "webhook secret shorter than {MIN_WEBHOOK_SECRET_BYTES} bytes; refusing all deliveries"
+            )));
         }
         if Self::ct_eq(header.as_bytes(), self.inner.webhook_secret.as_bytes()) {
             Ok(())
@@ -1321,6 +1347,11 @@ fn native_status_to_gitlab_state(status: &NativeStatus) -> &'static str {
 mod tests {
     use super::*;
 
+    /// A webhook secret long enough to pass the minimum-length guard.
+    const SECRET_OF_ADEQUATE_LENGTH: &str = "0123456789abcdef0123456789abcdef";
+    /// One byte below the minimum — must be refused.
+    const SECRET_31_BYTES: &str = "0123456789abcdef0123456789abcde";
+
     #[test]
     fn ct_eq_matches_same_length_strings() {
         assert!(GitLabAdapter::ct_eq(b"abcdef", b"abcdef"));
@@ -1419,11 +1450,39 @@ mod tests {
             "test",
             Url::parse("https://test.example").unwrap(),
             "tok",
-            "right",
+            SECRET_OF_ADEQUATE_LENGTH,
         );
-        assert!(adapter.verify_token("right").is_ok());
+        assert!(adapter.verify_token(SECRET_OF_ADEQUATE_LENGTH).is_ok());
         assert!(adapter.verify_token("wrong").is_err());
-        assert!(adapter.verify_token("rightbutlonger").is_err());
+        assert!(adapter.verify_token("0123456789abcdef0123456789abcdefX").is_err());
+    }
+
+    #[test]
+    fn a_31_byte_secret_is_refused_even_with_a_correct_token() {
+        // Fail closed: a guessable token is no token at all, even when
+        // `X-Gitlab-Token` matches it byte-for-byte.
+        let adapter = GitLabAdapter::new(
+            TenantId::generate(),
+            "test",
+            Url::parse("https://test.example").unwrap(),
+            "tok",
+            SECRET_31_BYTES,
+        );
+        let err = adapter.verify_token(SECRET_31_BYTES).unwrap_err();
+        assert!(matches!(err, ForgeError::WebhookSignature(_)));
+    }
+
+    #[test]
+    fn a_32_byte_secret_verifies_a_matching_token() {
+        let adapter = GitLabAdapter::new(
+            TenantId::generate(),
+            "test",
+            Url::parse("https://test.example").unwrap(),
+            "tok",
+            SECRET_OF_ADEQUATE_LENGTH,
+        );
+        assert_eq!(SECRET_OF_ADEQUATE_LENGTH.len(), MIN_WEBHOOK_SECRET_BYTES);
+        assert!(adapter.verify_token(SECRET_OF_ADEQUATE_LENGTH).is_ok());
     }
 
     #[test]

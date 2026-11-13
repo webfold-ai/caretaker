@@ -10,6 +10,14 @@
 //! These tests run the script (if cargo is on PATH) and verify the
 //! shape; otherwise they assert the schema directly using a
 //! representative JSONL line.
+//!
+//! Re-entrancy: the script itself runs `cargo test --workspace`, which
+//! runs this test binary, which runs the script. Every invocation from
+//! this file therefore sets CARETAKER_EVIDENCE_NESTED=1 so the script
+//! takes its nested-skip path (one valid JSONL line, exit 0) instead of
+//! launching another workspace test run. Without the guard this is
+//! unbounded recursion. `script_exports_guard_before_inner_cargo_test`
+//! pins that the script exports the guard itself.
 
 use std::process::Command;
 
@@ -26,6 +34,9 @@ fn script_output_is_parseable_as_evidence_events() {
     let output = Command::new("bash")
         .arg(&script_path)
         .env_remove("CARGO_TARGET_DIR")
+        // Re-entrancy guard: never let this test start a nested
+        // `cargo test --workspace` (which would run this test again).
+        .env("CARETAKER_EVIDENCE_NESTED", "1")
         .output();
 
     let stdout = match output {
@@ -125,4 +136,91 @@ fn daemon_event_round_trip_via_jsonl() {
     let line = serde_json::to_string(&signed).unwrap();
     let back: SignedEvidence = serde_json::from_str(&line).unwrap();
     assert_eq!(back.event.kind_label(), "rank0_gate");
+}
+
+/// Regression: the script's nested path must complete in seconds, exit
+/// 0, print the skip note, and emit exactly one valid `rank0_gate`
+/// event — no `cargo-test` gate, i.e. no nested cargo test started.
+#[test]
+fn nested_run_skips_workspace_tests_and_emits_valid_jsonl() {
+    let script_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("parent of crate root")
+        .join("benchmarks/collect_evidence.sh");
+
+    let start = std::time::Instant::now();
+    let output = Command::new("bash")
+        .arg(&script_path)
+        .env("CARETAKER_EVIDENCE_NESTED", "1")
+        .output()
+        .expect("bash available");
+    let elapsed = start.elapsed();
+
+    assert!(
+        output.status.success(),
+        "nested run must exit 0, got {:?}",
+        output.status
+    );
+    assert!(
+        elapsed.as_secs() < 30,
+        "nested run must not start a cargo test run; took {elapsed:?}"
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("nested evidence run skipped"),
+        "nested run must print the skip note, stderr was: {stderr}"
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 1, "expected exactly one JSONL line: {stdout}");
+
+    let v: serde_json::Value = serde_json::from_str(lines[0]).expect("nested line is valid JSON");
+    assert_eq!(v["kind"], "rank0_gate");
+    assert_eq!(v["gate"], "nested-skip");
+    assert_eq!(v["result"], "ok");
+    for key in SCHEMA_KEYS {
+        assert!(
+            v.get(*key).is_some(),
+            "nested rank0_gate missing `{key}`: {line}",
+            line = lines[0]
+        );
+    }
+    assert!(
+        !stdout.contains("\"gate\":\"cargo-test\""),
+        "nested run must not execute the workspace test gate: {stdout}"
+    );
+}
+
+/// Regression: the script must export the re-entrancy guard *before*
+/// any cargo invocation, so a nested process tree can never reach an
+/// unguarded `cargo test --workspace`. Grep-style assertion on the
+/// script text — a live nested run cannot prove this, since proving it
+/// requires the recursion to have happened.
+#[test]
+fn script_exports_guard_before_inner_cargo_test() {
+    let script_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("parent of crate root")
+        .join("benchmarks/collect_evidence.sh");
+    let text = std::fs::read_to_string(&script_path).expect("script readable");
+
+    let export = text
+        .lines()
+        .position(|l| l.contains("export CARETAKER_EVIDENCE_NESTED=1"))
+        .expect("script must export CARETAKER_EVIDENCE_NESTED");
+    let guard_check = text
+        .lines()
+        .position(|l| l.contains("nested evidence run skipped"))
+        .expect("script must check the guard");
+    let inner_test = text
+        .lines()
+        .position(|l| l.contains("cargo test --workspace --quiet"))
+        .expect("script runs the workspace test gate");
+
+    assert!(
+        export < guard_check && guard_check < inner_test,
+        "guard export (line {export}) and guard check (line {guard_check}) must both precede the inner `cargo test --workspace` (line {inner_test})"
+    );
 }

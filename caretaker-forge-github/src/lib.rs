@@ -47,7 +47,7 @@ use chrono::{DateTime, Utc};
 use http::HeaderMap;
 use reqwest::Client;
 use serde::Deserialize;
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 
 use caretaker_domain::identifier::{BranchName, GitSha, TenantId};
 use caretaker_domain::{ProviderKind, RepositoryId};
@@ -56,6 +56,7 @@ use caretaker_forge::{
     ForgeCapabilities, ForgeError, ListingScope, MergeRequest, NativeChangeRef, NativeChangeSnapshot,
     NativeCheck, NativeCommentRef, NativeInlineReviewComment, NativeRepositoryRef, NativeReview,
     NativeStatus, NormalisedEvent, NormalisedPayload, RebaseOutcome, UpdateNativeChange, VerifiedWebhook,
+    MIN_WEBHOOK_SECRET_BYTES,
 };
 
 /// The GitHub adapter. It accepts either a static bearer token or a
@@ -120,6 +121,19 @@ impl std::fmt::Debug for GitHubAdapter {
     }
 }
 
+/// Warn once, at construction, if the configured webhook secret cannot
+/// pass verification (it is set but below `MIN_WEBHOOK_SECRET_BYTES`).
+/// Length only — the value itself is never logged.
+fn warn_if_secret_too_short(secret: &str) {
+    if !secret.is_empty() && secret.len() < MIN_WEBHOOK_SECRET_BYTES {
+        warn!(
+            secret_len = secret.len(),
+            minimum = MIN_WEBHOOK_SECRET_BYTES,
+            "GitHub webhook secret is shorter than the minimum; every inbound delivery will be refused"
+        );
+    }
+}
+
 impl GitHubAdapter {
     /// Construct a GitHub adapter. `base_url` is github.com (or a
     /// self-hosted instance); `bearer_token` is the API token; the
@@ -131,11 +145,13 @@ impl GitHubAdapter {
         bearer_token: impl Into<String>,
         webhook_secret: impl Into<String>,
     ) -> Self {
+        let webhook_secret = webhook_secret.into();
+        warn_if_secret_too_short(&webhook_secret);
         Self {
             inner: Arc::new(Inner {
                 base_url: base_url.into(),
                 auth: AuthMethod::Bearer(bearer_token.into()),
-                webhook_secret: webhook_secret.into(),
+                webhook_secret,
                 http: Client::builder()
                     .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
                     .build()
@@ -156,11 +172,13 @@ impl GitHubAdapter {
         let http = Client::builder()
             .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
             .build()?;
+        let webhook_secret = webhook_secret.into();
+        warn_if_secret_too_short(&webhook_secret);
         Ok(Self {
             inner: Arc::new(Inner {
                 base_url: base_url.into(),
                 auth: AuthMethod::GitHubApp(token_provider),
-                webhook_secret: webhook_secret.into(),
+                webhook_secret,
                 http,
             }),
         })
@@ -200,6 +218,15 @@ impl GitHubAdapter {
             return Err(ForgeError::WebhookSignature(
                 "no webhook secret configured; refusing all deliveries".to_owned(),
             ));
+        }
+        // Fail closed on a too-short secret: a guessable secret verifies
+        // every delivery an attacker can craft, so a correct signature
+        // under it means nothing. Same error as a bad signature — the
+        // caller (caretakerd) maps both to 401.
+        if self.inner.webhook_secret.len() < MIN_WEBHOOK_SECRET_BYTES {
+            return Err(ForgeError::WebhookSignature(format!(
+                "webhook secret shorter than {MIN_WEBHOOK_SECRET_BYTES} bytes; refusing all deliveries"
+            )));
         }
         // Format: "sha256=<hex>". Strip the prefix.
         let sig_hex = signature_header
@@ -1583,6 +1610,11 @@ fn native_status_to_github_state(status: &NativeStatus) -> &'static str {
 mod tests {
     use super::*;
 
+    /// A webhook secret long enough to pass the minimum-length guard.
+    const SECRET_OF_ADEQUATE_LENGTH: &str = "0123456789abcdef0123456789abcdef";
+    /// One byte below the minimum — must be refused.
+    const SECRET_31_BYTES: &str = "0123456789abcdef0123456789abcde";
+
     #[test]
     fn ct_eq_matches_same_length_strings() {
         assert!(GitHubAdapter::ct_eq(b"abcdef", b"abcdef"));
@@ -1607,13 +1639,13 @@ mod tests {
             TenantId::generate(),
             "https://api.github.com",
             "ghp_xxx",
-            "shared-secret",
+            SECRET_OF_ADEQUATE_LENGTH,
         );
         // Compute the expected signature for "test body"
         let body = b"test body";
         let expected = format!(
             "sha256={}",
-            GitHubAdapter::hmac_sha256_hex(b"shared-secret", body)
+            GitHubAdapter::hmac_sha256_hex(SECRET_OF_ADEQUATE_LENGTH.as_bytes(), body)
         );
         assert!(adapter.verify_signature(&expected, body).is_ok());
     }
@@ -1624,7 +1656,7 @@ mod tests {
             TenantId::generate(),
             "https://api.github.com",
             "ghp_xxx",
-            "shared-secret",
+            SECRET_OF_ADEQUATE_LENGTH,
         );
         assert!(adapter.verify_signature("sha256=deadbeef", b"body").is_err());
     }
@@ -1641,11 +1673,51 @@ mod tests {
             TenantId::generate(),
             "https://api.github.com",
             "tok",
-            "shared-secret",
+            SECRET_OF_ADEQUATE_LENGTH,
         );
         // Same hex, no prefix.
-        let sig = GitHubAdapter::hmac_sha256_hex(b"shared-secret", b"body");
+        let sig = GitHubAdapter::hmac_sha256_hex(SECRET_OF_ADEQUATE_LENGTH.as_bytes(), b"body");
         assert!(adapter.verify_signature(&sig, b"body").is_err());
+    }
+
+    #[test]
+    fn a_31_byte_secret_is_refused_even_with_a_correct_signature() {
+        // Fail closed: a guessable secret must not verify, even when the
+        // `X-Hub-Signature-256` it produces is byte-correct.
+        let adapter = GitHubAdapter::new(
+            TenantId::generate(),
+            "https://api.github.com",
+            "ghp_xxx",
+            SECRET_31_BYTES,
+        );
+        let body = b"test body";
+        let correct = format!(
+            "sha256={}",
+            GitHubAdapter::hmac_sha256_hex(SECRET_31_BYTES.as_bytes(), body)
+        );
+        let err = adapter.verify_signature(&correct, body).unwrap_err();
+        assert!(matches!(err, ForgeError::WebhookSignature(_)));
+    }
+
+    #[test]
+    fn a_32_byte_secret_verifies_a_valid_signature() {
+        let adapter = GitHubAdapter::new(
+            TenantId::generate(),
+            "https://api.github.com",
+            "ghp_xxx",
+            SECRET_OF_ADEQUATE_LENGTH,
+        );
+        assert_eq!(
+            SECRET_OF_ADEQUATE_LENGTH.len(),
+            MIN_WEBHOOK_SECRET_BYTES,
+            "the boundary fixture must be exactly at the minimum"
+        );
+        let body = b"test body";
+        let sig = format!(
+            "sha256={}",
+            GitHubAdapter::hmac_sha256_hex(SECRET_OF_ADEQUATE_LENGTH.as_bytes(), body)
+        );
+        assert!(adapter.verify_signature(&sig, body).is_ok());
     }
 
     #[test]

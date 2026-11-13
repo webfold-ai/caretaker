@@ -340,11 +340,26 @@ Every minute the work lives only in the working tree is a minute a concurrent
 
 ### Step 4 — keep going (research + benchmarks)
 
-- [x] **Run https://github.com/entireio/forgemark** when ready. Forgemark
-      cloned to `~/.agent-work/forgemark`. Awaiting forge authorisation
-      before running against Ptyktos infrastructure (forgemark's own
-      AGENTS files forbid running against forges you don't own).
-      Documented as the forge-transport bench in `benchmarks/README.md`.
+- [x] **Run https://github.com/entireio/forgemark** when ready. Built
+      from source (`$HOME/.cache/forgemark`) and run 2026-10-05
+      against a throwaway private repo on github.com:
+      branch strategy, `-concurrency 1,4 -duration 30s -warmup 5s` →
+      0.767 ops/s @ c=1 (p50 1200 ms), 1.933 ops/s @ c=4 (p50 1190 ms,
+      58 ok / 41 errors). Raw document committed as the test fixture
+      `caretaker-evidence/tests/fixtures/forgemark-github-branch-2026-10-05.json`;
+      analysis in `docs/forgemark-integration.md`. The measurement is
+      from ~1.2 s RTT away, so it bounds the network path, not
+      github.com — a forge-transport ceiling still needs a
+      generator next to the forge. **Entire-native and mirror-mode runs
+      remain UNVERIFIED**: they need an account access token,
+      `-token-url` + `-jurisdiction`, and a cluster, none of which exist
+      in this workspace; Entire's own runbook holds that procedure and is
+      not in this repo.
+- [x] **Wire forgemark into the evidence pipeline.**
+      `EvidenceEvent::ForgeBench` (`kind: "forge_bench"`, §3.13 of
+      `docs/COMPLIANCE.md`), the fail-closed projection in
+      `caretaker-evidence/src/forgemark.rs`, and
+      `benchmarks/forgemark_evidence.sh --run|--ingest`.
 - [x] **Build Ptyktos-flavoured benchmarks** in `caretaker-bench/`. Five
       criterion benches live there: `bench_webhook`, `bench_candidate`,
       `bench_planner`, `bench_inventory`, `bench_manifest`. All four

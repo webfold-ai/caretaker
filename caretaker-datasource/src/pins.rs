@@ -491,13 +491,20 @@ pub fn sync_flake(src: &str, locked: &[(String, String)]) -> (String, Vec<FlakeS
         let url = &tail[..end];
         let mut piece = url.to_owned();
         if let Some(rpos) = url.find("rev=") {
-            let from: String = url[rpos + 4..].chars().take_while(char::is_ascii_hexdigit).collect();
+            let from: String = url[rpos + 4..]
+                .chars()
+                .take_while(char::is_ascii_hexdigit)
+                .collect();
             if from.len() == 40 {
                 let norm = normalize_url(url);
                 if let Some((_, to)) = locked.iter().find(|(u, _)| *u == norm) {
                     if *to != from {
                         piece = url.replacen(&from, to, 1);
-                        changes.push(FlakeSync { url: norm, from, to: to.clone() });
+                        changes.push(FlakeSync {
+                            url: norm,
+                            from,
+                            to: to.clone(),
+                        });
                     }
                 }
             }
@@ -1497,15 +1504,27 @@ mod flake_sync_tests {
     fn flake_inputs_follow_the_lockfile_and_unrelated_inputs_are_untouched() {
         let flake = "inputs = {\n  a.url = \"git+https://github.com/o/a?rev=1111111111111111111111111111111111111111&shallow=1\";\n  tas.url = \"git+https://github.com/o/caretaker?dir=nix&rev=2222222222222222222222222222222222222222\";\n  b.url = \"git+https://github.com/o/b.git?ref=main&rev=3333333333333333333333333333333333333333\";\n};\n";
         let locked = vec![
-            ("https://github.com/o/a".to_owned(), "4444444444444444444444444444444444444444".to_owned()),
-            ("https://github.com/o/b".to_owned(), "3333333333333333333333333333333333333333".to_owned()),
+            (
+                "https://github.com/o/a".to_owned(),
+                "4444444444444444444444444444444444444444".to_owned(),
+            ),
+            (
+                "https://github.com/o/b".to_owned(),
+                "3333333333333333333333333333333333333333".to_owned(),
+            ),
         ];
         let (new, ch) = sync_flake(flake, &locked);
         assert_eq!(ch.len(), 1, "{ch:?}");
         assert_eq!(ch[0].from, "1111111111111111111111111111111111111111");
         assert!(new.contains("o/a?rev=4444444444444444444444444444444444444444&shallow=1"));
-        assert!(new.contains("2222222222222222222222222222222222222222"), "not in the lockfile: untouched");
-        assert!(new.contains("3333333333333333333333333333333333333333"), "already equal: untouched");
+        assert!(
+            new.contains("2222222222222222222222222222222222222222"),
+            "not in the lockfile: untouched"
+        );
+        assert!(
+            new.contains("3333333333333333333333333333333333333333"),
+            "already equal: untouched"
+        );
         assert_eq!(sync_flake(&new, &locked).1.len(), 0, "idempotent");
     }
 
@@ -1516,7 +1535,10 @@ mod flake_sync_tests {
             source: Some(format!("git+https://github.com/o/x?rev={c}#{c}")),
             dependencies: vec![],
         };
-        let two = [pkg("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), pkg("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")];
+        let two = [
+            pkg("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            pkg("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        ];
         assert!(locked_git_commits(&two).is_empty());
         assert_eq!(locked_git_commits(&two[..1]).len(), 1);
     }

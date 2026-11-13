@@ -92,7 +92,12 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     let (common, apply, update_lock, commit) = match cli.cmd {
         Cmd::Package { root } => return package(&root),
-        Cmd::Sync { root, apply, commit, git } => {
+        Cmd::Sync {
+            root,
+            apply,
+            commit,
+            git,
+        } => {
             return match sync(&root, apply || commit, commit, &git).await {
                 Ok(code) => code,
                 Err(e) => {
@@ -122,7 +127,9 @@ async fn main() -> ExitCode {
 /// a `flake.nix` input pinned by `rev=` must name the commit `Cargo.lock` builds or the Nix build and
 /// the Cargo build are different programs. This brings both in line.
 async fn sync(root: &Path, apply: bool, commit: bool, git_bin: &str) -> Result<ExitCode, String> {
-    let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+    let root = root
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", root.display()))?;
     let lock = root.join("Cargo.lock");
     if !lock.is_file() {
         // A library that commits no lockfile has nothing that can be stale.
@@ -137,7 +144,10 @@ async fn sync(root: &Path, apply: bool, commit: bool, git_bin: &str) -> Result<E
     let ds = GitRefDatasource::with_git(git_bin.to_owned());
     let found = pins::scan_tree(&root).map_err(|e| e.to_string())?;
     let mut done = BTreeSet::new();
-    for pin in found.iter().filter(|p| matches!(p.kind, RefKind::Branch | RefKind::Floating)) {
+    for pin in found
+        .iter()
+        .filter(|p| matches!(p.kind, RefKind::Branch | RefKind::Floating))
+    {
         if !done.insert((pin.url.clone(), pin.package.clone())) {
             continue;
         }
@@ -156,17 +166,31 @@ async fn sync(root: &Path, apply: bool, commit: bool, git_bin: &str) -> Result<E
         let url = pins::normalize_url(&pin.url);
         let locked: Vec<&pins::LockPackage> = packages
             .iter()
-            .filter(|p| p.name == pin.package && p.source.as_deref().is_some_and(|s| s.starts_with("git+") && pins::normalize_url(s) == url))
+            .filter(|p| {
+                p.name == pin.package
+                    && p.source
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("git+") && pins::normalize_url(s) == url)
+            })
             .collect();
         if locked.len() != 1 {
             continue; // not locked, or a duplicate: `check` reports those
         }
-        let at = locked[0].source.as_deref().and_then(|s| s.split_once('#')).map_or("", |(_, c)| c);
+        let at = locked[0]
+            .source
+            .as_deref()
+            .and_then(|s| s.split_once('#'))
+            .map_or("", |(_, c)| c);
         if at == tip {
             continue;
         }
         drift += 1;
-        println!("lock   {} {} -> {}", pin.package, at.chars().take(12).collect::<String>(), tip.chars().take(12).collect::<String>());
+        println!(
+            "lock   {} {} -> {}",
+            pin.package,
+            at.chars().take(12).collect::<String>(),
+            tip.chars().take(12).collect::<String>()
+        );
         if apply {
             cargo_update_precise(&root, &pin.package, "", &tip)?;
             files.insert(lock.clone());
@@ -188,12 +212,25 @@ async fn sync(root: &Path, apply: bool, commit: bool, git_bin: &str) -> Result<E
             files.insert(flake.clone());
             // `nix flake lock` re-locks exactly the inputs whose URL changed.
             if root.join("flake.lock").is_file() {
-                match Command::new("nix").current_dir(&root).args(["flake", "lock"]).output() {
+                match Command::new("nix")
+                    .current_dir(&root)
+                    .args(["flake", "lock"])
+                    .output()
+                {
                     Ok(o) if o.status.success() => {
                         files.insert(root.join("flake.lock"));
                     }
-                    Ok(o) => return Err(format!("`nix flake lock` failed: {}", String::from_utf8_lossy(&o.stderr).trim())),
-                    Err(e) => return Err(format!("flake.nix changed but `nix` cannot run ({e}); run `nix flake lock`")),
+                    Ok(o) => {
+                        return Err(format!(
+                            "`nix flake lock` failed: {}",
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        ))
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "flake.nix changed but `nix` cannot run ({e}); run `nix flake lock`"
+                        ))
+                    }
                 }
             }
         }
@@ -207,8 +244,17 @@ async fn sync(root: &Path, apply: bool, commit: bool, git_bin: &str) -> Result<E
         return Ok(ExitCode::from(1));
     }
     if commit && !files.is_empty() {
-        let mut args = vec!["commit", "-q", "--only", "-m", "build(deps): sync Cargo.lock and flake inputs to the dependency graph", "--"]
-            .into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let mut args = vec![
+            "commit",
+            "-q",
+            "--only",
+            "-m",
+            "build(deps): sync Cargo.lock and flake inputs to the dependency graph",
+            "--",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
         args.extend(files.iter().map(|f| f.display().to_string()));
         git(&root, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
     }

@@ -8,7 +8,33 @@
 //! 5. The authorizer and merge-emit call sites produce well-formed
 //!    events with all expected fields populated.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+// ---------------------------------------------------------------------------
+// SHARED STATE: the process-global evidence sink.
+//
+// `caretaker_evidence::{reset_sink, install_sink, emit}` operate on ONE
+// process-global sink. Every test in this file touches it, and `cargo test`
+// runs tests in parallel threads by default, so a test could have its sink
+// reset or drained by a sibling between its own `install_sink` and its
+// `emit`. That race is real and was measured: `global_sink_routes_emits`
+// failed 1 run in 50 (2%) before this guard existed.
+//
+// The fix is test-side only and uses std, with no new dependency. Production
+// behaviour is untouched. `SINK_TEST_LOCK` serialises the sink-touching
+// tests; `SinkTestGuard` holds it for the duration of one test.
+// ---------------------------------------------------------------------------
+static SINK_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// RAII guard that holds the sink-test mutex for the lifetime of the test.
+struct SinkTestGuard(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+/// Take the sink-test lock. Poisoning is recovered rather than propagated so
+/// one panicking test cannot cascade into six unrelated failures.
+fn serialise_sink_tests() -> SinkTestGuard {
+    let guard = SINK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    SinkTestGuard(guard)
+}
 
 use caretaker_evidence::{
     emit, install_sink, reset_sink, AuthorizerVerdictEvent, BenchResult, CargoAuditResult, CargoDenyResult,
@@ -19,6 +45,7 @@ use caretaker_evidence::{
 
 #[test]
 fn every_event_kind_round_trips_through_signed_evidence() {
+    let _sink_guard = serialise_sink_tests();
     reset_sink();
     let signer = Signer::generate();
     let cases: Vec<EvidenceEvent> = vec![
@@ -92,6 +119,7 @@ fn every_event_kind_round_trips_through_signed_evidence() {
 
 #[test]
 fn tampered_event_fails_verification() {
+    let _sink_guard = serialise_sink_tests();
     reset_sink();
     let signer = Signer::generate();
     let mut signed = signer.sign(&EvidenceEvent::ReconcileTick(ReconcileTickResult::new(0, 0, 0)));
@@ -104,6 +132,7 @@ fn tampered_event_fails_verification() {
 
 #[test]
 fn global_sink_routes_emits() {
+    let _sink_guard = serialise_sink_tests();
     // Pinning test: the global-sink routing mechanism is exercised
     // by the daemon in production. We test it via a file sink
     // (which is process-wide) so the assertion is deterministic
@@ -131,6 +160,7 @@ fn global_sink_routes_emits() {
 
 #[test]
 fn file_sink_round_trips_via_disk() {
+    let _sink_guard = serialise_sink_tests();
     reset_sink();
     let tmp = tempfile::NamedTempFile::new().unwrap();
     let sink = JsonlFileSink::open(tmp.path(), Signer::generate()).unwrap();
@@ -157,6 +187,7 @@ fn file_sink_round_trips_via_disk() {
 
 #[test]
 fn stdout_jsonl_sink_is_in_memory_for_tests() {
+    let _sink_guard = serialise_sink_tests();
     reset_sink();
     let sink = StdoutJsonlSink::in_memory(Signer::generate());
     sink.emit(&EvidenceEvent::CargoDenyResult(CargoDenyResult::all_ok()));
@@ -169,10 +200,36 @@ fn stdout_jsonl_sink_is_in_memory_for_tests() {
 
 #[test]
 fn null_sink_drops_everything() {
+    let _sink_guard = serialise_sink_tests();
     reset_sink();
     let sink = NullSink;
     // Should not panic, no allocation, no error.
     sink.emit(&EvidenceEvent::ThreatIntelRejection(
         ThreatIntelRejectionEvent::new("p", "InvalidPath"),
     ));
+}
+
+/// NEGATIVE CONTROL for the shared state named above.
+///
+/// This test is deterministic (no sleeps, no timing races). It proves the
+/// sink-test lock actually provides mutual exclusion: while this test holds
+/// the guard, no other thread may acquire it.
+///
+/// If `serialise_sink_tests()` is weakened into a no-op, or a sink-touching
+/// test stops taking the guard, this test fails. That is the mutation control
+/// for the whole serialisation scheme -- without it, "the flake stopped"
+/// would be indistinguishable from "the flake got lucky".
+#[test]
+fn sink_test_lock_provides_mutual_exclusion() {
+    let held = serialise_sink_tests();
+
+    let contender = std::thread::spawn(|| SINK_TEST_LOCK.try_lock().is_err());
+
+    assert!(
+        contender.join().expect("contender thread panicked"),
+        "SINK_TEST_LOCK was acquirable while held -- mutual exclusion is broken, \
+         so sink-touching tests can still race on the process-global sink"
+    );
+
+    drop(held);
 }

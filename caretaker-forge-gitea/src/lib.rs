@@ -57,14 +57,14 @@ use http::HeaderMap;
 use reqwest::Client;
 use serde::Deserialize;
 use sha2::Sha256;
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 
 use caretaker_domain::{BranchName, GitSha, ProviderKind, TenantId};
 use caretaker_forge::{
     BranchRef, ChangeFilter, CommitOrChange, CreateNativeChange, ForgeAdapter, ForgeCapabilities, ForgeError,
     ListingScope, MergeRequest, NativeChangeRef, NativeChangeSnapshot, NativeCommentRef, NativeRepositoryRef,
     NativeReview, NativeStatus, NormalisedEvent, NormalisedPayload, RebaseOutcome, UpdateNativeChange,
-    VerifiedWebhook,
+    VerifiedWebhook, MIN_WEBHOOK_SECRET_BYTES,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -184,6 +184,15 @@ impl GiteaAdapter {
     }
 
     fn verify_signature(&self, secret: &[u8], signature_header: &str, body: &[u8]) -> Result<(), ForgeError> {
+        // Fail closed on a too-short secret: a guessable secret verifies
+        // every delivery an attacker can craft, so a correct signature
+        // under it means nothing. Same error as a mismatch — caretakerd
+        // maps both to 401.
+        if secret.len() < MIN_WEBHOOK_SECRET_BYTES {
+            return Err(ForgeError::WebhookSignature(format!(
+                "webhook secret shorter than {MIN_WEBHOOK_SECRET_BYTES} bytes; refusing all deliveries"
+            )));
+        }
         let mac = signature_header.trim();
         if mac.is_empty() {
             return Err(ForgeError::WebhookSignature("empty signature".to_owned()));
@@ -265,6 +274,14 @@ impl ForgeAdapter for GiteaAdapter {
             .unwrap_or(b"");
 
         if !secret.is_empty() {
+            if secret.len() < MIN_WEBHOOK_SECRET_BYTES {
+                // Length only — the value is never logged.
+                warn!(
+                    secret_len = secret.len(),
+                    minimum = MIN_WEBHOOK_SECRET_BYTES,
+                    "Gitea webhook secret is shorter than the minimum; every inbound delivery will be refused"
+                );
+            }
             let sig = headers
                 .get("X-Gitea-Signature")
                 .or_else(|| headers.get("X-Forgejo-Signature"))
@@ -1108,6 +1125,9 @@ impl PullRequestPayload {
 mod tests {
     use super::*;
 
+    /// A webhook secret long enough to pass the minimum-length guard.
+    const SECRET_OF_ADEQUATE_LENGTH: &str = "gitea-webhook-secret-0123456789ab";
+
     #[test]
     fn variant_detection() {
         let v = http::HeaderValue::from_static("forgejo");
@@ -1128,12 +1148,14 @@ mod tests {
             "token-test",
         );
         let body = b"{\"hello\":\"world\"}";
-        let secret = b"super-secret";
+        let secret = SECRET_OF_ADEQUATE_LENGTH.as_bytes();
         let mut hmac = HmacSha256::new_from_slice(secret).unwrap();
         hmac.update(body);
         let sig = hex::encode(hmac.finalize().into_bytes());
         assert!(adapter.verify_signature(secret, &sig, body).is_ok());
-        assert!(adapter.verify_signature(b"wrong-secret", &sig, body).is_err());
+        assert!(adapter
+            .verify_signature(b"wrong-secret-of-adequate-length-xx", &sig, body)
+            .is_err());
     }
 
     #[test]
@@ -1144,8 +1166,49 @@ mod tests {
             url::Url::parse("https://gitea.example").unwrap(),
             "token-test",
         );
-        let err = adapter.verify_signature(b"x", "  ", b"payload").unwrap_err();
+        let err = adapter
+            .verify_signature(SECRET_OF_ADEQUATE_LENGTH.as_bytes(), "  ", b"payload")
+            .unwrap_err();
         assert!(matches!(err, ForgeError::WebhookSignature(_)));
+    }
+
+    #[test]
+    fn a_31_byte_secret_is_refused_even_with_a_correct_signature() {
+        // Fail closed: a one-bit-guessable secret must not verify, even
+        // when the signature it produces is byte-correct.
+        let adapter = GiteaAdapter::new(
+            TenantId::generate(),
+            "https://gitea.example",
+            url::Url::parse("https://gitea.example").unwrap(),
+            "token-test",
+        );
+        let body = b"{\"hello\":\"world\"}";
+        let secret = "0123456789abcdef0123456789abcde"; // 31 bytes
+        assert_eq!(secret.len(), MIN_WEBHOOK_SECRET_BYTES - 1);
+        let mut hmac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        hmac.update(body);
+        let sig = hex::encode(hmac.finalize().into_bytes());
+        let err = adapter
+            .verify_signature(secret.as_bytes(), &sig, body)
+            .unwrap_err();
+        assert!(matches!(err, ForgeError::WebhookSignature(_)));
+    }
+
+    #[test]
+    fn a_32_byte_secret_verifies_a_valid_signature() {
+        let adapter = GiteaAdapter::new(
+            TenantId::generate(),
+            "https://gitea.example",
+            url::Url::parse("https://gitea.example").unwrap(),
+            "token-test",
+        );
+        let body = b"{\"hello\":\"world\"}";
+        let secret = "0123456789abcdef0123456789abcdef"; // 32 bytes
+        assert_eq!(secret.len(), MIN_WEBHOOK_SECRET_BYTES);
+        let mut hmac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        hmac.update(body);
+        let sig = hex::encode(hmac.finalize().into_bytes());
+        assert!(adapter.verify_signature(secret.as_bytes(), &sig, body).is_ok());
     }
 
     #[test]
