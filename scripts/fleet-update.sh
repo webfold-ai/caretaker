@@ -3,7 +3,12 @@
 #
 #   1. caretaker-pins    moves every stale `git` dependency pin to what its remote offers now
 #                        and commits it as `fix(deps): ...`
-#   2. caretakers-bump   reads the conventional commits since the last tag and, if there is a
+#   2. caretaker-toolchain  makes every compiler pin (rust-toolchain.toml, Dockerfile, flake.nix,
+#                        workflows) agree and never lower than the dependency graph needs
+#                        (rust-version of the locked crates), `chore(toolchain): ...`. It runs after
+#                        the pins step, since a pin update is what raises the need. Set
+#                        CARETAKER_RUST_CHANNEL to X.Y.Z, or `latest`, to move the fleet forward.
+#   3. caretakers-bump   reads the conventional commits since the last tag and, if there is a
 #                        releasable one, bumps the version, writes the changelog and tags it
 #
 # So a dependency change is always a new version, and a dependent repository's next run sees that
@@ -17,6 +22,12 @@ set -uo pipefail
 
 PINS="${CARETAKER_PINS:-caretaker-pins}"
 BUMP="${CARETAKERS_BUMP:-caretakers-bump}"
+TOOLCHAIN="${CARETAKER_TOOLCHAIN:-caretaker-toolchain}"
+case "${CARETAKER_RUST_CHANNEL:-}" in
+  "") tcflag="" ;;
+  latest) tcflag="--latest" ;;
+  *) tcflag="--channel ${CARETAKER_RUST_CHANNEL}" ;;
+esac
 push=""
 prefer=""
 repos=()
@@ -53,6 +64,11 @@ for repo in "${repos[@]}"; do
   elif [ "$status" -ge 3 ]; then
     echo "   could not read the manifests"; failed=1; continue
   fi
+
+  # Compiler pins: consistent, and never below what the (possibly just updated) graph needs.
+  # Exit 1 means "would change" for `check`; `apply` is idempotent, so just apply.
+  # shellcheck disable=SC2086
+  "$TOOLCHAIN" apply --root "$repo" $tcflag --commit || { echo "   toolchain update failed"; failed=1; continue; }
 
   # The package name is read by a TOML parser: a virtual workspace root has none (its pins were
   # still updated above, but there is nothing to version at the root).

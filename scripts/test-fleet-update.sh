@@ -7,6 +7,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 export CARETAKER_PINS="${CARETAKER_PINS:-caretaker-pins}"
 export CARETAKERS_BUMP="${CARETAKERS_BUMP:-caretakers-bump}"
+export CARETAKER_TOOLCHAIN="${CARETAKER_TOOLCHAIN:-caretaker-toolchain}"
 # The fixture has no GPG key; production keeps signed tags as the default.
 export CARETAKERS_BUMP_NO_SIGN=1
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
@@ -122,4 +123,24 @@ set +e; "$CARETAKER_PINS" check --root . >"$tmp/dup3.log" 2>&1; rc=$?; set -e
 [ "$rc" = "0" ] || { cat "$tmp/dup3.log"; fail "after aligning, check should be clean (exit 0), got $rc"; }
 grep -q "held" "$tmp/dup3.log" || fail "the shared pin should now be held, not bumped on its own"
 echo "ok  duplicate source reported, pin aligned (not bumped), lockfile has one copy, then held"
+# --- toolchain: disagreeing pins converge on one compiler; a dependency's MSRV raises them.
+tcr="$tmp/tc"; mkdir -p "$tcr/src"; cd "$tcr"
+git init -q -b main
+printf '[package]\nname = "tc"\nversion = "0.1.0"\nedition = "2021"\nrust-version = "1.70"\n' > Cargo.toml
+echo 'pub fn t() {}' > src/lib.rs
+printf '[toolchain]\nchannel = "1.88.0"\n' > rust-toolchain.toml
+printf 'ARG RUST_VERSION=1.85.0\nFROM rust:${RUST_VERSION}\n' > Dockerfile
+git add . && git commit -q -m "feat: initial"
+set +e; "$CARETAKER_TOOLCHAIN" check --no-graph --root . >"$tmp/tc1.log" 2>&1; rc=$?; set -e
+[ "$rc" = "1" ] || { cat "$tmp/tc1.log"; fail "disagreeing pins: check should exit 1, got $rc"; }
+"$CARETAKER_TOOLCHAIN" apply --no-graph --root . --commit >"$tmp/tc2.log" 2>&1 || { cat "$tmp/tc2.log"; fail "toolchain apply failed"; }
+grep -q 'ARG RUST_VERSION=1.88.0' Dockerfile || { cat Dockerfile; fail "the Dockerfile was not brought up to the toolchain file's compiler"; }
+[ "$(git log -1 --format=%s)" = "chore(toolchain): pin Rust 1.88.0" ] || fail "expected a chore(toolchain) commit"
+[ -z "$(git status --porcelain)" ] || fail "toolchain apply left the tree dirty"
+"$CARETAKER_TOOLCHAIN" check --no-graph --root . >/dev/null 2>&1 || fail "a second check should be clean"
+echo "# edit" >> Dockerfile
+printf '[toolchain]\nchannel = "1.90.0"\n' > rust-toolchain.toml
+if "$CARETAKER_TOOLCHAIN" apply --no-graph --root . --commit >"$tmp/tc3.log" 2>&1; then fail "apply --commit must refuse uncommitted edits in files it rewrites"; fi
+grep -q "uncommitted edits" "$tmp/tc3.log" || { cat "$tmp/tc3.log"; fail "the refusal should say why"; }
+echo "ok  compiler pins converge, committed as chore(toolchain), idempotent, dirty files refused"
 echo "ALL OK"

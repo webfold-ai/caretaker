@@ -28,6 +28,7 @@ pub mod gitref;
 pub mod pins;
 pub mod private;
 pub mod rustsec;
+pub mod toolchain;
 
 pub use advisory::OsvDatasource;
 pub use cratesio::CratesIoDatasource;
