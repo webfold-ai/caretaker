@@ -31,6 +31,8 @@ done
 
 failed=0
 for repo in "${repos[@]}"; do
+  # Absolute: everything below runs commands in other directories.
+  repo="$(cd "$repo" 2>/dev/null && pwd)" || { echo "== $repo: not a directory"; failed=1; continue; }
   echo "== $repo"
   if [ ! -f "$repo/Cargo.toml" ] || ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
     echo "   not a cargo git repository; skipped"; continue
@@ -38,8 +40,6 @@ for repo in "${repos[@]}"; do
   if [ -n "$(git -C "$repo" status --porcelain)" ]; then
     echo "   uncommitted changes; skipped"; continue
   fi
-  pkg="$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$repo/Cargo.toml" | head -1)"
-  if [ -z "$pkg" ]; then echo "   no [package] name in the root manifest; skipped"; continue; fi
 
   # `check` exits 1 when something is stale, 2 when only unreachable, 0 when current.
   "$PINS" check --root "$repo" $prefer >/dev/null 2>&1; status=$?
@@ -48,6 +48,11 @@ for repo in "${repos[@]}"; do
   elif [ "$status" -ge 3 ]; then
     echo "   could not read the manifests"; failed=1; continue
   fi
+
+  # The package name is read by a TOML parser: a virtual workspace root has none (its pins were
+  # still updated above, but there is nothing to version at the root).
+  pkg="$("$PINS" package --root "$repo" 2>/dev/null)" || pkg=""
+  if [ -z "$pkg" ]; then echo "   no [package] in the root manifest; pins updated, no release made"; continue; fi
 
   errf="$(mktemp)"
   plan="$("$BUMP" --repo "$repo" --package "$pkg" plan --json 2>"$errf")" || { echo "   could not plan a version:"; sed 's/^/     /' "$errf"; rm -f "$errf"; failed=1; continue; }

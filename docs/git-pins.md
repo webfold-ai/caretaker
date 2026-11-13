@@ -15,20 +15,27 @@ caretaker-pins check [--root DIR|Cargo.toml]... [--prefer-tags] [--exclude NAME]
 caretaker-pins apply [same]  [--update-lock] [--commit]
 ```
 
+`caretaker-pins package [--root DIR|Cargo.toml]` prints the manifest's `[package].name`, read with a TOML
+parser (exit 1 for a virtual workspace root, which has none).
+
 `check` lists every git pin under the roots and what it should become. It exits `1` when any pin is
 stale, `2` when nothing is stale but a remote could not be read, `0` otherwise. `apply` rewrites the
-manifests keeping their comments and layout, `--update-lock` runs `cargo update -p <crate>` for each
-bumped crate, and `--commit` commits it as `fix(deps): bump a, b to latest`.
+manifests keeping their comments and layout. `--update-lock` runs `cargo update -p <crate> --precise
+<commit>` for each bumped crate, the only resolver call `AGENTS.md` allows. `--commit` commits as
+`fix(deps): bump a, b to latest` with `git commit --only`, so the commit holds the manifests and the
+workspace's lockfile and nothing else, and it refuses to run at all when the index has staged changes.
+Paths are made absolute first, so it works from any directory and for workspace members.
 
 | Pin | Becomes |
 |---|---|
 | `rev` | the tip of the remote's default branch; with `--prefer-tags`, its newest semver tag when one sits on that tip |
-| `tag` (a semver) | the newest stable semver tag when newer (a pre-release pin may move to a newer pre-release; a stable pin never downgrades) |
+| `tag` (a semver) | the newest stable semver tag **in the same tag namespace** (`foo-v1.0.0` is only offered `foo-v…` tags, never another package's release) when newer (a pre-release pin may move to a newer pre-release; a stable pin never downgrades) |
 | `branch` that looks like a work branch (`claude/…`, `ccr-…`, `wip/…`, `tmp/…`, `dependabot/…`, `renovate/…`) or no longer exists | the default branch |
 | any other `branch`, or no ref | unchanged: it floats and `Cargo.lock` holds the commit |
 
-A remote that cannot be read (not found, no access, moved) is reported `UNREACHABLE` and left alone;
-it is never guessed at. It resolves with `git ls-remote`, so it uses whatever credentials and
+`--exclude NAME` is applied before any lookup, so an excluded dependency's remote is never contacted. A
+remote that cannot be read (not found, no access, moved) is reported `UNREACHABLE` and left alone; it is
+never guessed at. It resolves with `git ls-remote`, so it uses whatever credentials and
 `url.<base>.insteadOf` rewrites git is already configured with, and never prompts.
 
 ## Every dependency change is a release

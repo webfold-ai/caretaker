@@ -28,14 +28,22 @@ new="$(git rev-parse HEAD)"
 # consumer pinned to the old commit, already released as v0.1.0.
 c="$tmp/consumer"; mkdir -p "$c/src"; cd "$c"
 git init -q -b main
-printf '[package]\nname = "consumer"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nupstream = { git = "file://%s", rev = "%s" } # pinned\n' "$up" "$old" > Cargo.toml
+cat > Cargo.toml <<MANIFEST
+[package]
+name = 'consumer' # "display name"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+upstream = { git = "file://$up", rev = "$old" } # pinned
+MANIFEST
 echo 'pub fn g() -> u32 { upstream::f() }' > src/lib.rs
 cargo generate-lockfile -q 2>/dev/null || cargo generate-lockfile
 printf '# Changelog\n' > CHANGELOG.md
 git add . && git commit -q -m "feat: initial"
 git tag v0.1.0
 
-"$here/fleet-update.sh" "$c" >"$tmp/run1.log" 2>&1 || { cat "$tmp/run1.log"; fail "first run failed"; }
+(cd "$tmp" && "$here/fleet-update.sh" consumer) >"$tmp/run1.log" 2>&1 || { cat "$tmp/run1.log"; fail "first run failed (relative path, single-quoted name with a comment)"; }
 
 grep -q "rev = \"$new\" } # pinned" Cargo.toml || { cat Cargo.toml; fail "pin was not moved to the upstream tip (comment must survive)"; }
 grep -q "$new" Cargo.lock || fail "Cargo.lock was not refreshed to the new commit"
@@ -43,7 +51,7 @@ git log --format=%s | grep -q '^fix(deps): bump upstream to latest' || { git log
 grep -q '^version = "0.1.1"' Cargo.toml || { head -4 Cargo.toml; fail "version was not bumped to 0.1.1"; }
 git tag | grep -qx 'v0.1.1' || { git tag; fail "no v0.1.1 tag"; }
 [ -z "$(git status --porcelain)" ] || { git status --short; fail "working tree not clean after the run"; }
-echo "ok  pin moved, committed as fix(deps), released 0.1.1"
+echo "ok  pin moved, committed as fix(deps), released 0.1.1 (relative path; single-quoted name with a comment)"
 
 head="$(git rev-parse HEAD)"; tags="$(git tag | wc -l)"
 "$here/fleet-update.sh" "$c" >"$tmp/run2.log" 2>&1 || { cat "$tmp/run2.log"; fail "second run failed"; }
@@ -56,4 +64,35 @@ echo 'pub fn f() -> u32 { 3 }' > "$up/src/lib.rs"; git -C "$up" commit -q -am "f
 grep -q "uncommitted changes; skipped" "$tmp/run3.log" || { cat "$tmp/run3.log"; fail "a dirty repository was not skipped"; }
 [ "$(git rev-parse HEAD)" = "$head" ] || fail "a dirty repository was modified"
 echo "ok  dirty repository left alone"
+# --- a workspace member: the lockfile at the workspace root must be refreshed AND committed
+ws="$tmp/ws"; mkdir -p "$ws/app/src"; cd "$ws"
+git init -q -b main
+printf '[workspace]\nmembers = ["app"]\nresolver = "2"\n' > Cargo.toml
+printf '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nupstream = { git = "file://%s", rev = "%s" }\n' "$up" "$old" > app/Cargo.toml
+echo 'pub fn g() -> u32 { upstream::f() }' > app/src/lib.rs
+cargo generate-lockfile -q 2>/dev/null || cargo generate-lockfile
+git add . && git commit -q -m "feat: initial"
+newest="$(git -C "$up" rev-parse HEAD)"
+"$here/fleet-update.sh" "$ws" >"$tmp/ws.log" 2>&1 || { cat "$tmp/ws.log"; fail "workspace run failed"; }
+grep -q "rev = \"$newest\"" app/Cargo.toml || { cat app/Cargo.toml; fail "workspace member pin not moved"; }
+grep -q "$newest" Cargo.lock || fail "workspace Cargo.lock not refreshed"
+[ -z "$(git status --porcelain)" ] || { git status --short; fail "workspace lockfile change was left uncommitted"; }
+git show --stat --format= HEAD | grep -q "Cargo.lock" || fail "the fix(deps) commit does not include the workspace Cargo.lock"
+grep -q "no release made" "$tmp/ws.log" || { cat "$tmp/ws.log"; fail "a virtual workspace must not be versioned at the root"; }
+echo "ok  workspace member: lockfile refreshed and committed, no root release"
+
+# --- someone's staged work must never be swept into the fix(deps) commit
+st="$tmp/staged"; mkdir -p "$st/src"; cd "$st"
+git init -q -b main
+printf '[package]\nname = "staged"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nupstream = { git = "file://%s", rev = "%s" }\n' "$up" "$old" > Cargo.toml
+echo 'pub fn g() {}' > src/lib.rs
+git add . && git commit -q -m "feat: initial"
+echo "unfinished" > wip.txt && git add wip.txt
+before="$(cat Cargo.toml)"
+if "$CARETAKER_PINS" apply --root . --commit >"$tmp/staged.log" 2>&1; then cat "$tmp/staged.log"; fail "apply --commit must refuse with staged changes"; fi
+grep -q "staged changes" "$tmp/staged.log" || { cat "$tmp/staged.log"; fail "no explanation for the refusal"; }
+[ "$(cat Cargo.toml)" = "$before" ] || fail "the manifest was modified despite the refusal"
+git diff --cached --name-only | grep -qx wip.txt || fail "the staged file was disturbed"
+[ "$(git log --oneline | wc -l)" = "1" ] || fail "a commit was made"
+echo "ok  staged work is refused, nothing modified"
 echo "ALL OK"
