@@ -96,6 +96,8 @@ enum ProfileArg {
     Fast,
     Standard,
     LibraryRelease,
+    /// Only the compiler-consistency gate (`caretaker-toolchain check`).
+    Toolchain,
 }
 
 impl ProfileArg {
@@ -104,6 +106,7 @@ impl ProfileArg {
             Self::Fast => VerificationProfile::rust_fast(),
             Self::Standard => VerificationProfile::rust_standard(),
             Self::LibraryRelease => VerificationProfile::rust_library_release(),
+            Self::Toolchain => VerificationProfile::rust_toolchain(),
         }
     }
 }

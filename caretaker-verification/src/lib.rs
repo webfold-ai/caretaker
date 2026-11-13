@@ -110,6 +110,15 @@ impl VerificationProfile {
         }
     }
 
+    /// Just the compiler-consistency gate.
+    pub fn rust_toolchain() -> Self {
+        Self {
+            id: ProfileId::new("rust-toolchain".to_owned()),
+            description: "compiler pins agree and cover the locked graph".to_owned(),
+            commands: vec![ProfileCommand::Toolchain],
+        }
+    }
+
     pub fn rust_library_release() -> Self {
         let mut p = Self::rust_standard();
         p.id = ProfileId::new("rust-library-release".to_owned());
@@ -132,6 +141,10 @@ pub enum ProfileCommand {
     CargoAudit,
     CargoDeny(String),
     CargoSemverChecks(String),
+    /// Rust compiler pins (toolchain file, Dockerfile/compose image tags, flake, workflows, MSRV)
+    /// are consistent and not below what the locked graph needs. Fails on any pending change;
+    /// `caretaker-toolchain apply` fixes it. See [`caretaker_datasource::toolchain`].
+    Toolchain,
     /// A QA check (visual regression, accessibility, web security). Run by
     /// [`Verifier::run_qa`], which needs a [`qa::check::QaCheckContext`];
     /// `run_profile` reports it as an infrastructure error rather than
@@ -273,6 +286,72 @@ impl Driver for CargoDenyDriver {
     ) -> VerificationResult<Evidence> {
         let out = runner.deny_check(workdir).await?;
         wrap_to_evidence(subject, self.kind(), out)
+    }
+}
+
+/// The compiler-consistency gate: every place the repository names a Rust compiler agrees and is not
+/// below the locked graph's need. Fails closed: an unreadable graph is a failure, not a pass.
+#[derive(Debug, Default, Clone)]
+pub struct ToolchainDriver;
+
+#[async_trait]
+impl Driver for ToolchainDriver {
+    fn kind(&self) -> EvidenceKind {
+        EvidenceKind::DependencyScan
+    }
+
+    async fn execute(
+        &self,
+        subject: &EvaluationSubject,
+        runner: &CargoRunner,
+        workdir: &Path,
+    ) -> VerificationResult<Evidence> {
+        use caretaker_datasource::toolchain as tc;
+        let started = std::time::Instant::now();
+        let mut findings: Vec<String> = Vec::new();
+        let mut needed = None;
+        if workdir.join("Cargo.toml").is_file() {
+            let md = runner.metadata(workdir).await?;
+            if md.ok() {
+                needed = tc::needed_from_metadata(&md.stdout);
+            } else {
+                findings.push(format!(
+                    "could not read the locked dependency graph (cargo metadata --locked exit {}): {}",
+                    md.exit_code,
+                    md.stderr.lines().next().unwrap_or("")
+                ));
+            }
+        }
+        let plan = tc::decide(&tc::scan_tree(workdir), needed, None);
+        let summary = match &plan {
+            Some(p) => {
+                let pending = p.changes() + p.unresolved();
+                findings.extend(
+                    p.report(workdir)
+                        .into_iter()
+                        .filter(|l| !l.contains(" is floating;")),
+                );
+                format!("toolchain target {}: {pending} site(s) out of step", p.target)
+            }
+            None => "no exact compiler pin; nothing to keep consistent".to_owned(),
+        };
+        let failed = !findings.is_empty();
+        let report = findings.join("\n");
+        let out = CommandOutput {
+            exit_code: i32::from(failed),
+            stdout: String::new(),
+            stderr: report.clone(),
+            elapsed: started.elapsed(),
+            command: vec!["caretaker-toolchain".to_owned(), "check".to_owned()],
+        };
+        let mut ev = wrap_to_evidence(subject, self.kind(), out)?;
+        ev.producer.name = "caretaker-toolchain".to_owned();
+        ev.summary = if failed {
+            format!("{summary}\n{report}")
+        } else {
+            summary
+        };
+        Ok(ev)
     }
 }
 
@@ -437,6 +516,7 @@ impl Verifier {
                 ProfileCommand::Cargo(args) if args.starts_with("clippy ") => Box::new(CargoClippyDriver),
                 ProfileCommand::CargoAudit => Box::new(CargoAuditDriver),
                 ProfileCommand::CargoDeny(_) => Box::new(CargoDenyDriver),
+                ProfileCommand::Toolchain => Box::new(ToolchainDriver),
                 ProfileCommand::Cargo(_) => Box::new(CargoCheckDriver), // safe-ish fallback
                 ProfileCommand::Qa { check } => {
                     out.push(qa_requires_runtime_evidence(subject, *check));
