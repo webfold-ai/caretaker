@@ -515,20 +515,20 @@ fn resolves(dir: &Path) -> Result<(), String> {
 /// Try each stale pin alone. A pin whose bump leaves the graph unresolvable (the new revision no
 /// longer has a crate this one names, say) becomes `Held`; the rest proceed.
 fn hold_back_pins_that_break_the_graph(plan: &mut [(GitPin, Verdict)]) {
-    for i in 0..plan.len() {
-        if !matches!(plan[i].1, Verdict::Stale { .. }) {
+    for entry in plan.iter_mut() {
+        if !matches!(entry.1, Verdict::Stale { .. }) {
             continue;
         }
-        let one = vec![plan[i].clone()];
+        let one = vec![entry.clone()];
         let snap = snapshot_of(&one);
         let verdict = match pins::apply(&one) {
-            Ok(_) => resolves(&dir_of(&plan[i].0.manifest)),
+            Ok(_) => resolves(&dir_of(&entry.0.manifest)),
             Err(e) => Err(e.to_string()),
         };
         restore(&snap);
         if let Err(why) = verdict {
-            eprintln!("held back {}: {why}", plan[i].0.package);
-            plan[i].1 = Verdict::Held {
+            eprintln!("held back {}: {why}", entry.0.package);
+            entry.1 = Verdict::Held {
                 why: format!("the graph does not resolve with this bump: {why}"),
             };
         }

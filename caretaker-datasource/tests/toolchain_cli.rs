@@ -85,7 +85,10 @@ fn scans_every_kind_of_site_and_rewrites_only_the_version_text() {
     assert_eq!(read("flake.nix"), "  rustChannel = \"1.90.0\";\n");
     assert!(read(".github/workflows/ci.yml").contains("toolchain: 1.90.0\n"));
     // And it is idempotent.
-    assert_eq!(decide(&scan_tree(dir), Some(v("1.90")), None).unwrap().changes(), 0);
+    assert_eq!(
+        decide(&scan_tree(dir), Some(v("1.90")), None).unwrap().changes(),
+        0
+    );
 }
 
 /// A repository whose locked graph needs 1.94 (a path dependency declaring `rust-version`), and
@@ -103,11 +106,14 @@ fn regression_repo(dir: &Path, image_line: &str) {
         "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\nrust-version = \"1.94\"\n",
     );
     write(dir, "dep/src/lib.rs", "");
-    write(
-        dir,
-        "Cargo.lock",
-        "version = 3\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"dep\",\n]\n\n[[package]]\nname = \"dep\"\nversion = \"0.1.0\"\n",
-    );
+    // Let cargo write the lockfile (offline: path dependencies only), so it carries whatever the host
+    // config adds and `--locked` accepts it.
+    let st = Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(st.status.success(), "{}", String::from_utf8_lossy(&st.stderr));
     write(
         dir,
         "Dockerfile",
@@ -122,7 +128,13 @@ fn regression_image_tag_below_the_locked_graph_is_caught_rewritten_and_stable() 
     regression_repo(dir, "ARG RUST_IMAGE=rust:1.88-bookworm");
 
     let first = tool(dir, &["check"]);
-    assert_eq!(first.status.code(), Some(1), "{}\n{}", stdout(&first), String::from_utf8_lossy(&first.stderr));
+    assert_eq!(
+        first.status.code(),
+        Some(1),
+        "{}\n{}",
+        stdout(&first),
+        String::from_utf8_lossy(&first.stderr)
+    );
     let out = stdout(&first);
     assert!(out.contains("(graph needs 1.94.0)"), "{out}");
     assert!(
@@ -131,7 +143,12 @@ fn regression_image_tag_below_the_locked_graph_is_caught_rewritten_and_stable() 
     );
 
     let applied = tool(dir, &["apply"]);
-    assert_eq!(applied.status.code(), Some(0), "{}", String::from_utf8_lossy(&applied.stderr));
+    assert_eq!(
+        applied.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
     assert_eq!(
         std::fs::read_to_string(dir.join("Dockerfile")).unwrap(),
         "# build stage\nARG RUST_IMAGE=rust:1.94-bookworm\nFROM debian:bookworm-slim\nCOPY --from=0 /app /app\n",
@@ -159,7 +176,11 @@ fn control_a_consistent_repository_passes_and_floating_tags_do_not_fail_it() {
     write(dir, "Dockerfile.dev", "FROM rust:latest\n");
     let o = tool(dir, &["check"]);
     assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
-    assert!(stdout(&o).contains("Dockerfile.dev:1:"), "floating is reported: {}", stdout(&o));
+    assert!(
+        stdout(&o).contains("Dockerfile.dev:1:"),
+        "floating is reported: {}",
+        stdout(&o)
+    );
 }
 
 #[test]
@@ -180,8 +201,38 @@ fn control_a_digest_pinned_stale_image_keeps_check_red_and_is_not_rewritten() {
     let o = tool(dir, &["check"]);
     assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
     let a = tool(dir, &["apply"]);
-    assert_eq!(a.status.code(), Some(1), "apply cannot fix it, so it fails loudly");
+    assert_eq!(
+        a.status.code(),
+        Some(1),
+        "apply cannot fix it, so it fails loudly"
+    );
     assert!(std::fs::read_to_string(dir.join("Dockerfile"))
         .unwrap()
         .contains("rust:1.88-bookworm@sha256:deadbeef"));
+}
+
+#[test]
+fn vendored_sources_and_matrix_lists_are_not_scanned() {
+    let d = scratch();
+    let dir = d.path();
+    write(dir, "Dockerfile", "FROM rust:1.94-bookworm\n");
+    for vendored in ["vendor", "vendor-deps", "third_party"] {
+        write(
+            dir,
+            &format!("{vendored}/dep/Cargo.toml"),
+            "[package]\nname=\"dep\"\nrust-version = \"1.56\"\n",
+        );
+        write(
+            dir,
+            &format!("{vendored}/dep/.github/workflows/ci.yml"),
+            "    toolchain: 1.31.0\n",
+        );
+    }
+    write(
+        dir,
+        ".github/workflows/ci.yml",
+        "        toolchain: [stable, beta]\n        toolchain: ${{ matrix.rust }}\n",
+    );
+    let sites = scan_tree(dir);
+    assert_eq!(sites.len(), 1, "only the Dockerfile tag: {sites:#?}");
 }

@@ -71,7 +71,6 @@ fn main() -> ExitCode {
     }
 }
 
-
 fn fetch_latest() -> Result<Rustc, String> {
     let out = Command::new("curl")
         .args([
@@ -99,7 +98,17 @@ fn plans(c: &Common) -> Result<Vec<(PathBuf, Option<Plan>)>, String> {
     for r in &roots {
         let r = r.canonicalize().map_err(|e| format!("{}: {e}", r.display()))?;
         let sites = tc::scan_tree(&r);
-        let need = if c.no_graph { None } else { tc::graph_need(&r) };
+        let need = if c.no_graph {
+            None
+        } else {
+            tc::graph_need(&r).unwrap_or_else(|why| {
+                eprintln!(
+                    "warning: {}: could not read the dependency graph ({why}); MSRV and the graph's need are NOT checked",
+                    r.display()
+                );
+                None
+            })
+        };
         scanned.push((r, sites, need));
     }
     let mut policy = match (&c.channel, c.latest) {

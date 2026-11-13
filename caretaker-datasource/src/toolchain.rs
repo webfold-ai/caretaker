@@ -76,7 +76,7 @@ pub enum SiteKind {
     DockerImage,
     /// `flake.nix` `rustChannel = "…"`.
     FlakeChannel,
-    /// A workflow's `toolchain: …` or `dtolnay/rust-toolchain@X.Y`.
+    /// A workflow's `toolchain: …`, `dtolnay/rust-toolchain@X.Y` or `rustup toolchain install X.Y.Z`.
     Workflow,
     /// `rust-version` in a `Cargo.toml` — the MSRV promise.
     Msrv,
@@ -150,7 +150,7 @@ fn scan_lines(file: &Path, src: &str, kind: SiteKind, key: &str, sep: char, out:
                     .unwrap_or(body.trim_end().len());
                     let text = &body[..end];
                     // `${VAR}` / `$VAR` / `${{ matrix.rust }}` name no version here.
-                    if !text.is_empty() && !text.starts_with('$') {
+                    if !text.is_empty() && !text.starts_with(['$', '[', '{']) {
                         let base = offset + (line.len() - val.len()) + usize::from(quote.is_some());
                         out.push(Site {
                             file: file.to_path_buf(),
@@ -260,6 +260,38 @@ fn scan_action_refs(file: &Path, src: &str, out: &mut Vec<Site>) {
     }
 }
 
+/// `run: rustup toolchain install 1.94.0 --profile minimal`: the version token after the command.
+/// A channel name (`stable`) is a floating site; a flag or variable is not a version.
+fn scan_rustup_install(file: &Path, src: &str, out: &mut Vec<Site>) {
+    const KEY: &str = "rustup toolchain install ";
+    let mut offset = 0;
+    for (idx, line) in src.split_inclusive('\n').enumerate() {
+        if !line.trim_start().starts_with('#') {
+            let code = code_part(line);
+            if let Some(p) = code.find(KEY) {
+                let start = p + KEY.len();
+                let tok = code[start..].trim_start();
+                let start = start + (code[start..].len() - tok.len());
+                let end = tok
+                    .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
+                    .unwrap_or(tok.len());
+                let text = &tok[..end];
+                if Rustc::parse(text).is_some() {
+                    out.push(Site {
+                        file: file.to_path_buf(),
+                        kind: SiteKind::Workflow,
+                        range: (offset + start, offset + start + end),
+                        text: text.to_owned(),
+                        line: idx + 1,
+                        digest_pinned: false,
+                    });
+                }
+            }
+        }
+        offset += line.len();
+    }
+}
+
 /// Every compiler-naming site in one file, by its name.
 #[must_use]
 pub fn scan_file(path: &Path, src: &str) -> Vec<Site> {
@@ -290,6 +322,7 @@ pub fn scan_file(path: &Path, src: &str) -> Vec<Site> {
     if in_workflows {
         scan_lines(path, src, SiteKind::Workflow, "toolchain", ':', &mut out);
         scan_action_refs(path, src, &mut out);
+        scan_rustup_install(path, src, &mut out);
     }
     out.sort_by_key(|s| s.range.0);
     out
@@ -311,10 +344,13 @@ pub fn scan_tree(root: &Path) -> Vec<Site> {
             let name = name.to_string_lossy();
             let Ok(ft) = e.file_type() else { continue };
             if ft.is_dir() {
+                // Build output, VCS data, and vendored third-party sources (`vendor`, `vendor-deps`,
+                // `third_party`, ...): their MSRVs and CI files are not ours to rewrite.
                 if matches!(
                     name.as_ref(),
-                    "target" | ".git" | "node_modules" | "vendor" | "result"
-                ) {
+                    "target" | ".git" | "node_modules" | "result" | "third_party"
+                ) || name.starts_with("vendor")
+                {
                     continue;
                 }
                 walk(&p, out, depth + 1);
@@ -492,25 +528,34 @@ pub fn needed_from_metadata(json: &str) -> Option<Rustc> {
 
 /// What the locked dependency graph of the repository at `root` needs, via
 /// `cargo metadata --locked` (falling back to `--offline` for a registry cache). `None` when there
-/// is no `Cargo.toml` or the graph cannot be read (logged; the MSRV is then not checked).
-#[must_use]
-pub fn graph_need(root: &Path) -> Option<Rustc> {
+/// is no `Cargo.toml`.
+///
+/// # Errors
+/// The first line of cargo's complaint when the graph cannot be read; the caller decides whether
+/// that is fatal (the MSRV cannot be checked without it).
+pub fn graph_need(root: &Path) -> Result<Option<Rustc>, String> {
     if !root.join("Cargo.toml").is_file() {
-        return None;
+        return Ok(None);
     }
+    let mut why = String::new();
     for extra in [&["--locked"][..], &["--locked", "--offline"][..]] {
         let out = Command::new("cargo")
             .current_dir(root)
             .args(["metadata", "--format-version", "1"])
             .args(extra)
             .output()
-            .ok()?;
+            .map_err(|e| format!("cargo: {e}"))?;
         if out.status.success() {
-            return needed_from_metadata(&String::from_utf8_lossy(&out.stdout));
+            return Ok(needed_from_metadata(&String::from_utf8_lossy(&out.stdout)));
         }
+        why = String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .find(|l| l.starts_with("error"))
+            .unwrap_or("")
+            .to_owned();
     }
-    tracing::warn!(root = %root.display(), "could not read the dependency graph; MSRV is not checked");
-    None
+    tracing::warn!(root = %root.display(), %why, "could not read the dependency graph");
+    Err(why)
 }
 
 /// The newest stable compiler named by `channel-rust-stable.toml` text.
@@ -591,9 +636,15 @@ mod tests {
         assert!(v("1.94.1") > v("1.94"), "a patch is above the bare minor");
         let mut all = ["1.88", "1.100.0", "1.85.0", "1.94.1"].map(v);
         all.sort();
-        assert_eq!(all.map(|r| r.to_string()), ["1.85.0", "1.88.0", "1.94.1", "1.100.0"]);
         assert_eq!(
-            ["1.85.0", "1.100.0", "1.88.0"].into_iter().filter_map(Rustc::parse).max(),
+            all.map(|r| r.to_string()),
+            ["1.85.0", "1.88.0", "1.94.1", "1.100.0"]
+        );
+        assert_eq!(
+            ["1.85.0", "1.100.0", "1.88.0"]
+                .into_iter()
+                .filter_map(Rustc::parse)
+                .max(),
             Some(v("1.100.0"))
         );
     }
@@ -669,10 +720,20 @@ mod tests {
 
     #[test]
     fn msrv_is_raised_only_to_needed_never_to_the_toolchain_and_never_lowered() {
-        let sites = [site(SiteKind::ToolchainFile, "1.100.0"), site(SiteKind::Msrv, "1.85")];
+        let sites = [
+            site(SiteKind::ToolchainFile, "1.100.0"),
+            site(SiteKind::Msrv, "1.85"),
+        ];
         let p = decide(&sites, Some(v("1.88")), None).unwrap();
-        assert_eq!(p.actions[1].1, Action::Set("1.88".into()), "to needed, not to 1.100");
-        let sites = [site(SiteKind::ToolchainFile, "1.100.0"), site(SiteKind::Msrv, "1.94")];
+        assert_eq!(
+            p.actions[1].1,
+            Action::Set("1.88".into()),
+            "to needed, not to 1.100"
+        );
+        let sites = [
+            site(SiteKind::ToolchainFile, "1.100.0"),
+            site(SiteKind::Msrv, "1.94"),
+        ];
         let p = decide(&sites, Some(v("1.88")), None).unwrap();
         assert_eq!(p.actions[1].1, Action::Current, "a higher MSRV is a promise kept");
     }
@@ -713,7 +774,13 @@ FROM rust:${RUST_VERSION}-bookworm
         assert_eq!(out, want);
         assert_eq!(p.changes(), 5);
         // The report names file and line.
-        assert!(p.report(Path::new("")).iter().any(|l| l == "Dockerfile:2: 1.88 -> 1.94"), "{:?}", p.report(Path::new("")));
+        assert!(
+            p.report(Path::new(""))
+                .iter()
+                .any(|l| l == "Dockerfile:2: 1.88 -> 1.94"),
+            "{:?}",
+            p.report(Path::new(""))
+        );
         // Idempotent.
         let again = decide(&scan("Dockerfile", &out), Some(v("1.94")), None).unwrap();
         assert_eq!(again.changes(), 0);
@@ -788,7 +855,10 @@ services:
         );
         let k8s = "      containers:\n        - name: b\n          image: \"rust:1.85.0-slim\"\n";
         let (out, _) = rewrite("deploy/job.yaml", k8s, "1.88");
-        assert_eq!(out, "      containers:\n        - name: b\n          image: \"rust:1.88.0-slim\"\n");
+        assert_eq!(
+            out,
+            "      containers:\n        - name: b\n          image: \"rust:1.88.0-slim\"\n"
+        );
     }
 
     #[test]
@@ -804,10 +874,32 @@ services:
 ";
         let name = ".github/workflows/ci.yml";
         let sites = scan(name, wf);
-        assert_eq!(sites.len(), 2, "@stable, @master and a matrix variable are not sites: {sites:#?}");
+        assert_eq!(
+            sites.len(),
+            2,
+            "@stable, @master and a matrix variable are not sites: {sites:#?}"
+        );
         let (out, _) = rewrite(name, wf, "1.88");
-        assert!(out.contains("rust-toolchain@1.88\n") && out.contains("toolchain: 1.88.0\n"), "{out}");
-        assert!(out.contains("@stable\n") && out.contains("@master # @1.1"), "{out}");
+        assert!(
+            out.contains("rust-toolchain@1.88\n") && out.contains("toolchain: 1.88.0\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("@stable\n") && out.contains("@master # @1.1"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn rustup_toolchain_install_in_a_workflow_is_covered() {
+        let wf = "        run: rustup toolchain install 1.94.0 --profile minimal --component clippy\n        run: rustup toolchain install stable\n";
+        let name = ".github/workflows/ci.yml";
+        assert_eq!(scan(name, wf).len(), 1, "stable is a channel, not a version");
+        let (out, _) = rewrite(name, wf, "1.97");
+        assert_eq!(
+            out,
+            "        run: rustup toolchain install 1.97.0 --profile minimal --component clippy\n        run: rustup toolchain install stable\n"
+        );
     }
 
     #[test]
@@ -821,8 +913,13 @@ services:
     fn reads_the_graphs_need_and_the_newest_stable() {
         let md = r#"{"packages":[{"rust_version":"1.70"},{"rust_version":null},{"rust_version":"1.85.1"}]}"#;
         assert_eq!(needed_from_metadata(md), Some(v("1.85.1")));
-        let md = r#"{"packages":[{"rust_version":"1.88"},{"rust_version":"1.100"},{"rust_version":"1.94.1"}]}"#;
-        assert_eq!(needed_from_metadata(md), Some(v("1.100.0")), "numeric max over the graph");
+        let md =
+            r#"{"packages":[{"rust_version":"1.88"},{"rust_version":"1.100"},{"rust_version":"1.94.1"}]}"#;
+        assert_eq!(
+            needed_from_metadata(md),
+            Some(v("1.100.0")),
+            "numeric max over the graph"
+        );
         let m = "[pkg.cargo]\nversion = \"0.9.0 (x)\"\n[pkg.rust]\nversion = \"1.97.2 (abc 2026-01-01)\"\n";
         assert_eq!(latest_from_channel_manifest(m), Some(v("1.97.2")));
     }
