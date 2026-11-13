@@ -124,8 +124,40 @@ impl Ord for SemVer {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Greater,
                 (Some(_), None) => Ordering::Less,
-                (Some(a), Some(b)) => a.cmp(b),
+                (Some(a), Some(b)) => cmp_pre(a, b),
             })
+    }
+}
+
+/// SemVer 2.0 §11: compare dot-separated identifiers left to right; numeric ones numerically,
+/// numeric below alphanumeric, and a shorter list below a longer one it prefixes. (`rc.9` < `rc.10`.)
+fn cmp_pre(a: &str, b: &str) -> Ordering {
+    let mut x = a.split('.');
+    let mut y = b.split('.');
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) => {
+                fn num(s: &str) -> Option<&str> {
+                    (!s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())).then_some(s)
+                }
+                let ord = match (num(p), num(q)) {
+                    // Compare by length then digits: exact for any size, no overflow.
+                    (Some(m), Some(n)) => {
+                        let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                        m.len().cmp(&n.len()).then_with(|| m.cmp(n))
+                    }
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => p.cmp(q),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
     }
 }
 
@@ -221,6 +253,26 @@ mod tests {
 
     fn v(major: u32, minor: u32, patch: u32) -> SemVer {
         SemVer::new(major, minor, patch)
+    }
+
+    #[test]
+    fn prerelease_identifiers_order_per_semver_section_11() {
+        let p = |s: &str| s.parse::<SemVer>().unwrap();
+        // The ladder from the SemVer spec, lowest to highest.
+        let ladder = [
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.2",
+            "1.0.0-beta.11",
+            "1.0.0-rc.1",
+            "1.0.0",
+        ];
+        for w in ladder.windows(2) {
+            assert!(p(w[0]) < p(w[1]), "{} < {}", w[0], w[1]);
+        }
+        assert!(p("1.0.0-rc.9") < p("1.0.0-rc.10"));
     }
 
     #[test]

@@ -1,0 +1,30 @@
+# syntax=docker/dockerfile:1.7
+#
+# The scheduled fleet updater: caretaker-pins + caretaker-toolchain + caretakers-bump + the script
+# that runs them. The runtime is the Rust image itself (not distroless) because `cargo metadata`
+# and `cargo update -p … --precise …` are how the tools read and refresh a lockfile.
+#
+#   docker build -f Dockerfile.fleet-update -t caretaker-fleet-update .
+#
+# ARG RUST_VERSION is a pin `caretaker-toolchain` keeps in step with rust-toolchain.toml.
+ARG RUST_VERSION=1.88.0
+
+FROM rust:${RUST_VERSION} AS builder
+WORKDIR /build
+COPY . .
+RUN cargo build --release --locked \
+      -p caretaker-datasource --bin caretaker-pins --bin caretaker-toolchain \
+      -p caretaker-bump
+
+FROM rust:${RUST_VERSION}-slim AS runtime
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates curl openssh-client \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 65532 --create-home --home-dir /work --shell /usr/sbin/nologin caretaker
+COPY --from=builder /build/target/release/caretaker-pins /build/target/release/caretaker-toolchain \
+     /build/target/release/caretakers-bump /usr/local/bin/
+COPY scripts/fleet-update.sh scripts/fleet-update-job.sh /usr/local/bin/
+USER 65532:65532
+WORKDIR /work
+ENV HOME=/work CARGO_HOME=/work/.cargo CARETAKERS_BUMP_NO_SIGN=1
+ENTRYPOINT ["/usr/local/bin/fleet-update-job.sh"]

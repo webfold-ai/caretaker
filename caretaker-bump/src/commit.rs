@@ -16,6 +16,10 @@ pub enum CommitKind {
     Fix,
     Performance,
     Refactor,
+    /// A dependency update: `chore(deps)`, `build(deps)` or `deps(...)`. It changes what the crate
+    /// builds against, so it is a release (patch) even though its type is a "chore" — without this
+    /// a dependency bump never produced a version and downstream pins could not follow it.
+    Dependencies,
     /// Any other conventional-commit type (docs / chore / test /
     /// ci / build / style / revert / custom).
     Other,
@@ -75,7 +79,18 @@ impl ConventionalCommit {
         } else {
             (prefix, None)
         };
-        let kind = CommitKind::from_str(kind_str);
+        let mut kind = CommitKind::from_str(kind_str);
+        let type_lower = kind_str.to_ascii_lowercase();
+        let dependency_scope = scope
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("deps") || s.eq_ignore_ascii_case("dependencies"));
+        // `chore(deps)` / `build(deps)` are dependency updates; so is the type `deps` itself.
+        // `ci(deps)` (a workflow action bump) and `docs(deps)` are not: they change nothing the
+        // crate builds against.
+        let dependency_type = matches!(type_lower.as_str(), "chore" | "build");
+        if kind == CommitKind::Other && (type_lower == "deps" || (dependency_type && dependency_scope)) {
+            kind = CommitKind::Dependencies;
+        }
         let sha = sha.to_owned();
         Some(Self {
             kind,
