@@ -42,8 +42,13 @@ for repo in "${repos[@]}"; do
   fi
 
   # `check` exits 1 when something is stale, 2 when only unreachable, 0 when current.
-  "$PINS" check --root "$repo" $prefer >/dev/null 2>&1; status=$?
-  if [ "$status" -eq 1 ]; then
+  checkout="$("$PINS" check --root "$repo" $prefer 2>&1)"; status=$?
+  if [ "$status" -eq 2 ]; then
+    # Nothing stale that we could read, but a remote could not be read: a failed run, not a clean one.
+    echo "   a git dependency is unreachable (auth, deleted repo or network); not checked:"
+    printf '%s\n' "$checkout" | sed 's/^/     /'
+    failed=1
+  elif [ "$status" -eq 1 ]; then
     "$PINS" apply --root "$repo" $prefer --update-lock --commit || { echo "   pin update failed"; failed=1; continue; }
   elif [ "$status" -ge 3 ]; then
     echo "   could not read the manifests"; failed=1; continue

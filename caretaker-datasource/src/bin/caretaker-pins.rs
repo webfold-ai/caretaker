@@ -374,6 +374,9 @@ fn refuse_staged_work(plan: &[(GitPin, Verdict)]) -> Result<(), String> {
         }
     }
     for repo in repos {
+        // `git commit --only <files>` commits the whole of each file, so anything uncommitted in
+        // the manifests or the lockfile (staged or not) would ride along under a generated message.
+        // Staged changes anywhere in the index are refused too.
         let staged = Command::new("git")
             .current_dir(&repo)
             .args(["diff", "--cached", "--quiet"])
@@ -383,6 +386,26 @@ fn refuse_staged_work(plan: &[(GitPin, Verdict)]) -> Result<(), String> {
             return Err(format!(
                 "{} has staged changes; commit or unstage them first (nothing was modified)",
                 repo.display()
+            ));
+        }
+        let mut files: BTreeSet<PathBuf> = BTreeSet::new();
+        for (pin, v) in plan {
+            if matches!(v, Verdict::Stale { .. }) && toplevel(&pin.manifest)? == repo {
+                files.insert(pin.manifest.clone());
+                if let Some(dir) = pin.manifest.parent() {
+                    files.insert(dir.join("Cargo.lock"));
+                }
+            }
+        }
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&repo).args(["status", "--porcelain", "--"]);
+        cmd.args(&files);
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        if !out.stdout.is_empty() {
+            return Err(format!(
+                "{} has uncommitted edits in files this commit would include:\n{}(nothing was modified)",
+                repo.display(),
+                String::from_utf8_lossy(&out.stdout)
             ));
         }
     }
