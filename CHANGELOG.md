@@ -1,4 +1,33 @@
 # Changelog
+
+## [0.4.0] - 2026-11-13
+
+First release from a single line of history: `main` (hardening, forgemark, QA checks) and the former
+`caretaker/init` integration branch (relicense, Nix layer, bindings, pin tracking) are merged and
+`main` is the default branch.
+
+### Features
+
+- **caretaker-bindings:** the fleet's language-bindings standard (#12, #13)
+- **nix:** the reusable half of `tas-nix-build` as a flake any repository can take as one input (#9)
+- **datasource, bump:** keep git dependency pins and compiler pins current, and make every change a release (#16)
+- **qa:** caretaker as lifecycle owner for QA checks: visual regression, a11y, web security (#5)
+- **evidence:** forgemark projects forge-transport runs onto the evidence stream (#4)
+
+### Security and CI
+
+- pin every GitHub Action by SHA, add gitleaks, unfilter supply-chain checks (#2)
+- **forge:** the webhook handler fails closed on shared secrets under 32 bytes, with negative HMAC tests
+
+### Licence and publication
+
+- relicensed to Apache-2.0 (#8); public-release preparation with GitHub-only dependencies and no internal references (#10)
+
+### Chores
+
+- drop the unused `hashtrinity` workspace dependency (#15)
+- serialise the process-global evidence-sink tests (#3); gitignore agent scratch (#7); docs (#11)
+- rustfmt and clippy (`-D warnings`) clean across the merged workspace
 ## [0.3.0] - 2026-10-03
 
 ### Features

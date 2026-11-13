@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "caretaker-bump",
  "caretaker-cargo",
@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-bindings"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -589,7 +589,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-bump"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-cargo"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-dashboard"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-datasource"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -687,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-domain"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "caretaker-evidence",
  "chrono",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-emit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-forge"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-forge-gitea"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-forge-github"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-forge-gitlab"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-harness"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hex",
  "serde",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-inventory"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "caretaker-cargo",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-merge"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "caretaker-domain",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-ossf"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "caretaker-domain",
  "caretaker-evidence",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-planner"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "caretaker-cargo",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-policy"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "caretaker-cargo",
  "caretaker-domain",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-review"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "caretaker-domain",
  "caretaker-forge",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-reviewd"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-verification"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "caretaker-cargo",
@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "caretaker-worker"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "caretaker-cargo",
@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "caretakerctl"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1038,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "caretakerd"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
