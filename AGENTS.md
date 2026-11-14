@@ -1,3 +1,19 @@
+
+**Mechanical gates (`caretakerctl verify`, `caretaker-verification::gates`).** These run inside the
+`rust-fast` / `rust-standard` profiles and cannot be waived: there is no flag, allow-list or `--skip`.
+A gate that cannot establish its answer (no `origin`, no network, a timeout, an unsupported command)
+is **Failed**, never a pass and never a silent skip.
+
+| Gate (`ProfileCommand`) | Profile | Fails when |
+|---|---|---|
+| `Pins` | `rust-fast`, first | a git pin is behind its remote's default tip or on a leftover work branch; a remote is unreachable; `Cargo.lock` holds more than one commit of one git source. Fix: `caretaker-pins apply --update-lock` |
+| `BaseFresh` | `rust-fast`, second | `git fetch --quiet origin` fails, or the base tip (`CARETAKER_BASE`, else `origin/HEAD`, `origin/main`, `origin/master`) is not an ancestor of `HEAD`. Fix: `git rebase origin/main` (the message gives the exact command and the commits-behind count) |
+| `NoRegression` | `rust-standard`, last | a test that passed at the base commit fails, is `#[ignore]`d or disappears at `HEAD`; a new test fails; `HEAD` does not compile. The base is built in a worktree under `.caretaker/base-worktree`. When `HEAD` is the base and the tree is clean it passes vacuously and says `VACUOUS` |
+
+**A dependency bump that breaks tests is fixed, not shipped and not handed back as a question.**
+Regression is a catastrophic failure; `NoRegression` is the mechanical form of that rule. Do not run the
+suite with `--quiet` under it: the gate compares libtest's `test … ok` lines and refuses output it
+cannot reconcile with libtest's own totals.
 # caretaker — agent rules
 
 This file is the **only** AGENTS.md that controls the whole `caretaker` workspace.
@@ -63,6 +79,22 @@ over-ride convention everywhere else.
 | `cargo clippy --workspace --all-targets -- -D warnings` | Yes |
 | `cargo test --workspace --quiet` | Yes |
 | `cargo deny check advisories` | Yes |
+
+**Mechanical gates (`caretakerctl verify`, `caretaker-verification::gates`).** These run inside the
+`rust-fast` / `rust-standard` profiles and cannot be waived: there is no flag, allow-list or `--skip`.
+A gate that cannot establish its answer (no `origin`, no network, a timeout, an unsupported command)
+is **Failed**, never a pass and never a silent skip.
+
+| Gate (`ProfileCommand`) | Profile | Fails when |
+|---|---|---|
+| `Pins` | `rust-fast`, first | a git pin is behind its remote's default tip or on a leftover work branch; a remote is unreachable; `Cargo.lock` holds more than one commit of one git source. Fix: `caretaker-pins apply --update-lock` |
+| `BaseFresh` | `rust-fast`, second | `git fetch --quiet origin` fails, or the base tip (`CARETAKER_BASE`, else `origin/HEAD`, `origin/main`, `origin/master`) is not an ancestor of `HEAD`. Fix: `git rebase origin/main` (the message gives the exact command and the commits-behind count) |
+| `NoRegression` | `rust-standard`, last | a test that passed at the base commit fails, is `#[ignore]`d or disappears at `HEAD`; a new test fails; `HEAD` does not compile. The base is built in a worktree under `.caretaker/base-worktree`. When `HEAD` is the base and the tree is clean it passes vacuously and says `VACUOUS` |
+
+**A dependency bump that breaks tests is fixed, not shipped and not handed back as a question.**
+Regression is a catastrophic failure; `NoRegression` is the mechanical form of that rule. Do not run
+the suite with `--quiet` under it: the gate compares libtest's `test … ok` lines and refuses output it
+cannot reconcile with libtest's own totals.
 
 **Regression (test recursion).** `benchmarks/collect_evidence.sh` runs
 `cargo test --workspace`, which ran the `scripts_emit_compatible_jsonl` test, which

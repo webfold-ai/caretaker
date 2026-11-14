@@ -86,6 +86,13 @@ pub enum EvidenceKind {
     AccessibilityAudit,
     /// Passive web-security scan (`QaKind::WebSecurityScan`).
     WebSecurityScan,
+    /// Git dependency pins: none stale, none unreachable, one copy of every git source
+    /// (`caretaker-pins check`).
+    PinFreshness,
+    /// The work is built on the current tip of the base branch (`git fetch` + ancestry).
+    BaseFreshness,
+    /// No test that passed at the base commit fails, is ignored or disappears at HEAD.
+    RegressionCheck,
 }
 
 /// The status of an evidence run. `Failed` ≠ `InfrastructureError`.

@@ -46,3 +46,6 @@ __pycache__/
 *.pyc
 *.log
 
+
+# caretaker verification gates: base worktree, test logs, fixtures (never /tmp)
+.caretaker/
