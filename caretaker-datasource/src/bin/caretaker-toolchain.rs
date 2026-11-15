@@ -71,29 +71,6 @@ fn main() -> ExitCode {
     }
 }
 
-fn graph_need(root: &Path) -> Option<Rustc> {
-    if !root.join("Cargo.toml").is_file() {
-        return None;
-    }
-    // `--locked` keeps the lockfile exactly as it is; fall back to `--offline` for a registry cache.
-    for extra in [&["--locked"][..], &["--locked", "--offline"][..]] {
-        let out = Command::new("cargo")
-            .current_dir(root)
-            .args(["metadata", "--format-version", "1"])
-            .args(extra)
-            .output()
-            .ok()?;
-        if out.status.success() {
-            return tc::needed_from_metadata(&String::from_utf8_lossy(&out.stdout));
-        }
-    }
-    eprintln!(
-        "warning: {}: could not read the dependency graph; MSRV is not checked",
-        root.display()
-    );
-    None
-}
-
 fn fetch_latest() -> Result<Rustc, String> {
     let out = Command::new("curl")
         .args([
@@ -121,7 +98,17 @@ fn plans(c: &Common) -> Result<Vec<(PathBuf, Option<Plan>)>, String> {
     for r in &roots {
         let r = r.canonicalize().map_err(|e| format!("{}: {e}", r.display()))?;
         let sites = tc::scan_tree(&r);
-        let need = if c.no_graph { None } else { graph_need(&r) };
+        let need = if c.no_graph {
+            None
+        } else {
+            tc::graph_need(&r).unwrap_or_else(|why| {
+                eprintln!(
+                    "warning: {}: could not read the dependency graph ({why}); MSRV and the graph's need are NOT checked",
+                    r.display()
+                );
+                None
+            })
+        };
         scanned.push((r, sites, need));
     }
     let mut policy = match (&c.channel, c.latest) {
@@ -157,6 +144,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
     };
     let plans = plans(&common)?;
     let mut changes = 0;
+    let mut unresolved = 0;
     for (root, plan) in &plans {
         let Some(plan) = plan else {
             println!(
@@ -172,15 +160,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             plan.needed
                 .map_or(String::new(), |n| format!(" (graph needs {n})"))
         );
-        for (s, a) in &plan.actions {
-            let rel = s.file.strip_prefix(root).unwrap_or(&s.file).display().to_string();
-            match a {
-                Action::Current => {}
-                Action::Floating => println!("  {rel}: {:?} is a floating channel; not rewritten", s.text),
-                Action::Set(v) => println!("  {rel}: {} -> {v}", s.text),
-            }
+        for l in plan.report(root) {
+            println!("  {l}");
         }
-        changes += plan.changes();
+        changes += plan.changes() + plan.unresolved();
+        unresolved += plan.unresolved();
     }
     if !apply {
         if common.json {
@@ -191,6 +175,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         "root": r,
                         "target": p.as_ref().map(|p| p.target.to_string()),
                         "changes": p.as_ref().map_or(0, Plan::changes),
+                        "unresolved": p.as_ref().map_or(0, Plan::unresolved),
                     })
                 })
                 .collect();
@@ -251,6 +236,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             args.extend(written.iter().map(|f| f.display().to_string()));
             git(root, &args)?;
         }
+    }
+    if unresolved > 0 {
+        eprintln!("{unresolved} site(s) below the target could not be rewritten (digest-pinned images)");
+        return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)
 }
