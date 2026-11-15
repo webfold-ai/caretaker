@@ -46,6 +46,9 @@ caretaker/                       # workspace root (this file)
 ├── caretaker-review/             # diff-pinned Syndesi review adapter + worker client
 ├── caretaker-reviewd/            # isolated internal review worker service
 ├── caretaker-dashboard/          # web dashboard (axum)
+├── caretaker-spbench/            # benchmark runner + statistics + tiny-bench style baselines (was Ptyktos/spbench)
+├── caretaker-profile/            # frame profiler: scopes, flamegraph, HTTP viewer (puffin capability)
+├── caretaker-chaos/              # TCP chaos proxy + external-target fault kinds (was Ptyktos/faultbox)
 ├── migrations/                   # SQLx migrations
 ├── examples/                     # minimal TOML config + policy bundle
 └── docs/                         # architecture, capability-map, plan-format, security-policy

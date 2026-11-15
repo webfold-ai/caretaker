@@ -179,7 +179,7 @@ nightly:codspeed:
   interruptible: true
   timeout: 30m
   script:
-    - cargo install --locked spbench
+    - cargo install --locked --path caretaker-spbench
     - ./benchmarks/spbench_evidence.sh
     - ./benchmarks/spbench_slo_gate.sh
   artifacts:
