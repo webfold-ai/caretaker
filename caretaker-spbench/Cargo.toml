@@ -1,0 +1,38 @@
+[package]
+name = "spbench"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Benchmark runner + sangdb storage + eBPF observation — subsumes CodSpeed"
+
+# An empty `[workspace]` table stops cargo from walking up to the
+# project-root `Cargo.toml` (an unrelated aim-* workspace) and reporting
+# spbench as a phantom member. spbench is a standalone crate.
+[workspace]
+
+[features]
+default = []
+# GitHub check-run publishing is optional because the current Bedrock tree does
+# not expose the historical OpenAPI connector surface on its public API.
+github = []
+
+[dependencies]
+hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "2c36b995c82c073c71df7c28b14c62665d62cbf0", features = ["codec", "base64", "syntax"] }
+# Use the checked-out current Bedrock workspace when this ecosystem is present.
+# Set SPBENCH_BEDROCK_GIT=1 to resolve the public Git source in a clean
+# standalone checkout instead.
+bedrock = { git = "https://github.com/Ptyktos/bedrock" }
+tokio = { version = "1", default-features = false, features = ["net", "time", "io-util", "rt", "rt-multi-thread", "macros"] }
+# GitHub App JWT (RS256): `rsa`+`sha2` stay — hashtrinity-crypto has RSA PKCS#1v1.5 *verify*
+# only (`rsa_pkcs1_sha256_verify`), not signing, and `rsa::pkcs1v15::SigningKey<D>` is coupled
+# to RustCrypto's `Digest` trait so the `sha2::Sha256` here can't be split out independently —
+# a real, named gap (RSA private-key signing), not a wiring one. Webhook HMAC-SHA256 + base64
+# ARE hashtrinity-crypto/hashtrinity now (`hmac_sha256_hex`, `b64u`).
+rsa = "0.9"
+sha2 = { version = "0.10", features = ["oid"] }
+rand = "0.8"
+# guardfold — the split-conformal admission guard. Path dep: the gitlab
+# mirror doesn't publish guardfold yet, same access-gating the other
+# substrate crates had before the standalone extraction.
+guardfold = { path = "/home/ctown/projects/guardfold", default-features = false }
+

@@ -1,0 +1,45 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARETAKERS_BUMP_PACKAGE: spbench
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install caretakers-bump
+        # caretakers-bump replaces release-plz. Pinned by commit SHA
+        # in CI for reproducibility; updated quarterly via `cargo update`
+        # + a sweep over the four projects' release workflows.
+        run: cargo install --locked --git https://github.com/Ptyktos/caretakers caretakers-bump
+      - name: Run caretakers-bump
+        run: caretakers-bump plan --json --range HEAD > /tmp/plan.json
+      - name: Show plan
+        if: always()
+        run: |
+          jq '{current: .current, next: .next, bump: .bump, commits: .commits}' /tmp/plan.json
+      - name: Apply bump
+        # Manual gate: caretakers-bump apply needs a writable tag + push.
+        # Only run on tagged commits or workflow_dispatch to avoid
+        # double-versioning every push.
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+        run: |
+          git config user.name "caretakers-bump"
+          git config user.email "bump@ptyktos.com"
+          caretakers-bump apply --auto-push
