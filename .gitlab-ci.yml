@@ -26,9 +26,9 @@ stages:
   - full        # nightly
   - release     # tag-driven
 
-# Default image: rust:1.88 to match the workspace's MSRV.
+# Default image: rust:1.89 to match the workspace's MSRV.
 default:
-  image: rust:1.88
+  image: rust:1.89
   tags: [caretaker-runner]   # GitLab runner-tag pinned at our hosts
   # Cache the cargo target dir between jobs. Cache key is the
   # Cargo.lock checksum, so a dep update invalidates caches safely.

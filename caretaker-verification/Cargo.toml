@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 caretaker-domain = { path = "../caretaker-domain" }
 caretaker-cargo = { path = "../caretaker-cargo" }
+caretaker-datasource = { path = "../caretaker-datasource" }
 
 serde = { workspace = true }
 serde_json = { workspace = true }

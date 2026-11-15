@@ -1,3 +1,19 @@
+
+**Mechanical gates (`caretakerctl verify`, `caretaker-verification::gates`).** These run inside the
+`rust-fast` / `rust-standard` profiles and cannot be waived: there is no flag, allow-list or `--skip`.
+A gate that cannot establish its answer (no `origin`, no network, a timeout, an unsupported command)
+is **Failed**, never a pass and never a silent skip.
+
+| Gate (`ProfileCommand`) | Profile | Fails when |
+|---|---|---|
+| `Pins` | `rust-fast`, first | a git pin is behind its remote's default tip or on a leftover work branch; a remote is unreachable; `Cargo.lock` holds more than one commit of one git source. Fix: `caretaker-pins apply --update-lock` |
+| `BaseFresh` | `rust-fast`, second | `git fetch --quiet origin` fails, or the base tip (`CARETAKER_BASE`, else `origin/HEAD`, `origin/main`, `origin/master`) is not an ancestor of `HEAD`. Fix: `git rebase origin/main` (the message gives the exact command and the commits-behind count) |
+| `NoRegression` | `rust-standard`, last | a test that passed at the base commit fails, is `#[ignore]`d or disappears at `HEAD`; a new test fails; `HEAD` does not compile. The base is built in a worktree under `.caretaker/base-worktree`. When `HEAD` is the base and the tree is clean it passes vacuously and says `VACUOUS` |
+
+**A dependency bump that breaks tests is fixed, not shipped and not handed back as a question.**
+Regression is a catastrophic failure; `NoRegression` is the mechanical form of that rule. Do not run the
+suite with `--quiet` under it: the gate compares libtest's `test … ok` lines and refuses output it
+cannot reconcile with libtest's own totals.
 # caretaker — agent rules
 
 This file is the **only** AGENTS.md that controls the whole `caretaker` workspace.
@@ -6,13 +22,13 @@ over-ride convention everywhere else.
 
 ## Workspace conventions
 
-- **Edition 2021, MSRV 1.81.** All members pin `version.workspace = true`,
+- **Edition 2021, MSRV 1.89.** All members pin `version.workspace = true`,
   `edition.workspace = true`, `rust-version.workspace = true`.
-- **Ptyktos.* dependency style.** `sangsec`, `sangdb`, `hashtrinity` and the rest come from
-  `git = https://github.com/Ptyktos/…` (pin a `rev`). Do **not** mix git and path
+- **webfold-ai dependency style.** `sangsec` (the `talon` repo), `telos-policy` and the rest come from
+  `git = https://github.com/webfold-ai/…` (pin a full-sha `rev`). Do **not** mix git and path
   sources for the same crate — Cargo would compile two copies. (A `rev` source and a `branch`
   source of the same repository are also two sources; `Cargo.lock` shows which crates still
-  compile a second `hashtrinity` because an upstream pins a different rev.)
+  compile a second copy of a shared crate because an upstream pins a different rev.)
 - **No `unsafe`.** Anywhere. Every safe alternative is acceptable.
 - **No `unwrap`/`expect` in production code.** Library code returns `Result<T, …>`;
   binary code may `expect`. Tests may `unwrap`. Library code may `unwrap` in
@@ -48,8 +64,8 @@ over-ride convention everywhere else.
 ## Ptyktos rung alignment
 
 - **Inference and training are not the work here.** Reuse existing Ptyktos primitives
-  rather than re-deriving them — `sangsec` for detection, `hashtrinity` for crypto /
-  encoding, `sangdb` for the long-term store. Do not import fold/fold/* primitives
+  rather than re-deriving them — `sangsec` for detection, apeiron / wirefold for crypto /
+  maps / encoding. Do not import fold/fold/* primitives
   that pull the ML stack into this binary.
 - **No Python glue.** Service plane stays Rust; Python tooling (if ever) is a
   one-shot caller that delegates to the daemon HTTP API.
@@ -63,6 +79,23 @@ over-ride convention everywhere else.
 | `cargo clippy --workspace --all-targets -- -D warnings` | Yes |
 | `cargo test --workspace --quiet` | Yes |
 | `cargo deny check advisories` | Yes |
+| `caretakerctl verify --profile toolchain` (or `caretaker-toolchain check`) | Yes, for any repo that names a Rust compiler outside `Cargo.toml` (Dockerfile, flake, workflow) |
+
+**Mechanical gates (`caretakerctl verify`, `caretaker-verification::gates`).** These run inside the
+`rust-fast` / `rust-standard` profiles and cannot be waived: there is no flag, allow-list or `--skip`.
+A gate that cannot establish its answer (no `origin`, no network, a timeout, an unsupported command)
+is **Failed**, never a pass and never a silent skip.
+
+| Gate (`ProfileCommand`) | Profile | Fails when |
+|---|---|---|
+| `Pins` | `rust-fast`, first | a git pin is behind its remote's default tip or on a leftover work branch; a remote is unreachable; `Cargo.lock` holds more than one commit of one git source. Fix: `caretaker-pins apply --update-lock` |
+| `BaseFresh` | `rust-fast`, second | `git fetch --quiet origin` fails, or the base tip (`CARETAKER_BASE`, else `origin/HEAD`, `origin/main`, `origin/master`) is not an ancestor of `HEAD`. Fix: `git rebase origin/main` (the message gives the exact command and the commits-behind count) |
+| `NoRegression` | `rust-standard`, last | a test that passed at the base commit fails, is `#[ignore]`d or disappears at `HEAD`; a new test fails; `HEAD` does not compile. The base is built in a worktree under `.caretaker/base-worktree`. When `HEAD` is the base and the tree is clean it passes vacuously and says `VACUOUS` |
+
+**A dependency bump that breaks tests is fixed, not shipped and not handed back as a question.**
+Regression is a catastrophic failure; `NoRegression` is the mechanical form of that rule. Do not run
+the suite with `--quiet` under it: the gate compares libtest's `test … ok` lines and refuses output it
+cannot reconcile with libtest's own totals.
 
 **Regression (test recursion).** `benchmarks/collect_evidence.sh` runs
 `cargo test --workspace`, which ran the `scripts_emit_compatible_jsonl` test, which
