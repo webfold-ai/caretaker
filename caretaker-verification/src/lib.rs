@@ -131,6 +131,37 @@ impl VerificationProfile {
         }
     }
 
+    /// The goldfish review-loop record validates.
+    pub fn review_loop() -> Self {
+        Self {
+            id: ProfileId::new("review-loop".to_owned()),
+            description: "a goldfish review loop: fresh read-only reviewers that saw only the draft"
+                .to_owned(),
+            commands: vec![ProfileCommand::ReviewLoop { input: None }],
+        }
+    }
+
+    /// A source-first security audit: findings and coverage ledger both validate.
+    pub fn security_audit() -> Self {
+        Self {
+            id: ProfileId::new("security-audit".to_owned()),
+            description: "findings.json and coverage-ledger.json both validate".to_owned(),
+            commands: vec![
+                ProfileCommand::SecurityFindings { input: None },
+                ProfileCommand::CoverageLedger { input: None },
+            ],
+        }
+    }
+
+    /// The build box compiles through sccache with a capped local disk cache.
+    pub fn build_box() -> Self {
+        Self {
+            id: ProfileId::new("build-box".to_owned()),
+            description: "sccache RUSTC_WRAPPER with a capped local disk cache".to_owned(),
+            commands: vec![ProfileCommand::BuildBox],
+        }
+    }
+
     pub fn rust_library_release() -> Self {
         let mut p = Self::rust_standard();
         p.id = ProfileId::new("rust-library-release".to_owned());
@@ -169,6 +200,27 @@ pub enum ProfileCommand {
     /// are consistent and not below what the locked graph needs. Fails on any pending change;
     /// `caretaker-toolchain apply` fixes it. See [`caretaker_datasource::toolchain`].
     Toolchain,
+    /// Gate: the record of a goldfish review loop validates (`caretaker-gate review-loop`).
+    /// `input` defaults to `.caretaker/review-loop.json` in the checkout; a missing file fails.
+    ReviewLoop {
+        #[serde(default)]
+        input: Option<String>,
+    },
+    /// Gate: the security-audit `findings.json` validates (`caretaker-gate findings`).
+    /// `input` defaults to `.caretaker/findings.json`.
+    SecurityFindings {
+        #[serde(default)]
+        input: Option<String>,
+    },
+    /// Gate: the security-audit `coverage-ledger.json` validates (`caretaker-gate ledger`).
+    /// `input` defaults to `.caretaker/coverage-ledger.json`.
+    CoverageLedger {
+        #[serde(default)]
+        input: Option<String>,
+    },
+    /// Gate: this build box compiles through an sccache `RUSTC_WRAPPER` with a capped local disk
+    /// cache (`caretaker-gate build-box`).
+    BuildBox,
     /// A QA check (visual regression, accessibility, web security). Run by
     /// [`Verifier::run_qa`], which needs a [`qa::check::QaCheckContext`];
     /// `run_profile` reports it as an infrastructure error rather than
@@ -593,6 +645,22 @@ impl Verifier {
                 ProfileCommand::Pins => Box::new(gates::pins_gate::PinsDriver::default()),
                 ProfileCommand::BaseFresh => Box::new(gates::base_fresh::BaseFreshDriver::from_env()),
                 ProfileCommand::Toolchain => Box::new(ToolchainDriver),
+                ProfileCommand::ReviewLoop { input } => Box::new(gates::gate_set::GateSetDriver::new(
+                    gates::gate_set::GateSet::ReviewLoop,
+                    input.clone(),
+                )),
+                ProfileCommand::SecurityFindings { input } => Box::new(gates::gate_set::GateSetDriver::new(
+                    gates::gate_set::GateSet::SecurityFindings,
+                    input.clone(),
+                )),
+                ProfileCommand::CoverageLedger { input } => Box::new(gates::gate_set::GateSetDriver::new(
+                    gates::gate_set::GateSet::CoverageLedger,
+                    input.clone(),
+                )),
+                ProfileCommand::BuildBox => Box::new(gates::gate_set::GateSetDriver::new(
+                    gates::gate_set::GateSet::BuildBox,
+                    None,
+                )),
                 ProfileCommand::NoRegression { command } => {
                     Box::new(gates::regression::NoRegressionDriver::new(command.clone()))
                 }
@@ -652,6 +720,26 @@ mod tests {
     }
 
     use caretaker_domain::ProfileId;
+
+    #[test]
+    fn gate_profiles_run_the_gates_and_round_trip() {
+        assert_eq!(
+            VerificationProfile::security_audit().commands,
+            vec![
+                ProfileCommand::SecurityFindings { input: None },
+                ProfileCommand::CoverageLedger { input: None }
+            ]
+        );
+        for (c, j) in [
+            (ProfileCommand::BuildBox, r#"{"kind":"build_box"}"#),
+            (
+                ProfileCommand::ReviewLoop { input: None },
+                r#"{"kind":"review_loop"}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::from_str::<ProfileCommand>(j).unwrap(), c);
+        }
+    }
 
     #[test]
     fn qa_profile_lists_the_three_checks_and_run_profile_never_skips_them() {

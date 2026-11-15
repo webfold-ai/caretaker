@@ -1015,6 +1015,7 @@ dependencies = [
  "caretaker-cargo",
  "caretaker-datasource",
  "caretaker-domain",
+ "caretaker-gates",
  "chrono",
  "hex",
  "once_cell",

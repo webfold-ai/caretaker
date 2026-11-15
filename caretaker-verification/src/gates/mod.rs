@@ -12,9 +12,13 @@
 //!
 //! Every gate that cannot establish its answer (no `origin`, no network, a timeout, a git error)
 //! yields [`EvidenceStatus::Failed`], never a pass and never an error the caller might ignore.
+//! The `caretaker-gates` validators ([`gate_set`]) add `ReviewLoop`, `SecurityFindings`,
+//! `CoverageLedger` and `BuildBox`, each fed by an input file under `.caretaker/` (or a path in the profile).
+//!
 //! There is no waiver flag, no allow-list and no `--skip`: that is the point.
 
 pub mod base_fresh;
+pub mod gate_set;
 pub mod pins_gate;
 pub mod regression;
 #[cfg(test)]

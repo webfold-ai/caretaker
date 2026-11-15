@@ -9,8 +9,8 @@
 //! * [`profile`]: named gate sequences (`review-loop`, `security-audit`, `build-box`).
 //!
 //! Every gate returns a [`GateOutcome`]; the `caretaker-gate` binary turns that into an exit code.
-//! Wiring the outcomes into `caretakerctl verify` is one `GateOutcome -> Evidence` mapping and is
-//! deliberately not done here: the verification crate is being reworked in the open PRs.
+//! `caretaker-verification` maps each outcome to one `Evidence` row (`gates::gate_set`), so
+//! `caretakerctl verify --profile review-loop|security-audit|build-box` runs them.
 
 #![forbid(unsafe_code)]
 

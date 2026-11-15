@@ -101,6 +101,13 @@ enum ProfileArg {
     LibraryRelease,
     /// Only the compiler-consistency gate (`caretaker-toolchain check`).
     Toolchain,
+    /// Only the goldfish review-loop record gate (`.caretaker/review-loop.json`).
+    ReviewLoop,
+    /// The security-audit findings and coverage-ledger gates (`.caretaker/findings.json`,
+    /// `.caretaker/coverage-ledger.json`).
+    SecurityAudit,
+    /// Only the build-box sccache gate.
+    BuildBox,
 }
 
 impl ProfileArg {
@@ -110,6 +117,9 @@ impl ProfileArg {
             Self::Standard => VerificationProfile::rust_standard(),
             Self::LibraryRelease => VerificationProfile::rust_library_release(),
             Self::Toolchain => VerificationProfile::rust_toolchain(),
+            Self::ReviewLoop => VerificationProfile::review_loop(),
+            Self::SecurityAudit => VerificationProfile::security_audit(),
+            Self::BuildBox => VerificationProfile::build_box(),
         }
     }
 }
