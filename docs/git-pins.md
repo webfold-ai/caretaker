@@ -90,8 +90,8 @@ throwaway repositories.
 - A `rev` is compared by prefix against the remote tip. A `rev` that is not at the tip is reported
   stale without checking that it is an ancestor of it, which needs a clone. Put a pin that must stay
   where it is in `--exclude`.
-- Not wired: nothing invokes `fleet-update.sh` on a schedule yet, and `caretakerctl` has no `pins`
-  subcommand.
+- Not wired: nothing invokes `fleet-update.sh` on a schedule yet. `caretakerctl verify` runs the check as
+  its `Pins` gate (see the last section); `caretakerctl` has no standalone `pins` subcommand.
 - Several fleet repositories need `cargo update` credentials to refresh `Cargo.lock`; where that
   fails `--update-lock` warns and leaves the lockfile for the next build.
 
@@ -108,3 +108,24 @@ caretaker-pins sync [--root DIR] [--apply] [--commit]     exit 1 when out of syn
   Cargo build are different programs. `sync` rewrites the `rev=` of every input that matches a locked git
   source (a source locked at two commits is left alone) and runs `nix flake lock`.
 * `--commit` makes one `build(deps): …` commit (a patch release under `caretakers-bump`).
+
+## `caretakerctl verify` — the pin gate cannot be waived
+
+`caretakerctl verify` (profiles `fast` and `standard`) runs three gates from `caretaker-verification`.
+They exist because agents repeatedly developed against outdated pins and bases, ended up with two copies of
+one git crate in a graph, and, when a bump broke tests, handed the decision back instead of fixing it.
+None has a waiver flag, an allow-list or a `--skip`.
+
+| Gate | Runs | Exit/evidence semantics |
+|---|---|---|
+| `Pins` (first) | the library behind `caretaker-pins check` (`pins::audit_tree`: `scan_tree`, `resolve`, `reconcile_with_lock`, `read_lock`, `duplicate_git_sources`) over the workdir, plus `<workdir>/Cargo.lock` | `Failed` when any pin is stale (exit `1` of `check`), a remote is unreachable (`2`), or one git source resolves at more than one commit (`4`). An unreadable manifest or lockfile (`3`) is also `Failed`. The summary names each pin and source and prints `caretaker-pins apply --update-lock`. A *held* pin does not fail (it cannot move before another crate does); it is listed. |
+| `BaseFresh` (second) | `git fetch --quiet origin`, then `git merge-base --is-ancestor <base> HEAD` | `Failed` unless the base tip is an ancestor of `HEAD`. The base is `$CARETAKER_BASE`, else `refs/remotes/origin/HEAD`, else `origin/main`, else `origin/master`; a named base that does not exist is an error, never a fallback. The summary gives the commits-behind count and `git rebase <base>`. No `origin`, no network, no base ref: `Failed`. |
+| `NoRegression` (last of `standard`) | the test command (default `cargo test --workspace --all-features --no-fail-fast`) at the merge-base commit, in a worktree under `.caretaker/base-worktree`, and at `HEAD` | `Failed` when a test that passed at the base fails, is ignored or is removed at `HEAD`, when a new test fails, when `HEAD` does not compile, or when the output cannot be reconciled with libtest's own totals (`--quiet`). Tests that already failed at the base and still do are listed, not blamed. Base equal to `HEAD` with a clean tree passes and says `VACUOUS`. |
+
+A profile command that has no driver in the running build (`Other`) is `Failed` with `not run: …`; it is
+no longer skipped. `caretakerctl verify` exits non-zero for any evidence that is not a pass (failed,
+timed out, infrastructure error), and `--timeout-secs` (default 3600) bounds each cargo run.
+
+Not covered: a floating `branch =` pin whose `Cargo.lock` commit is behind the branch tip is `caretaker-pins
+sync`'s concern, and the `Pins` gate does not check it. A `rev` is still compared by prefix against the
+remote tip, as above.

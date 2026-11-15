@@ -31,10 +31,9 @@ use url::Url;
 use caretaker_domain::{
     digest::Digest,
     evaluation::EvaluationSubject,
-    evidence::EvidenceStatus,
     identifier::{GitSha, PatchId, RepositoryId},
 };
-use caretaker_verification::{VerificationProfile, Verifier};
+use caretaker_verification::{RunnerOptions, VerificationProfile, Verifier};
 
 #[derive(Debug, Parser)]
 #[command(name = "caretakerctl", about = "caretaker operator CLI", version)]
@@ -88,6 +87,10 @@ enum Cmd {
         /// Write the evidence records as JSON to this path (in addition to stdout).
         #[arg(long)]
         json_out: Option<PathBuf>,
+        /// Longest any single cargo/test run may take, in seconds. The regression gate builds and
+        /// runs the whole suite twice (base and HEAD), so this is generous by default.
+        #[arg(long, default_value_t = 3600)]
+        timeout_secs: u64,
     },
 }
 
@@ -96,6 +99,8 @@ enum ProfileArg {
     Fast,
     Standard,
     LibraryRelease,
+    /// Only the compiler-consistency gate (`caretaker-toolchain check`).
+    Toolchain,
 }
 
 impl ProfileArg {
@@ -104,6 +109,7 @@ impl ProfileArg {
             Self::Fast => VerificationProfile::rust_fast(),
             Self::Standard => VerificationProfile::rust_standard(),
             Self::LibraryRelease => VerificationProfile::rust_library_release(),
+            Self::Toolchain => VerificationProfile::rust_toolchain(),
         }
     }
 }
@@ -261,7 +267,8 @@ fn main() -> Result<()> {
             workdir,
             profile,
             json_out,
-        } => rt.block_on(verify(&workdir, profile, json_out.as_deref())),
+            timeout_secs,
+        } => rt.block_on(verify(&workdir, profile, json_out.as_deref(), timeout_secs)),
     }
 }
 
@@ -353,6 +360,7 @@ async fn verify(
     workdir: &std::path::Path,
     profile: ProfileArg,
     json_out: Option<&std::path::Path>,
+    timeout_secs: u64,
 ) -> Result<()> {
     let workdir = workdir
         .canonicalize()
@@ -379,7 +387,10 @@ async fn verify(
         subject.head_sha.as_str()
     );
 
-    let verifier = Verifier::default();
+    let verifier = Verifier::new(RunnerOptions {
+        timeout: std::time::Duration::from_secs(timeout_secs),
+        ..RunnerOptions::default()
+    });
     let evidence = verifier
         .run_profile(&subject, &profile, &workdir)
         .await
@@ -389,7 +400,9 @@ async fn verify(
     let records: Vec<VerifyRecord> = evidence
         .iter()
         .map(|ev| {
-            if ev.status == EvidenceStatus::Failed {
+            // Anything that is not a pass fails the run: a timeout, an infrastructure error or a
+            // gate that could not run must never read as green.
+            if !ev.status.counts_as_passed() {
                 failed = true;
             }
             println!("  [{:?}] {:?}: {}", ev.kind, ev.status, ev.summary);

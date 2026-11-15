@@ -9,7 +9,7 @@ is a separate Rust workspace and is excluded from caretaker's workspace build.
 Invokr runs against PostgreSQL with `pg_cron`. Its API and worker must be
 deployed together. Caretaker calls its documented HTTP API to create CRON
 jobs; this avoids the generated Rust SDK's newer Smithy dependency versions,
-which exceed caretaker's Rust 1.88 toolchain.
+which exceed caretaker's Rust 1.89 toolchain.
 
 Register an HTTP endpoint in the Invokr organization/workspace for each job
 name before scheduling:
