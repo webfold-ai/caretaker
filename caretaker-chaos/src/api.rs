@@ -4,7 +4,7 @@
 //! GET    /version
 //! GET    /proxies                      POST /proxies   {name, listen, upstream}
 //! GET    /proxies/:name                DELETE /proxies/:name
-//! GET    /proxies/:name/toxics         POST /proxies/:name/toxics   {type, attributes, toxicity, name?}
+//! GET    /proxies/:name/toxics         POST /proxies/:name/toxics   {type, attributes, toxicity, name?}   (name defaults to the type, as in toxiproxy)
 //! DELETE /proxies/:name/toxics/:toxic
 //! ```
 //!
@@ -157,7 +157,11 @@ async fn create_proxy(State(s): State<ApiState>, body: String) -> Response {
 
 async fn delete_proxy(State(s): State<ApiState>, Path(name): Path<String>) -> Response {
     match s.registry.remove(&name).await {
-        Some(_) => StatusCode::NO_CONTENT.into_response(),
+        Some(proxy) => {
+            // Free the port and drop live connections; removing the registry entry alone left it serving.
+            proxy.shutdown();
+            StatusCode::NO_CONTENT.into_response()
+        }
         None => fail(ChaosError::ProxyNotFound(name)),
     }
 }
@@ -190,7 +194,7 @@ async fn add_toxic(State(s): State<ApiState>, Path(name): Path<String>, body: St
         let name = v
             .get("name")
             .and_then(Value::as_str)
-            .map_or_else(|| format!("{type_}-{}", uuid::Uuid::new_v4()), str::to_owned);
+            .map_or_else(|| type_.clone(), str::to_owned);
         let toxic = Toxic {
             name,
             kind,

@@ -45,6 +45,7 @@ pub struct Proxy {
     pub spec: ProxySpec,
     pub stats: ProxyStats,
     toxics: RwLock<HashMap<String, Toxic>>,
+    stop: tokio::sync::watch::Sender<bool>,
 }
 
 impl Proxy {
@@ -53,6 +54,7 @@ impl Proxy {
             spec,
             stats: ProxyStats::default(),
             toxics: RwLock::new(HashMap::new()),
+            stop: tokio::sync::watch::channel(false).0,
         }
     }
 
@@ -83,6 +85,11 @@ impl Proxy {
         v
     }
 
+    /// Stop serving: the accept loop ends, the listener closes and in-flight connections are dropped.
+    pub fn shutdown(&self) {
+        self.stop.send_replace(true);
+    }
+
     /// Bind the listen address. Separate from serving so a bind failure can be reported to the caller.
     pub async fn bind(&self) -> Result<TcpListener> {
         let addr: SocketAddr = self
@@ -106,8 +113,10 @@ impl Proxy {
     pub async fn serve_on(self: Arc<Self>, listener: TcpListener) -> Result<()> {
         info!(proxy = %self.spec.name, listen = %self.spec.listen, upstream = %self.spec.upstream, "proxy bound");
         let mut conns = FuturesUnordered::new();
+        let mut stop = self.stop.subscribe();
         loop {
             tokio::select! {
+                _ = stop.wait_for(|stopped| *stopped) => return Ok(()),
                 accepted = listener.accept() => {
                     let (inbound, _) = accepted?;
                     let proxy = Arc::clone(&self);

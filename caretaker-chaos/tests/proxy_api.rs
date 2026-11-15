@@ -120,7 +120,11 @@ async fn latency_toxic_slows_each_direction() {
     let slow = round_trip(port).await.unwrap();
     // 200 ms in each direction.
     assert!(slow >= Duration::from_millis(380), "{slow:?}");
-    assert!(clean < Duration::from_millis(150), "{clean:?}");
+    assert!(
+        slow >= clean + Duration::from_millis(380),
+        "toxic added {:?} over a clean {clean:?}",
+        slow - clean
+    );
 }
 
 #[tokio::test]
@@ -211,7 +215,7 @@ async fn rest_api_creates_a_working_proxy_adds_lists_and_removes_toxics() {
     let r = c.post(format!("{base}/proxies")).json(&json!({"name": "p1", "listen": format!("127.0.0.1:{listen}"), "upstream": format!("127.0.0.1:{upstream}")})).send().await.unwrap();
     assert_eq!(r.status(), 201);
     // The proxy created over REST really forwards.
-    round_trip(listen).await.unwrap();
+    let clean = round_trip(listen).await.unwrap();
 
     let dup = c
         .post(format!("{base}/proxies"))
@@ -241,6 +245,10 @@ async fn rest_api_creates_a_working_proxy_adds_lists_and_removes_toxics() {
     assert_eq!(r.status(), 201);
     let created: Value = r.json().await.unwrap();
     let name = created["name"].as_str().unwrap().to_string();
+    assert_eq!(
+        name, "latency",
+        "unnamed toxics are named after their type, so DELETE .../toxics/latency works"
+    );
     assert_eq!(created["attributes"]["latency_ms"], 250);
 
     let listed: Value = c
@@ -253,7 +261,7 @@ async fn rest_api_creates_a_working_proxy_adds_lists_and_removes_toxics() {
         .unwrap();
     assert_eq!(listed["toxics"].as_array().unwrap().len(), 1);
     assert_eq!(listed["toxics"][0]["kind"], "latency");
-    assert!(round_trip(listen).await.unwrap() >= Duration::from_millis(450));
+    assert!(round_trip(listen).await.unwrap() >= clean + Duration::from_millis(450));
 
     assert_eq!(
         c.post(format!("{base}/proxies/p1/toxics"))
@@ -299,7 +307,11 @@ async fn rest_api_creates_a_working_proxy_adds_lists_and_removes_toxics() {
             .status(),
         404
     );
-    assert!(round_trip(listen).await.unwrap() < Duration::from_millis(150));
+    let healed = round_trip(listen).await.unwrap();
+    assert!(
+        healed < clean + Duration::from_millis(300),
+        "{healed:?} vs clean {clean:?}"
+    );
 }
 
 #[tokio::test]
@@ -325,4 +337,43 @@ async fn auth_layer_distinguishes_missing_wrong_and_scoped_tokens() {
     assert_eq!(get(Some("tok-bad")).await.unwrap().status(), 401);
     assert_eq!(get(Some("tok-ro")).await.unwrap().status(), 403);
     assert_eq!(get(Some("tok-ops")).await.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn deleting_a_proxy_frees_its_port_and_stops_forwarding() {
+    let base = serve_api(router(state())).await;
+    let c = reqwest::Client::new();
+    let upstream = echo_server().await;
+    let listen = free_port().await;
+    let body = json!({"name": "gone", "listen": format!("127.0.0.1:{listen}"), "upstream": format!("127.0.0.1:{upstream}")});
+    assert_eq!(
+        c.post(format!("{base}/proxies"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        201
+    );
+    round_trip(listen).await.unwrap();
+    assert_eq!(
+        c.delete(format!("{base}/proxies/gone"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    // The listener must be closed: connecting fails (poll briefly, the accept loop exits asynchronously).
+    let mut closed = false;
+    for _ in 0..50 {
+        if TcpStream::connect(("127.0.0.1", listen)).await.is_err() {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(closed, "port {listen} still accepts connections after DELETE");
+    // And it can be bound again.
+    TcpListener::bind(("127.0.0.1", listen)).await.unwrap();
 }

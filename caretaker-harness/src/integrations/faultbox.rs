@@ -38,7 +38,7 @@ impl FaultboxEndpoint {
     /// The caller is expected to wire this into a caretaker-harness scenario
     /// via `run_script` — see the example in `tests/data/faultbox_latency_inject.txtar`.
     pub fn attach_latency(&self, proxy: &str, latency_ms: u32, jitter_ms: u32) -> Result<(), FaultboxError> {
-        let body = format!(r#"{{"latency":{latency_ms},"jitter":{jitter_ms}}}"#);
+        let body = format!(r#"{{"type":"latency","attributes":{{"latency":{latency_ms},"jitter":{jitter_ms}}}}}"#);
         let url = format!("{}/proxies/{proxy}/toxics", self.0);
         let out = Command::new("curl")
             .args([
@@ -113,7 +113,7 @@ mod tests {
         // block is one command. So the `\` line-continuations don't
         // actually continue; they're separate commands. We use single-line
         // forms here to keep the test deterministic.
-        let s = "curl -fsS -X POST -d '{\"latency\":100}' http://127.0.0.1:8474/proxies/bench/toxics\n\
+        let s = "curl -fsS -X POST -d '{\"type\":\"latency\",\"attributes\":{\"latency\":100}}' http://127.0.0.1:8474/proxies/bench/toxics\n\
                  ! curl -fsS -X DELETE http://127.0.0.1:8474/proxies/bench/toxics/latency\n";
         let script = parse(s).expect("scenario should parse");
         assert_eq!(script.commands.len(), 2);
