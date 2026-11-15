@@ -23,18 +23,32 @@ FROM ${RUST_IMAGE} AS builder
 
 WORKDIR /build
 
+# sccache (mozilla/sccache, Apache-2.0) as cargo's rustc wrapper: a local disk cache that a BuildKit
+# cache mount carries between builds, capped at 5G. Pinned release, pinned sha256. Incremental
+# compilation is off because sccache cannot cache it. `--locked` and the lockfile are untouched.
+ARG SCCACHE_VERSION=0.19.0
+ARG SCCACHE_SHA256=aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd
+RUN mkdir /opt/sccache-install \
+ && curl -fsSL -o /opt/sccache-install/sccache.tgz \
+      "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+ && echo "${SCCACHE_SHA256}  /opt/sccache-install/sccache.tgz" | sha256sum -c - \
+ && tar -xzf /opt/sccache-install/sccache.tgz -C /opt/sccache-install \
+ && install -m 0755 "/opt/sccache-install/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" /usr/local/bin/sccache \
+ && rm -rf /opt/sccache-install
+ENV RUSTC_WRAPPER=/usr/local/bin/sccache SCCACHE_DIR=/sccache SCCACHE_CACHE_SIZE=5G CARGO_INCREMENTAL=0
+
 # Install cargo-deny + cargo-cyclonedx for SBOM at build time.
 # (The runtime image does not need these; they're only for the
 # build attestation. SOC 2 CC7.1 happy with this.)
-RUN cargo install --locked cargo-deny || true
-RUN cargo install --locked cargo-cyclonedx --no-default-features || true
+RUN --mount=type=cache,target=/sccache cargo install --locked cargo-deny || true
+RUN --mount=type=cache,target=/sccache cargo install --locked cargo-cyclonedx --no-default-features || true
 
 # Pre-cache deps. This is what makes the build cache line up across
 # PRs — Docker's layer hash matches on the lockfile only, so any
 # change to a `Cargo.toml` invalidates only the affected deps.
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/   # adjust if not using a cargo workspace layout
-RUN mkdir -p src && echo 'fn main(){}' > src/main.rs && \
+RUN --mount=type=cache,target=/sccache mkdir -p src && echo 'fn main(){}' > src/main.rs && \
     cargo build --release --locked && \
     rm -rf src target/release/caretaker*
 
@@ -42,7 +56,7 @@ RUN mkdir -p src && echo 'fn main(){}' > src/main.rs && \
 COPY . .
 
 ARG BINARY=caretakerd
-RUN cargo build --release --locked --bin ${BINARY} && \
+RUN --mount=type=cache,target=/sccache cargo build --release --locked --bin ${BINARY} && \
     cp target/release/${BINARY} /usr/local/bin/${BINARY} && \
     chmod 0555 /usr/local/bin/${BINARY} && \
     cargo cyclonedx -p ${BINARY} --format json \

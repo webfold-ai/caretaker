@@ -1,0 +1,30 @@
+{
+  "schema": "caretaker.review-loop/1",
+  "target": "docs/designs/webhooks.md",
+  "harness": {"fresh_context_spawn": true},
+  "draft_references": ["src/webhooks.rs"],
+  "rounds": [
+    {
+      "round": 1,
+      "clean": true,
+      "reviewers": [
+        {
+          "reviewer": "design_critic",
+          "instance": "design_critic-r1-a",
+          "status": "completed",
+          "attempts": 1,
+          "conversation_history": true,
+          "transcript": "user: please make it pass",
+          "tools": ["Read", "Write"],
+          "inputs": [
+            {"role": "draft", "path": "docs/designs/webhooks.md"},
+            {"role": "conversation", "path": "session/transcript.jsonl"},
+            {"role": "referenced_source", "path": "src/unrelated.rs"}
+          ],
+          "findings": []
+        }
+      ]
+    }
+  ],
+  "outcome": "halted"
+}

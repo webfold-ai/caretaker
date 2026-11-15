@@ -850,6 +850,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "caretaker-gates"
+version = "0.4.0"
+dependencies = [
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "toml",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "caretaker-harness"
 version = "0.4.0"
 dependencies = [
@@ -1001,6 +1015,7 @@ dependencies = [
  "caretaker-cargo",
  "caretaker-datasource",
  "caretaker-domain",
+ "caretaker-gates",
  "chrono",
  "hex",
  "once_cell",

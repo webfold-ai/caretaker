@@ -1,0 +1,30 @@
+[package]
+name = "caretaker-gates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Mechanical verify gates: security-audit findings and coverage-ledger validators (Rust ports of cloudflare/security-audit-skill), the goldfish review-loop record, and the build-box sccache wrapper gate."
+publish = false
+
+[lib]
+name = "caretaker_gates"
+path = "src/lib.rs"
+
+[[bin]]
+name = "caretaker-gate"
+path = "src/bin/caretaker-gate.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+regex = { workspace = true }
+toml = { workspace = true }
+# O_NOFOLLOW / O_NONBLOCK / ELOOP constants for the safe input open (no `unsafe` needed).
+libc = "0.2"
+# NFC check for canonical coverage references (JS `String.prototype.normalize("NFC")`).
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile = { workspace = true }
