@@ -16,7 +16,7 @@
 //! sangdb's kv face, the verifier runs as a bounded exec inside the trial.
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 // ---------------------------------------------------------------------------
 // Trial state machine
@@ -255,7 +255,12 @@ mod tests {
         assert_eq!(trial.state, LifecycleState::Draft);
         trial.open();
         assert_eq!(trial.state, LifecycleState::Open);
-        trial.record_usage(TrialUsage { input: 100, output: 50, turns: 3, ..Default::default() });
+        trial.record_usage(TrialUsage {
+            input: 100,
+            output: 50,
+            turns: 3,
+            ..Default::default()
+        });
         trial.complete(TrialResult {
             task_name: "test-task".into(),
             model: "anthropic/claude-opus-4-8".into(),

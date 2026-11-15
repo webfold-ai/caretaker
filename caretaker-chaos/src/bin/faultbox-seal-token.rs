@@ -4,10 +4,15 @@ use caretaker_chaos::auth::KeyStore;
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (mut seed, mut name, mut token, mut scopes) = (String::new(), String::new(), String::new(), Vec::new());
+    let (mut seed, mut name, mut token, mut scopes) =
+        (String::new(), String::new(), String::new(), Vec::new());
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || it.next().cloned().ok_or_else(|| anyhow::anyhow!("{flag} needs a value"));
+        let mut value = || {
+            it.next()
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("{flag} needs a value"))
+        };
         match flag.as_str() {
             "--seed" => seed = value()?,
             "--name" => name = value()?,

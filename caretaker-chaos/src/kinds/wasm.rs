@@ -23,7 +23,10 @@ pub struct HostCallBudget {
 
 impl HostCallBudget {
     pub fn new(budget: u64) -> Self {
-        HostCallBudget { budget, used: AtomicU64::new(0) }
+        HostCallBudget {
+            budget,
+            used: AtomicU64::new(0),
+        }
     }
 
     pub fn spend(&self) -> Result<(), Trap> {

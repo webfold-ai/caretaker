@@ -55,7 +55,9 @@ impl KeyStore {
 
     /// Load from `FAULTBOX_KEYS_PATH`; an unset or unreadable path yields an empty store (nothing verifies).
     pub fn from_env() -> Self {
-        let Ok(path) = std::env::var("FAULTBOX_KEYS_PATH") else { return Self::empty() };
+        let Ok(path) = std::env::var("FAULTBOX_KEYS_PATH") else {
+            return Self::empty();
+        };
         Self::from_file(&path).unwrap_or_else(|e| {
             tracing::warn!("FAULTBOX_KEYS_PATH={path} failed to load: {e}");
             Self::empty()
@@ -68,10 +70,14 @@ impl KeyStore {
 
     pub fn from_json(s: &str) -> anyhow::Result<Self> {
         let root: Value = serde_json::from_str(s)?;
-        let obj = root.as_object().ok_or_else(|| anyhow::anyhow!("keys file root must be an object"))?;
+        let obj = root
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("keys file root must be an object"))?;
         let mut store = Self::empty();
         for (name, v) in obj {
-            let Some(token) = v.get("token").and_then(Value::as_str) else { continue };
+            let Some(token) = v.get("token").and_then(Value::as_str) else {
+                continue;
+            };
             let scopes = v
                 .get("scopes")
                 .and_then(Value::as_array)
@@ -84,12 +90,18 @@ impl KeyStore {
 
     /// Add a key from its raw token.
     pub fn add_raw(&mut self, seed: &[u8], name: &str, raw_token: &str, scopes: Vec<String>) {
-        self.entries.insert(name.to_owned(), (digest(seed, raw_token), scopes));
+        self.entries
+            .insert(name.to_owned(), (digest(seed, raw_token), scopes));
     }
 
     /// The keys-file JSON for this store.
     pub fn to_json(&self) -> Value {
-        Value::Object(self.entries.iter().map(|(n, (d, s))| (n.clone(), json!({"token": d, "scopes": s}))).collect())
+        Value::Object(
+            self.entries
+                .iter()
+                .map(|(n, (d, s))| (n.clone(), json!({"token": d, "scopes": s})))
+                .collect(),
+        )
     }
 
     pub fn len(&self) -> usize {
@@ -107,7 +119,10 @@ impl KeyStore {
         let mut found = None;
         for (name, (stored, scopes)) in &self.entries {
             if ct_eq(presented.as_bytes(), stored.as_bytes()) {
-                found = Some(ApiKey { name: name.clone(), scopes: scopes.clone() });
+                found = Some(ApiKey {
+                    name: name.clone(),
+                    scopes: scopes.clone(),
+                });
             }
         }
         found
@@ -129,12 +144,19 @@ pub struct RequireApiKey {
 impl RequireApiKey {
     /// Keys from `FAULTBOX_KEYS_PATH`, seed from `FAULTBOX_SEED`.
     pub fn new(scope: String) -> Self {
-        let seed = std::env::var("FAULTBOX_SEED").ok().filter(|s| !s.is_empty()).map(String::into_bytes);
+        let seed = std::env::var("FAULTBOX_SEED")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(String::into_bytes);
         Self::with(scope, KeyStore::from_env(), seed)
     }
 
     pub fn with(scope: String, keys: KeyStore, seed: Option<Vec<u8>>) -> Self {
-        RequireApiKey { scope, keys: Arc::new(keys), seed: Arc::new(seed) }
+        RequireApiKey {
+            scope,
+            keys: Arc::new(keys),
+            seed: Arc::new(seed),
+        }
     }
 
     /// `None` when there is no seed, no matching key, or the token is wrong.
@@ -159,7 +181,10 @@ mod tests {
     fn right_token_verifies_wrong_token_and_wrong_seed_do_not() {
         let s = store();
         assert_eq!(s.verify(b"seed", "tok-ops").map(|k| k.name), Some("ops".into()));
-        assert!(s.verify(b"seed", "tok-ops ").is_some(), "surrounding whitespace is trimmed");
+        assert!(
+            s.verify(b"seed", "tok-ops ").is_some(),
+            "surrounding whitespace is trimmed"
+        );
         assert!(s.verify(b"seed", "tok-bad").is_none());
         assert!(s.verify(b"other-seed", "tok-ops").is_none());
     }

@@ -36,7 +36,12 @@ async fn echo_server() -> u16 {
 }
 
 async fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port()
+    TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 /// A running proxy in front of a fresh echo server; returns (proxy, listen port).
@@ -57,7 +62,12 @@ async fn proxied_echo() -> (Arc<Proxy>, u16) {
 }
 
 fn toxic(name: &str, kind: ToxicKind, attrs: ToxicAttrs, stream: f64) -> Toxic {
-    Toxic { name: name.into(), kind, attributes: attrs, stream }
+    Toxic {
+        name: name.into(),
+        kind,
+        attributes: attrs,
+        stream,
+    }
 }
 
 async fn round_trip(port: u16) -> std::io::Result<Duration> {
@@ -74,15 +84,39 @@ async fn round_trip(port: u16) -> std::io::Result<Duration> {
 async fn clean_proxy_passes_bytes_and_counts_them() {
     let (proxy, port) = proxied_echo().await;
     round_trip(port).await.unwrap();
-    assert!(proxy.stats.bytes_proxied.load(std::sync::atomic::Ordering::Relaxed) >= 10, "5 bytes each way");
-    assert!(proxy.stats.connections_total.load(std::sync::atomic::Ordering::Relaxed) >= 1);
+    assert!(
+        proxy
+            .stats
+            .bytes_proxied
+            .load(std::sync::atomic::Ordering::Relaxed)
+            >= 10,
+        "5 bytes each way"
+    );
+    assert!(
+        proxy
+            .stats
+            .connections_total
+            .load(std::sync::atomic::Ordering::Relaxed)
+            >= 1
+    );
 }
 
 #[tokio::test]
 async fn latency_toxic_slows_each_direction() {
     let (proxy, port) = proxied_echo().await;
     let clean = round_trip(port).await.unwrap();
-    proxy.add_toxic(toxic("lat", ToxicKind::Latency, ToxicAttrs { latency_ms: Some(200), ..Default::default() }, 1.0)).await.unwrap();
+    proxy
+        .add_toxic(toxic(
+            "lat",
+            ToxicKind::Latency,
+            ToxicAttrs {
+                latency_ms: Some(200),
+                ..Default::default()
+            },
+            1.0,
+        ))
+        .await
+        .unwrap();
     let slow = round_trip(port).await.unwrap();
     // 200 ms in each direction.
     assert!(slow >= Duration::from_millis(380), "{slow:?}");
@@ -93,7 +127,18 @@ async fn latency_toxic_slows_each_direction() {
 async fn bandwidth_toxic_throttles() {
     let (proxy, port) = proxied_echo().await;
     // 1 KB/s: the 5-byte echo costs ~5 ms each way; a 2 KB write must take at least a second to come back.
-    proxy.add_toxic(toxic("bw", ToxicKind::Bandwidth, ToxicAttrs { rate_kbps: Some(2), ..Default::default() }, 1.0)).await.unwrap();
+    proxy
+        .add_toxic(toxic(
+            "bw",
+            ToxicKind::Bandwidth,
+            ToxicAttrs {
+                rate_kbps: Some(2),
+                ..Default::default()
+            },
+            1.0,
+        ))
+        .await
+        .unwrap();
     let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let t0 = Instant::now();
     s.write_all(&[7u8; 2048]).await.unwrap();
@@ -105,8 +150,14 @@ async fn bandwidth_toxic_throttles() {
 #[tokio::test]
 async fn reset_peer_closes_the_connection_and_removing_it_heals() {
     let (proxy, port) = proxied_echo().await;
-    proxy.add_toxic(toxic("rst", ToxicKind::ResetPeer, ToxicAttrs::default(), 1.0)).await.unwrap();
-    assert!(round_trip(port).await.is_err(), "a 100% reset_peer must break the round trip");
+    proxy
+        .add_toxic(toxic("rst", ToxicKind::ResetPeer, ToxicAttrs::default(), 1.0))
+        .await
+        .unwrap();
+    assert!(
+        round_trip(port).await.is_err(),
+        "a 100% reset_peer must break the round trip"
+    );
     proxy.remove_toxic("rst").await.unwrap();
     round_trip(port).await.unwrap();
 }
@@ -114,17 +165,33 @@ async fn reset_peer_closes_the_connection_and_removing_it_heals() {
 #[tokio::test]
 async fn timeout_toxic_closes_an_idle_connection() {
     let (proxy, port) = proxied_echo().await;
-    proxy.add_toxic(toxic("to", ToxicKind::Timeout, ToxicAttrs { timeout_ms: Some(150), ..Default::default() }, 1.0)).await.unwrap();
+    proxy
+        .add_toxic(toxic(
+            "to",
+            ToxicKind::Timeout,
+            ToxicAttrs {
+                timeout_ms: Some(150),
+                ..Default::default()
+            },
+            1.0,
+        ))
+        .await
+        .unwrap();
     let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let mut buf = [0u8; 1];
-    let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf)).await.expect("proxy must close the idle connection");
+    let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut buf))
+        .await
+        .expect("proxy must close the idle connection");
     assert!(matches!(n, Ok(0) | Err(_)));
 }
 
 fn state() -> ApiState {
-    ApiState::new(Arc::new(ProxyRegistry::default()), Arc::new(|f| {
-        tokio::spawn(f);
-    }))
+    ApiState::new(
+        Arc::new(ProxyRegistry::default()),
+        Arc::new(|f| {
+            tokio::spawn(f);
+        }),
+    )
 }
 
 async fn serve_api(app: axum::Router) -> String {
@@ -146,28 +213,92 @@ async fn rest_api_creates_a_working_proxy_adds_lists_and_removes_toxics() {
     // The proxy created over REST really forwards.
     round_trip(listen).await.unwrap();
 
-    let dup = c.post(format!("{base}/proxies")).json(&json!({"name": "p1", "listen": "127.0.0.1:0", "upstream": "127.0.0.1:9"})).send().await.unwrap();
+    let dup = c
+        .post(format!("{base}/proxies"))
+        .json(&json!({"name": "p1", "listen": "127.0.0.1:0", "upstream": "127.0.0.1:9"}))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(dup.status(), 409);
-    let busy = c.post(format!("{base}/proxies")).json(&json!({"name": "p2", "listen": format!("127.0.0.1:{listen}"), "upstream": "127.0.0.1:9"})).send().await.unwrap();
-    assert_eq!(busy.status(), 400, "a busy listen address must be reported, not swallowed");
+    let busy = c
+        .post(format!("{base}/proxies"))
+        .json(&json!({"name": "p2", "listen": format!("127.0.0.1:{listen}"), "upstream": "127.0.0.1:9"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        busy.status(),
+        400,
+        "a busy listen address must be reported, not swallowed"
+    );
 
-    let r = c.post(format!("{base}/proxies/p1/toxics")).json(&json!({"type": "latency", "attributes": {"latency": 250}})).send().await.unwrap();
+    let r = c
+        .post(format!("{base}/proxies/p1/toxics"))
+        .json(&json!({"type": "latency", "attributes": {"latency": 250}}))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 201);
     let created: Value = r.json().await.unwrap();
     let name = created["name"].as_str().unwrap().to_string();
     assert_eq!(created["attributes"]["latency_ms"], 250);
 
-    let listed: Value = c.get(format!("{base}/proxies/p1/toxics")).send().await.unwrap().json().await.unwrap();
+    let listed: Value = c
+        .get(format!("{base}/proxies/p1/toxics"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(listed["toxics"].as_array().unwrap().len(), 1);
     assert_eq!(listed["toxics"][0]["kind"], "latency");
     assert!(round_trip(listen).await.unwrap() >= Duration::from_millis(450));
 
-    assert_eq!(c.post(format!("{base}/proxies/p1/toxics")).json(&json!({"type": "nope"})).send().await.unwrap().status(), 400);
-    assert_eq!(c.post(format!("{base}/proxies/p1/toxics")).body("not json").send().await.unwrap().status(), 400);
-    assert_eq!(c.post(format!("{base}/proxies/missing/toxics")).json(&json!({"type": "latency"})).send().await.unwrap().status(), 404);
+    assert_eq!(
+        c.post(format!("{base}/proxies/p1/toxics"))
+            .json(&json!({"type": "nope"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        c.post(format!("{base}/proxies/p1/toxics"))
+            .body("not json")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        c.post(format!("{base}/proxies/missing/toxics"))
+            .json(&json!({"type": "latency"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
 
-    assert_eq!(c.delete(format!("{base}/proxies/p1/toxics/{name}")).send().await.unwrap().status(), 204);
-    assert_eq!(c.delete(format!("{base}/proxies/p1/toxics/{name}")).send().await.unwrap().status(), 404);
+    assert_eq!(
+        c.delete(format!("{base}/proxies/p1/toxics/{name}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    assert_eq!(
+        c.delete(format!("{base}/proxies/p1/toxics/{name}"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
     assert!(round_trip(listen).await.unwrap() < Duration::from_millis(150));
 }
 
@@ -176,7 +307,10 @@ async fn auth_layer_distinguishes_missing_wrong_and_scoped_tokens() {
     let mut keys = KeyStore::empty();
     keys.add_raw(b"seed", "ops", "tok-ops", vec!["chaos".into()]);
     keys.add_raw(b"seed", "ro", "tok-ro", vec!["read".into()]);
-    let app = authed_router(state(), RequireApiKey::with("chaos".into(), keys, Some(b"seed".to_vec())));
+    let app = authed_router(
+        state(),
+        RequireApiKey::with("chaos".into(), keys, Some(b"seed".to_vec())),
+    );
     let base = serve_api(app).await;
     let c = reqwest::Client::new();
     let get = |tok: Option<&str>| {

@@ -91,9 +91,10 @@ fn status_for(e: &ChaosError) -> StatusCode {
     match e {
         ChaosError::ProxyNotFound(_) | ChaosError::ToxicNotFound(_) => StatusCode::NOT_FOUND,
         ChaosError::ProxyExists(_) | ChaosError::ToxicExists(_) => StatusCode::CONFLICT,
-        ChaosError::Parse(_) | ChaosError::InvalidSpec(_) | ChaosError::InvalidAttr(_) | ChaosError::Bind { .. } => {
-            StatusCode::BAD_REQUEST
-        }
+        ChaosError::Parse(_)
+        | ChaosError::InvalidSpec(_)
+        | ChaosError::InvalidAttr(_)
+        | ChaosError::Bind { .. } => StatusCode::BAD_REQUEST,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -128,7 +129,11 @@ fn field_str(v: &Value, k: &str) -> Result<String, ChaosError> {
 async fn create_proxy(State(s): State<ApiState>, body: String) -> Response {
     let run = async {
         let v = parse_body(&body)?;
-        let spec = ProxySpec { name: field_str(&v, "name")?, listen: field_str(&v, "listen")?, upstream: field_str(&v, "upstream")? };
+        let spec = ProxySpec {
+            name: field_str(&v, "name")?,
+            listen: field_str(&v, "listen")?,
+            upstream: field_str(&v, "upstream")?,
+        };
         if s.registry.get(&spec.name).await.is_some() {
             return Err(ChaosError::ProxyExists(spec.name));
         }
@@ -168,19 +173,30 @@ async fn list_toxics(State(s): State<ApiState>, Path(name): Path<String>) -> Res
 }
 
 async fn add_toxic(State(s): State<ApiState>, Path(name): Path<String>, body: String) -> Response {
-    let Some(proxy) = s.registry.get(&name).await else { return fail(ChaosError::ProxyNotFound(name)) };
+    let Some(proxy) = s.registry.get(&name).await else {
+        return fail(ChaosError::ProxyNotFound(name));
+    };
     let run = async {
         let v = parse_body(&body)?;
         let type_ = field_str(&v, "type")?;
-        let kind = ToxicKind::from_wire(&type_).ok_or_else(|| ChaosError::InvalidSpec(format!("unknown toxic type: {type_}")))?;
+        let kind = ToxicKind::from_wire(&type_)
+            .ok_or_else(|| ChaosError::InvalidSpec(format!("unknown toxic type: {type_}")))?;
         let empty = json!({});
         let attributes = ToxicAttrs::from_spec(kind, v.get("attributes").unwrap_or(&empty))?;
         let stream = v.get("toxicity").and_then(Value::as_f64).unwrap_or(1.0);
         if !(0.0..=1.0).contains(&stream) {
             return Err(ChaosError::InvalidSpec("toxicity must be within 0..=1".into()));
         }
-        let name = v.get("name").and_then(Value::as_str).map_or_else(|| format!("{type_}-{}", uuid::Uuid::new_v4()), str::to_owned);
-        let toxic = Toxic { name, kind, attributes, stream };
+        let name = v
+            .get("name")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("{type_}-{}", uuid::Uuid::new_v4()), str::to_owned);
+        let toxic = Toxic {
+            name,
+            kind,
+            attributes,
+            stream,
+        };
         proxy.add_toxic(toxic.clone()).await?;
         Ok(toxic)
     };
@@ -191,7 +207,9 @@ async fn add_toxic(State(s): State<ApiState>, Path(name): Path<String>, body: St
 }
 
 async fn remove_toxic(State(s): State<ApiState>, Path((name, toxic)): Path<(String, String)>) -> Response {
-    let Some(proxy) = s.registry.get(&name).await else { return fail(ChaosError::ProxyNotFound(name)) };
+    let Some(proxy) = s.registry.get(&name).await else {
+        return fail(ChaosError::ProxyNotFound(name));
+    };
     match proxy.remove_toxic(&toxic).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => fail(e),

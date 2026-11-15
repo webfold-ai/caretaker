@@ -138,9 +138,9 @@ impl ToxicAttrs {
             .as_object()
             .ok_or_else(|| crate::ChaosError::InvalidSpec("attributes must be an object".into()))?;
         let num = |k: &str| -> Result<u64> {
-            obj.get(k)
-                .and_then(Value::as_u64)
-                .ok_or_else(|| crate::ChaosError::InvalidAttr(format!("{k} missing or not a non-negative integer")))
+            obj.get(k).and_then(Value::as_u64).ok_or_else(|| {
+                crate::ChaosError::InvalidAttr(format!("{k} missing or not a non-negative integer"))
+            })
         };
         let text = |k: &str| -> Result<String> {
             obj.get(k)
@@ -159,7 +159,9 @@ impl ToxicAttrs {
             ToxicKind::SlowClose => a.latency_ms = Some(num("delay")?),
             ToxicKind::ResetPeer => {}
             ToxicKind::ChaosmonkeyProcessKill => a.process_pattern = Some(text("process")?),
-            ToxicKind::DockerContainerKill | ToxicKind::LxcContainerKill => a.container_id = Some(text("container")?),
+            ToxicKind::DockerContainerKill | ToxicKind::LxcContainerKill => {
+                a.container_id = Some(text("container")?)
+            }
             ToxicKind::PveVmKill => a.vmid = Some(num("vmid")?),
             ToxicKind::K8sPodKill => {
                 a.k8s_namespace = Some(text("namespace")?);
@@ -221,7 +223,12 @@ mod tests {
     #[test]
     fn stream_is_a_probability() {
         let mut rng = StdRng::seed_from_u64(7);
-        let mk = |s| Toxic { name: "t".into(), kind: ToxicKind::ResetPeer, attributes: ToxicAttrs::default(), stream: s };
+        let mk = |s| Toxic {
+            name: "t".into(),
+            kind: ToxicKind::ResetPeer,
+            attributes: ToxicAttrs::default(),
+            stream: s,
+        };
         assert!((0..100).all(|_| !mk(0.0).fires(&mut rng)));
         assert!((0..100).all(|_| mk(1.0).fires(&mut rng)));
     }

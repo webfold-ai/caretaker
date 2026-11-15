@@ -115,7 +115,11 @@ pub struct Experiment {
 impl Experiment {
     /// Register an experiment before its first arm (workfold P0.1 compiler).
     pub fn new(id: impl Into<String>, goal: impl Into<String>) -> Self {
-        Experiment { id: id.into(), goal: goal.into(), arms: Vec::new() }
+        Experiment {
+            id: id.into(),
+            goal: goal.into(),
+            arms: Vec::new(),
+        }
     }
 
     /// Add a comparable arm; sample + config inherited from a sibling when
@@ -155,8 +159,16 @@ impl ArmProjection {
     pub fn from_arm(arm: &ExperimentArm) -> Self {
         let trials = arm.trials.len();
         let (pass, _, _, _) = arm.counts();
-        let pass_rate = if trials == 0 { 0.0 } else { pass as f64 / trials as f64 };
-        let mean_cost = if trials == 0 { 0.0 } else { arm.total_cost_usd() / trials as f64 };
+        let pass_rate = if trials == 0 {
+            0.0
+        } else {
+            pass as f64 / trials as f64
+        };
+        let mean_cost = if trials == 0 {
+            0.0
+        } else {
+            arm.total_cost_usd() / trials as f64
+        };
         ArmProjection {
             job_name: arm.job_name.clone(),
             role: arm.role,
@@ -179,7 +191,7 @@ impl ArmProjection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_trial::{TaskSpec, TrialUsage};
+    use crate::agent_trial::TrialUsage;
 
     fn arm(job: &str, role: RunRole, passes: usize, fails: usize) -> ExperimentArm {
         let mut arm = ExperimentArm {
@@ -195,24 +207,30 @@ mod tests {
         };
         for i in 0..passes {
             arm.trials.insert(
-                format!("t{}", i),
+                format!("t{i}"),
                 TrialResult {
-                    task_name: format!("task{}", i),
+                    task_name: format!("task{i}"),
                     model: "anthropic/claude-opus-4-8".into(),
                     status: TrialStatus::Pass,
-                    usage: TrialUsage { cost_usd: 0.10, ..Default::default() },
+                    usage: TrialUsage {
+                        cost_usd: 0.10,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             );
         }
         for i in 0..fails {
             arm.trials.insert(
-                format!("f{}", i),
+                format!("f{i}"),
                 TrialResult {
-                    task_name: format!("task{}", i),
+                    task_name: format!("task{i}"),
                     model: "anthropic/claude-opus-4-8".into(),
                     status: TrialStatus::Fail,
-                    usage: TrialUsage { cost_usd: 0.05, ..Default::default() },
+                    usage: TrialUsage {
+                        cost_usd: 0.05,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             );

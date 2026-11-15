@@ -39,7 +39,9 @@ enum Cmd {
         #[arg(long)]
         upstream: String,
     },
-    ProxyDelete { name: String },
+    ProxyDelete {
+        name: String,
+    },
     /// List proxies.
     List,
     /// Attach a toxic to a proxy.
@@ -52,7 +54,10 @@ enum Cmd {
         #[arg(long, default_value_t = 1.0)]
         toxicity: f64,
     },
-    ToxicRemove { proxy: String, toxic: String },
+    ToxicRemove {
+        proxy: String,
+        toxic: String,
+    },
     /// Attach a toxic to a proxy chosen from the registered ones, hold it for `--duration` seconds, remove it.
     Chaos {
         recipe: String,
@@ -73,11 +78,16 @@ enum Cmd {
 }
 
 fn parse_kv(s: &str) -> Result<(String, String), String> {
-    s.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())).ok_or_else(|| format!("expected key=value, got {s}"))
+    s.split_once('=')
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .ok_or_else(|| format!("expected key=value, got {s}"))
 }
 
 fn attrs_json(attr: Vec<(String, String)>) -> Value {
-    attr.into_iter().map(|(k, v)| (k, v.parse::<u64>().map_or(Value::String(v), |n| json!(n)))).collect::<serde_json::Map<_, _>>().into()
+    attr.into_iter()
+        .map(|(k, v)| (k, v.parse::<u64>().map_or(Value::String(v), |n| json!(n))))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 struct Api {
@@ -88,7 +98,9 @@ struct Api {
 
 impl Api {
     fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        let r = self.http.request(m, format!("{}{path}", self.base.trim_end_matches('/')));
+        let r = self
+            .http
+            .request(m, format!("{}{path}", self.base.trim_end_matches('/')));
         match &self.token {
             Some(t) => r.bearer_auth(t),
             None => r,
@@ -106,16 +118,27 @@ impl Api {
     }
 
     async fn add_toxic(&self, proxy: &str, body: Value) -> Result<Value> {
-        let text = self.send(self.req(reqwest::Method::POST, &format!("/proxies/{proxy}/toxics")).json(&body)).await?;
+        let text = self
+            .send(
+                self.req(reqwest::Method::POST, &format!("/proxies/{proxy}/toxics"))
+                    .json(&body),
+            )
+            .await?;
         Ok(serde_json::from_str(&text)?)
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .init();
     let cli = Cli::parse();
-    let api = Api { base: cli.api.clone(), token: cli.token.clone(), http: reqwest::Client::new() };
+    let api = Api {
+        base: cli.api.clone(),
+        token: cli.token.clone(),
+        http: reqwest::Client::new(),
+    };
     match cli.cmd {
         Cmd::Serve { listen } => {
             let state = ApiState::new(
@@ -131,34 +154,73 @@ async fn main() -> Result<()> {
             } else {
                 authed_router(state, require)
             };
-            let listener = tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("bind {listen}"))?;
+            let listener = tokio::net::TcpListener::bind(&listen)
+                .await
+                .with_context(|| format!("bind {listen}"))?;
             tracing::info!("faultbox listening on {listen}");
             axum::serve(listener, app).await?;
         }
-        Cmd::ProxyAdd { name, listen, upstream } => {
+        Cmd::ProxyAdd {
+            name,
+            listen,
+            upstream,
+        } => {
             let body = json!({"name": name, "listen": listen, "upstream": upstream});
-            println!("{}", api.send(api.req(reqwest::Method::POST, "/proxies").json(&body)).await?);
+            println!(
+                "{}",
+                api.send(api.req(reqwest::Method::POST, "/proxies").json(&body))
+                    .await?
+            );
         }
         Cmd::ProxyDelete { name } => {
-            api.send(api.req(reqwest::Method::DELETE, &format!("/proxies/{name}"))).await?;
+            api.send(api.req(reqwest::Method::DELETE, &format!("/proxies/{name}")))
+                .await?;
         }
         Cmd::List => println!("{}", api.send(api.req(reqwest::Method::GET, "/proxies")).await?),
-        Cmd::ToxicAdd { proxy, r#type, attr, toxicity } => {
-            let t = api.add_toxic(&proxy, json!({"type": r#type, "attributes": attrs_json(attr), "toxicity": toxicity})).await?;
+        Cmd::ToxicAdd {
+            proxy,
+            r#type,
+            attr,
+            toxicity,
+        } => {
+            let t = api
+                .add_toxic(
+                    &proxy,
+                    json!({"type": r#type, "attributes": attrs_json(attr), "toxicity": toxicity}),
+                )
+                .await?;
             println!("{t}");
         }
         Cmd::ToxicRemove { proxy, toxic } => {
-            api.send(api.req(reqwest::Method::DELETE, &format!("/proxies/{proxy}/toxics/{toxic}"))).await?;
+            api.send(api.req(
+                reqwest::Method::DELETE,
+                &format!("/proxies/{proxy}/toxics/{toxic}"),
+            ))
+            .await?;
         }
-        Cmd::Chaos { recipe, algo, toxic_kind, attr, stream, duration, target } => {
+        Cmd::Chaos {
+            recipe,
+            algo,
+            toxic_kind,
+            attr,
+            stream,
+            duration,
+            target,
+        } => {
             let target = match target {
                 Some(t) => t,
                 None => {
-                    let listing: Value = serde_json::from_str(&api.send(api.req(reqwest::Method::GET, "/proxies")).await?)?;
+                    let listing: Value =
+                        serde_json::from_str(&api.send(api.req(reqwest::Method::GET, "/proxies")).await?)?;
                     let pool = TargetPool::new();
                     for p in listing["proxies"].as_array().into_iter().flatten() {
                         let field = |k: &str| p[k].as_str().unwrap_or_default().to_string();
-                        pool.add(Arc::new(Proxy::new(ProxySpec { name: field("name"), listen: field("listen"), upstream: field("upstream") }))).await;
+                        pool.add(Arc::new(Proxy::new(ProxySpec {
+                            name: field("name"),
+                            listen: field("listen"),
+                            upstream: field("upstream"),
+                        })))
+                        .await;
                     }
                     match pool.pick(algo).await {
                         Some(p) => p.spec.name.clone(),
@@ -167,10 +229,22 @@ async fn main() -> Result<()> {
                 }
             };
             eprintln!("recipe '{recipe}' -> '{target}'");
-            let t = api.add_toxic(&target, json!({"type": toxic_kind, "attributes": attrs_json(attr), "toxicity": stream})).await?;
-            let toxic_name = t["name"].as_str().context("control plane returned no toxic name")?.to_string();
+            let t = api
+                .add_toxic(
+                    &target,
+                    json!({"type": toxic_kind, "attributes": attrs_json(attr), "toxicity": stream}),
+                )
+                .await?;
+            let toxic_name = t["name"]
+                .as_str()
+                .context("control plane returned no toxic name")?
+                .to_string();
             tokio::time::sleep(Duration::from_secs(duration)).await;
-            api.send(api.req(reqwest::Method::DELETE, &format!("/proxies/{target}/toxics/{toxic_name}"))).await?;
+            api.send(api.req(
+                reqwest::Method::DELETE,
+                &format!("/proxies/{target}/toxics/{toxic_name}"),
+            ))
+            .await?;
             eprintln!("recipe '{recipe}' finished; toxic removed");
         }
     }

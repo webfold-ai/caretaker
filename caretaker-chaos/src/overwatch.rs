@@ -24,7 +24,10 @@ where
     Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let service = TowerToHyperService::new(router(state));
-    http1::Builder::new().serve_connection(TokioIo::new(io), service).await.map_err(|e| anyhow::anyhow!("http1: {e}"))
+    http1::Builder::new()
+        .serve_connection(TokioIo::new(io), service)
+        .await
+        .map_err(|e| anyhow::anyhow!("http1: {e}"))
 }
 
 #[cfg(test)]
@@ -37,9 +40,12 @@ mod tests {
     use crate::proxy::ProxyRegistry;
 
     fn state() -> ApiState {
-        ApiState::new(Arc::new(ProxyRegistry::default()), Arc::new(|fut| {
-            tokio::spawn(fut);
-        }))
+        ApiState::new(
+            Arc::new(ProxyRegistry::default()),
+            Arc::new(|fut| {
+                tokio::spawn(fut);
+            }),
+        )
     }
 
     async fn exchange(state: ApiState, request: &str) -> String {
@@ -55,7 +61,11 @@ mod tests {
 
     #[tokio::test]
     async fn get_version_over_a_plain_duplex_stream() {
-        let out = exchange(state(), "GET /version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").await;
+        let out = exchange(
+            state(),
+            "GET /version HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+        .await;
         assert!(out.starts_with("HTTP/1.1 200"), "{out}");
         assert!(out.contains("caretaker-chaos"));
     }
@@ -63,8 +73,14 @@ mod tests {
     #[tokio::test]
     async fn post_bodies_reach_the_router() {
         let body = r#"{"name":"m","listen":"127.0.0.1:0","upstream":"127.0.0.1:9"}"#;
-        let req = format!("POST /proxies HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let req = format!(
+            "POST /proxies HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
         let out = exchange(state(), &req).await;
-        assert!(out.starts_with("HTTP/1.1 201"), "body was dropped before the router: {out}");
+        assert!(
+            out.starts_with("HTTP/1.1 201"),
+            "body was dropped before the router: {out}"
+        );
     }
 }

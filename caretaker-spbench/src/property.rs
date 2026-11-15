@@ -65,7 +65,12 @@ pub struct IntShrinker {
 
 impl IntShrinker {
     pub fn new(value: i64) -> Self {
-        Self { value, low: 0, high: value, current: value }
+        Self {
+            value,
+            low: 0,
+            high: value,
+            current: value,
+        }
     }
 
     pub fn with_low(mut self, low: i64) -> Self {
@@ -79,14 +84,18 @@ impl IntShrinker {
 impl ValueTree for IntShrinker {
     type Value = i64;
 
-    fn current(&self) -> Self::Value { self.current }
+    fn current(&self) -> Self::Value {
+        self.current
+    }
 
     fn simplify(&mut self) -> bool {
-        if self.current == self.low { return false; }
+        if self.current == self.low {
+            return false;
+        }
         // Halve the distance. proptest uses ceiling division so we
         // strictly move toward `low` and never get stuck at the same point.
         let dist = self.current - self.low;
-        let mid = self.low + (dist + 1) / 2;  // ceiling division, stable on stable Rust
+        let mid = self.low + (dist + 1) / 2; // ceiling division, stable on stable Rust
         if mid == self.current {
             // step at least once if we're not already at the floor
             self.current = self.low;
@@ -97,7 +106,9 @@ impl ValueTree for IntShrinker {
     }
 
     fn complicate(&mut self) -> bool {
-        if self.current == self.high { return false; }
+        if self.current == self.high {
+            return false;
+        }
         // Move back toward `high` symmetrically to `simplify`.
         let mid = self.current + (self.high - self.current) / 2;
         if mid == self.current {
@@ -149,7 +160,9 @@ impl<T: ValueTree> VecShrinker<T> {
 impl<T: ValueTree<Value = V>, V: fmt::Debug + Clone + PartialEq> ValueTree for VecShrinker<T> {
     type Value = Vec<T::Value>;
 
-    fn current(&self) -> Self::Value { self.current.clone() }
+    fn current(&self) -> Self::Value {
+        self.current.clone()
+    }
 
     fn simplify(&mut self) -> bool {
         loop {
@@ -214,7 +227,9 @@ pub struct IntStrategy {
 }
 
 impl IntStrategy {
-    pub fn new(range: RangeInclusive<i64>) -> Self { Self { range } }
+    pub fn new(range: RangeInclusive<i64>) -> Self {
+        Self { range }
+    }
 }
 
 impl Strategy for IntStrategy {
@@ -246,8 +261,10 @@ mod tests {
         let mut seen = vec![t.current()];
         while t.simplify() {
             seen.push(t.current());
-            assert!(seen.last().unwrap() <= seen.get(seen.len() - 2).unwrap_or(&i64::MAX),
-                "shrink must be monotonic non-increasing");
+            assert!(
+                seen.last().unwrap() <= seen.get(seen.len() - 2).unwrap_or(&i64::MAX),
+                "shrink must be monotonic non-increasing"
+            );
         }
         assert_eq!(t.current(), 0, "shrink should land at low");
     }
@@ -268,16 +285,22 @@ mod tests {
     #[test]
     fn vec_shrinker_deletes_then_halves() {
         let s = IntStrategy::new(0..=10);
-        let initial: Vec<i64> = (0..8).map(|i| i).collect();
+        let initial: Vec<i64> = (0..8).collect();
         let mut t = VecShrinker::<IntShrinker>::new(initial.clone());
         let mut history = vec![t.current().len()];
         while t.simplify() {
             history.push(t.current().len());
-            assert!(history.last().unwrap() <= history.get(history.len() - 2).unwrap_or(&usize::MAX),
-                "vec shrink must be monotonic non-increasing in length");
+            assert!(
+                history.last().unwrap() <= history.get(history.len() - 2).unwrap_or(&usize::MAX),
+                "vec shrink must be monotonic non-increasing in length"
+            );
         }
         // Final state: 0 or 1 elements (we stop at empty in Delete phase).
-        assert!(t.current().len() <= 1, "vec shrink should reduce to ≤1 element, got {}", t.current().len());
+        assert!(
+            t.current().len() <= 1,
+            "vec shrink should reduce to ≤1 element, got {}",
+            t.current().len()
+        );
         // _s is used to silence "unused" if test later drops the construction.
         let _ = s.new_tree(0);
     }
@@ -287,8 +310,11 @@ mod tests {
         let s = IntStrategy::new(0..=1000);
         let t1 = s.new_tree(42);
         let t2 = s.new_tree(42);
-        assert_eq!(t1.current(), t2.current(),
-            "same seed must produce same starting value");
+        assert_eq!(
+            t1.current(),
+            t2.current(),
+            "same seed must produce same starting value"
+        );
     }
 
     #[test]
@@ -307,9 +333,11 @@ mod tests {
             // real run, the failing property drives this loop until
             // simplify() returns false; we just exercise the shrinker.
         }
-        assert!(t.current() <= start,
-            "shrinker must produce a value <= the start, got {} from {}", t.current(), start);
-        assert!(t.current() >= 1,
-            "shrinker must respect the strategy's low bound");
+        assert!(
+            t.current() <= start,
+            "shrinker must produce a value <= the start, got {} from {start}",
+            t.current()
+        );
+        assert!(t.current() >= 1, "shrinker must respect the strategy's low bound");
     }
 }

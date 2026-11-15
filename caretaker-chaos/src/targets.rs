@@ -67,7 +67,12 @@ impl TargetPool {
     }
 
     pub async fn names(&self) -> Vec<String> {
-        self.proxies.read().await.iter().map(|p| p.spec.name.clone()).collect()
+        self.proxies
+            .read()
+            .await
+            .iter()
+            .map(|p| p.spec.name.clone())
+            .collect()
     }
 
     /// Choose a target, or `None` when the pool is empty.
@@ -92,7 +97,12 @@ mod tests {
     async fn pool(n: usize) -> TargetPool {
         let pool = TargetPool::new();
         for i in 0..n {
-            pool.add(Arc::new(Proxy::new(ProxySpec { name: format!("p{i}"), listen: "127.0.0.1:0".into(), upstream: format!("127.0.0.1:9{i}") }))).await;
+            pool.add(Arc::new(Proxy::new(ProxySpec {
+                name: format!("p{i}"),
+                listen: "127.0.0.1:0".into(),
+                upstream: format!("127.0.0.1:9{i}"),
+            })))
+            .await;
         }
         pool
     }
@@ -111,7 +121,12 @@ mod tests {
     async fn empty_pool_picks_nothing_and_duplicates_are_ignored() {
         assert!(TargetPool::new().pick(Strategy::Random).await.is_none());
         let pool = pool(2).await;
-        pool.add(Arc::new(Proxy::new(ProxySpec { name: "p0".into(), listen: "x".into(), upstream: "y".into() }))).await;
+        pool.add(Arc::new(Proxy::new(ProxySpec {
+            name: "p0".into(),
+            listen: "x".into(),
+            upstream: "y".into(),
+        })))
+        .await;
         assert_eq!(pool.len().await, 2);
         assert!(pool.remove("p0").await.is_some());
         assert_eq!(pool.names().await, ["p1"]);

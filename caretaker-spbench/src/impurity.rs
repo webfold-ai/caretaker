@@ -27,12 +27,12 @@
 // `spbench run` actually depends on. See THIRD-PARTY-NOTICES for the
 // audit.
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::SystemTime;
-use serde::{Serialize, Deserialize};
 
 /// A single impurity observation: a named input + its current value.
 /// BTreeMap (not HashMap) so the JSON / term representation is
@@ -76,10 +76,13 @@ impl ImpurityFingerprint {
         let mut hasher = Sha256::new();
         // We hash a canonical JSON encoding (the serde representation of
         // Impurities, which is already BTreeMap-backed → sorted keys).
-        let json = serde_json::to_vec(&inputs).expect("Impurities is always serializable");
+        let json = serde_json::to_vec(&inputs).unwrap_or_default();
         hasher.update(&json);
         let digest = hasher.finalize();
-        Self { hex: hex_encode(&digest), inputs }
+        Self {
+            hex: hex_encode(&digest),
+            inputs,
+        }
     }
 
     /// Diff two fingerprints. Returns the set of inputs that changed.
@@ -156,7 +159,10 @@ impl ImpurityDiff {
 pub fn env_var(name: &str) -> (String, ImpurityValue) {
     (
         format!("env:{name}"),
-        ImpurityValue::EnvVar { name: name.to_string(), value: std::env::var(name).ok() },
+        ImpurityValue::EnvVar {
+            name: name.to_string(),
+            value: std::env::var(name).ok(),
+        },
     )
 }
 
@@ -170,7 +176,13 @@ pub fn file_mtime(path: &Path) -> (String, ImpurityValue) {
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
-    (format!("mtime:{path_str}"), ImpurityValue::FileMtime { path: path_str, mtime_ns })
+    (
+        format!("mtime:{path_str}"),
+        ImpurityValue::FileMtime {
+            path: path_str,
+            mtime_ns,
+        },
+    )
 }
 
 /// Record a file's content hash. Hashes zero bytes for missing files.
@@ -184,7 +196,13 @@ pub fn file_hash(path: &Path) -> (String, ImpurityValue) {
         }
         Err(_) => "0".repeat(64),
     };
-    (format!("hash:{path_str}"), ImpurityValue::FileHash { path: path_str, sha256 })
+    (
+        format!("hash:{path_str}"),
+        ImpurityValue::FileHash {
+            path: path_str,
+            sha256,
+        },
+    )
 }
 
 /// Record the kernel release (`uname -r`). Falls back to the
@@ -207,7 +225,9 @@ pub fn kernel_release() -> (String, ImpurityValue) {
 /// Record the binary's own content hash. Useful to detect when
 /// `spbench` itself changed between two runs (and therefore the
 /// measurement noise floor shifted).
-pub fn binary_hash(path: &Path) -> (String, ImpurityValue) { file_hash(path) }
+pub fn binary_hash(path: &Path) -> (String, ImpurityValue) {
+    file_hash(path)
+}
 
 // ── Helpers ──────────────────────────────────────────────────
 
@@ -230,13 +250,21 @@ mod tests {
     #[test]
     fn fingerprint_is_deterministic() {
         let mut a = BTreeMap::new();
-        a.insert("env:FOO".to_string(), ImpurityValue::EnvVar {
-            name: "FOO".to_string(), value: Some("bar".to_string()),
-        });
+        a.insert(
+            "env:FOO".to_string(),
+            ImpurityValue::EnvVar {
+                name: "FOO".to_string(),
+                value: Some("bar".to_string()),
+            },
+        );
         let mut b = BTreeMap::new();
-        b.insert("env:FOO".to_string(), ImpurityValue::EnvVar {
-            name: "FOO".to_string(), value: Some("bar".to_string()),
-        });
+        b.insert(
+            "env:FOO".to_string(),
+            ImpurityValue::EnvVar {
+                name: "FOO".to_string(),
+                value: Some("bar".to_string()),
+            },
+        );
         let fa = ImpurityFingerprint::compute(a);
         let fb = ImpurityFingerprint::compute(b);
         assert_eq!(fa.hex, fb.hex, "same inputs must produce same fingerprint");
@@ -245,31 +273,50 @@ mod tests {
     #[test]
     fn fingerprint_changes_with_value() {
         let mut a = BTreeMap::new();
-        a.insert("env:FOO".to_string(), ImpurityValue::EnvVar {
-            name: "FOO".to_string(), value: Some("bar".to_string()),
-        });
+        a.insert(
+            "env:FOO".to_string(),
+            ImpurityValue::EnvVar {
+                name: "FOO".to_string(),
+                value: Some("bar".to_string()),
+            },
+        );
         let mut b = BTreeMap::new();
-        b.insert("env:FOO".to_string(), ImpurityValue::EnvVar {
-            name: "FOO".to_string(), value: Some("baz".to_string()),
-        });
+        b.insert(
+            "env:FOO".to_string(),
+            ImpurityValue::EnvVar {
+                name: "FOO".to_string(),
+                value: Some("baz".to_string()),
+            },
+        );
         let fa = ImpurityFingerprint::compute(a);
         let fb = ImpurityFingerprint::compute(b);
-        assert_ne!(fa.hex, fb.hex, "different values must produce different fingerprints");
+        assert_ne!(
+            fa.hex, fb.hex,
+            "different values must produce different fingerprints"
+        );
         let d = fa.diff(&fb);
-        assert_eq!(d.changed.len(), 1, "exactly one impurity changed: {:?}", d);
+        assert_eq!(d.changed.len(), 1, "exactly one impurity changed: {d:?}");
         assert!(d.changed[0].0.contains("env:FOO"));
     }
 
     #[test]
     fn diff_detects_added_removed() {
         let mut a = BTreeMap::new();
-        a.insert("env:FOO".to_string(), ImpurityValue::EnvVar {
-            name: "FOO".to_string(), value: Some("1".to_string()),
-        });
+        a.insert(
+            "env:FOO".to_string(),
+            ImpurityValue::EnvVar {
+                name: "FOO".to_string(),
+                value: Some("1".to_string()),
+            },
+        );
         let mut b = BTreeMap::new();
-        b.insert("env:BAR".to_string(), ImpurityValue::EnvVar {
-            name: "BAR".to_string(), value: Some("2".to_string()),
-        });
+        b.insert(
+            "env:BAR".to_string(),
+            ImpurityValue::EnvVar {
+                name: "BAR".to_string(),
+                value: Some("2".to_string()),
+            },
+        );
         let fa = ImpurityFingerprint::compute(a);
         let fb = ImpurityFingerprint::compute(b);
         let d = fa.diff(&fb);
@@ -309,15 +356,21 @@ mod tests {
         assert_eq!(k, "kernel:release");
         if let ImpurityValue::Kernel { release } = v {
             assert!(!release.is_empty(), "kernel release should not be empty");
-        } else { panic!("wrong variant"); }
+        } else {
+            panic!("wrong variant");
+        }
     }
 
     #[test]
     fn diff_summary_handles_identical() {
         let mut a = BTreeMap::new();
-        a.insert("env:FOO".to_string(), ImpurityValue::EnvVar {
-            name: "FOO".to_string(), value: Some("bar".to_string()),
-        });
+        a.insert(
+            "env:FOO".to_string(),
+            ImpurityValue::EnvVar {
+                name: "FOO".to_string(),
+                value: Some("bar".to_string()),
+            },
+        );
         let fa = ImpurityFingerprint::compute(a.clone());
         let fb = ImpurityFingerprint::compute(a);
         let d = fa.diff(&fb);
@@ -328,16 +381,28 @@ mod tests {
     #[test]
     fn diff_summary_includes_changed_keys() {
         let mut a = BTreeMap::new();
-        a.insert("env:FOO".to_string(), ImpurityValue::EnvVar {
-            name: "FOO".to_string(), value: Some("1".to_string()),
-        });
-        a.insert("env:BAR".to_string(), ImpurityValue::EnvVar {
-            name: "BAR".to_string(), value: Some("2".to_string()),
-        });
+        a.insert(
+            "env:FOO".to_string(),
+            ImpurityValue::EnvVar {
+                name: "FOO".to_string(),
+                value: Some("1".to_string()),
+            },
+        );
+        a.insert(
+            "env:BAR".to_string(),
+            ImpurityValue::EnvVar {
+                name: "BAR".to_string(),
+                value: Some("2".to_string()),
+            },
+        );
         let mut b = BTreeMap::new();
-        b.insert("env:FOO".to_string(), ImpurityValue::EnvVar {
-            name: "FOO".to_string(), value: Some("9".to_string()),
-        });
+        b.insert(
+            "env:FOO".to_string(),
+            ImpurityValue::EnvVar {
+                name: "FOO".to_string(),
+                value: Some("9".to_string()),
+            },
+        );
         // b does NOT have env:BAR → it shows up under 'removed'.
         let fa = ImpurityFingerprint::compute(a);
         let fb = ImpurityFingerprint::compute(b);

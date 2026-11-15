@@ -49,7 +49,11 @@ pub struct Proxy {
 
 impl Proxy {
     pub fn new(spec: ProxySpec) -> Self {
-        Proxy { spec, stats: ProxyStats::default(), toxics: RwLock::new(HashMap::new()) }
+        Proxy {
+            spec,
+            stats: ProxyStats::default(),
+            toxics: RwLock::new(HashMap::new()),
+        }
     }
 
     /// Attach a toxic. Fails if the name is taken.
@@ -64,7 +68,12 @@ impl Proxy {
 
     /// Detach a toxic by name.
     pub async fn remove_toxic(&self, name: &str) -> Result<()> {
-        self.toxics.write().await.remove(name).map(|_| ()).ok_or_else(|| ChaosError::ToxicNotFound(name.to_string()))
+        self.toxics
+            .write()
+            .await
+            .remove(name)
+            .map(|_| ())
+            .ok_or_else(|| ChaosError::ToxicNotFound(name.to_string()))
     }
 
     /// The attached toxics, ordered by name.
@@ -81,7 +90,10 @@ impl Proxy {
             .listen
             .parse()
             .map_err(|e| ChaosError::InvalidSpec(format!("listen {:?}: {e}", self.spec.listen)))?;
-        TcpListener::bind(addr).await.map_err(|source| ChaosError::Bind { addr: self.spec.listen.clone(), source })
+        TcpListener::bind(addr).await.map_err(|source| ChaosError::Bind {
+            addr: self.spec.listen.clone(),
+            source,
+        })
     }
 
     /// Bind and serve until an accept error.
@@ -111,9 +123,13 @@ impl Proxy {
     }
 
     async fn handle_connection(&self, inbound: TcpStream) -> Result<()> {
-        let outbound = TcpStream::connect(&self.spec.upstream)
-            .await
-            .map_err(|source| ChaosError::Upstream { addr: self.spec.upstream.clone(), source })?;
+        let outbound =
+            TcpStream::connect(&self.spec.upstream)
+                .await
+                .map_err(|source| ChaosError::Upstream {
+                    addr: self.spec.upstream.clone(),
+                    source,
+                })?;
         self.stats.connections_total.fetch_add(1, Ordering::Relaxed);
         self.stats.connections_active.fetch_add(1, Ordering::Relaxed);
 
@@ -148,7 +164,13 @@ fn first_attr(toxics: &[Toxic], kind: ToxicKind, f: impl Fn(&Toxic) -> Option<u6
 }
 
 /// Forward one direction through the toxic stack.
-async fn pipe<R, W>(mut reader: R, mut writer: W, toxics: &[Toxic], timeout_ms: u64, bytes: &AtomicU64) -> Result<()>
+async fn pipe<R, W>(
+    mut reader: R,
+    mut writer: W,
+    toxics: &[Toxic],
+    timeout_ms: u64,
+    bytes: &AtomicU64,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -163,7 +185,12 @@ where
         let n = if timeout_ms > 0 {
             match tokio::time::timeout(Duration::from_millis(timeout_ms), reader.read(&mut buf)).await {
                 Ok(r) => r?,
-                Err(_) => return Err(ChaosError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "timeout toxic fired"))),
+                Err(_) => {
+                    return Err(ChaosError::Io(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "timeout toxic fired",
+                    )))
+                }
             }
         } else {
             reader.read(&mut buf).await?
@@ -190,21 +217,32 @@ fn reset_error(msg: &'static str) -> ChaosError {
 }
 
 fn reset_fires(toxics: &[Toxic], rng: &mut StdRng) -> bool {
-    toxics.iter().find(|t| t.kind == ToxicKind::ResetPeer).is_some_and(|t| t.fires(rng))
+    toxics
+        .iter()
+        .find(|t| t.kind == ToxicKind::ResetPeer)
+        .is_some_and(|t| t.fires(rng))
 }
 
 /// `latency ± jitter`, never negative.
 pub(crate) fn latency_delay(toxics: &[Toxic], rng: &mut StdRng) -> Duration {
-    let Some(t) = toxics.iter().find(|t| t.kind == ToxicKind::Latency) else { return Duration::ZERO };
+    let Some(t) = toxics.iter().find(|t| t.kind == ToxicKind::Latency) else {
+        return Duration::ZERO;
+    };
     let base = t.attributes.latency_ms.unwrap_or(0) as i64;
     let jitter = t.attributes.jitter_ms.unwrap_or(0) as i64;
-    let j = if jitter > 0 { rng.random_range(-jitter..=jitter) } else { 0 };
+    let j = if jitter > 0 {
+        rng.random_range(-jitter..=jitter)
+    } else {
+        0
+    };
     Duration::from_millis((base + j).max(0) as u64)
 }
 
 /// The time `n_bytes` take at `rate_kbps` KB/s; zero when no bandwidth toxic is set.
 pub(crate) fn bandwidth_delay(toxics: &[Toxic], n_bytes: u64) -> Duration {
-    let Some(t) = toxics.iter().find(|t| t.kind == ToxicKind::Bandwidth) else { return Duration::ZERO };
+    let Some(t) = toxics.iter().find(|t| t.kind == ToxicKind::Bandwidth) else {
+        return Duration::ZERO;
+    };
     match t.attributes.rate_kbps {
         Some(rate) if rate > 0 => Duration::from_secs_f64(n_bytes as f64 / (rate as f64 * 1024.0)),
         _ => Duration::ZERO,
@@ -249,13 +287,25 @@ mod tests {
     use crate::toxic::ToxicAttrs;
 
     fn toxic(kind: ToxicKind, attrs: ToxicAttrs) -> Toxic {
-        Toxic { name: "t".into(), kind, attributes: attrs, stream: 1.0 }
+        Toxic {
+            name: "t".into(),
+            kind,
+            attributes: attrs,
+            stream: 1.0,
+        }
     }
 
     #[test]
     fn latency_with_jitter_stays_inside_the_band() {
         let mut rng = StdRng::seed_from_u64(1);
-        let t = [toxic(ToxicKind::Latency, ToxicAttrs { latency_ms: Some(100), jitter_ms: Some(20), ..Default::default() })];
+        let t = [toxic(
+            ToxicKind::Latency,
+            ToxicAttrs {
+                latency_ms: Some(100),
+                jitter_ms: Some(20),
+                ..Default::default()
+            },
+        )];
         for _ in 0..200 {
             let d = latency_delay(&t, &mut rng).as_millis();
             assert!((80..=120).contains(&d), "{d}");
@@ -265,7 +315,13 @@ mod tests {
 
     #[test]
     fn bandwidth_delay_is_bytes_over_rate() {
-        let t = [toxic(ToxicKind::Bandwidth, ToxicAttrs { rate_kbps: Some(10), ..Default::default() })];
+        let t = [toxic(
+            ToxicKind::Bandwidth,
+            ToxicAttrs {
+                rate_kbps: Some(10),
+                ..Default::default()
+            },
+        )];
         // 10 KB at 10 KB/s is one second; the old integer arithmetic rounded small chunks to zero.
         assert_eq!(bandwidth_delay(&t, 10 * 1024), Duration::from_secs(1));
         assert!(bandwidth_delay(&t, 5) > Duration::ZERO);
@@ -274,10 +330,23 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_toxic_name_is_refused_and_remove_reports_missing() {
-        let p = Proxy::new(ProxySpec { name: "p".into(), listen: "127.0.0.1:0".into(), upstream: "127.0.0.1:9".into() });
-        p.add_toxic(toxic(ToxicKind::ResetPeer, ToxicAttrs::default())).await.unwrap();
-        assert!(matches!(p.add_toxic(toxic(ToxicKind::ResetPeer, ToxicAttrs::default())).await, Err(ChaosError::ToxicExists(_))));
+        let p = Proxy::new(ProxySpec {
+            name: "p".into(),
+            listen: "127.0.0.1:0".into(),
+            upstream: "127.0.0.1:9".into(),
+        });
+        p.add_toxic(toxic(ToxicKind::ResetPeer, ToxicAttrs::default()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            p.add_toxic(toxic(ToxicKind::ResetPeer, ToxicAttrs::default()))
+                .await,
+            Err(ChaosError::ToxicExists(_))
+        ));
         p.remove_toxic("t").await.unwrap();
-        assert!(matches!(p.remove_toxic("t").await, Err(ChaosError::ToxicNotFound(_))));
+        assert!(matches!(
+            p.remove_toxic("t").await,
+            Err(ChaosError::ToxicNotFound(_))
+        ));
     }
 }

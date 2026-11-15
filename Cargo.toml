@@ -28,6 +28,8 @@ members = [
     "caretaker-emit",
     "caretaker-harness",
     "caretaker-chaos",
+    "caretaker-spbench",
+    "caretaker-profile",
 ]
 exclude = [
     "vendor/invokr",

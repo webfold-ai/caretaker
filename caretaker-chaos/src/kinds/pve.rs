@@ -12,26 +12,44 @@ pub struct PveClient {
 }
 
 fn target(e: impl ToString) -> ChaosError {
-    ChaosError::Target { target: "pve", detail: e.to_string() }
+    ChaosError::Target {
+        target: "pve",
+        detail: e.to_string(),
+    }
 }
 
 impl PveClient {
     pub fn from_env() -> Result<Self> {
         let var = |k: &str| std::env::var(k).map_err(|_| ChaosError::InvalidAttr(format!("{k} not set")));
-        Ok(PveClient { base: var("PVE_API")?, token: var("PVE_TOKEN")?, node: var("PVE_NODE")? })
+        Ok(PveClient {
+            base: var("PVE_API")?,
+            token: var("PVE_TOKEN")?,
+            node: var("PVE_NODE")?,
+        })
     }
 
     fn url(&self, vmid: u64, tail: &str) -> String {
-        format!("{}/api2/json/nodes/{}/qemu/{vmid}/{tail}", self.base.trim_end_matches('/'), self.node)
+        format!(
+            "{}/api2/json/nodes/{}/qemu/{vmid}/{tail}",
+            self.base.trim_end_matches('/'),
+            self.node
+        )
     }
 
     pub async fn stop_vm(&self, vmid: u64) -> Result<()> {
-        let r = http().post(self.url(vmid, "status/stop")).header("Authorization", format!("PVEAPIToken={}", self.token)).send().await.map_err(target)?;
+        let r = http()
+            .post(self.url(vmid, "status/stop"))
+            .header("Authorization", format!("PVEAPIToken={}", self.token))
+            .send()
+            .await
+            .map_err(target)?;
         ensure_ok("pve", "stop_vm", r.status(), false)
     }
 
     pub async fn snapshot_vm(&self, vmid: u64, snapname: &str) -> Result<()> {
-        let body = url::form_urlencoded::Serializer::new(String::new()).append_pair("snapname", snapname).finish();
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("snapname", snapname)
+            .finish();
         let r = http()
             .post(self.url(vmid, "snapshot"))
             .header("Authorization", format!("PVEAPIToken={}", self.token))
@@ -44,8 +62,16 @@ impl PveClient {
     }
 
     pub async fn rollback_vm(&self, vmid: u64, snapname: &str) -> Result<()> {
-        let tail = format!("snapshot/{}/rollback", url::form_urlencoded::byte_serialize(snapname.as_bytes()).collect::<String>());
-        let r = http().post(self.url(vmid, &tail)).header("Authorization", format!("PVEAPIToken={}", self.token)).send().await.map_err(target)?;
+        let tail = format!(
+            "snapshot/{}/rollback",
+            url::form_urlencoded::byte_serialize(snapname.as_bytes()).collect::<String>()
+        );
+        let r = http()
+            .post(self.url(vmid, &tail))
+            .header("Authorization", format!("PVEAPIToken={}", self.token))
+            .send()
+            .await
+            .map_err(target)?;
         ensure_ok("pve", "rollback_vm", r.status(), false)
     }
 }
