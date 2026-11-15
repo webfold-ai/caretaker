@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use caretaker_datasource::gitref::GitRefDatasource;
-use caretaker_datasource::pins::{self, DuplicateSource, GitPin, Policy, RefKind, Verdict};
+use caretaker_datasource::pins::{self, GitPin, Policy, RefKind, Verdict};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -305,47 +305,23 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
         exclude: c.exclude.clone(),
         ..Policy::default()
     };
-    let mut plan = pins::resolve(all, &GitRefDatasource::with_git(c.git.clone()), &policy).await;
-
-    // One copy of every git source: read each lockfile once and reconcile the pins that use it.
-    let mut duplicates: Vec<(PathBuf, Vec<DuplicateSource>)> = Vec::new();
-    let locks: BTreeSet<PathBuf> = plan
-        .iter()
-        .filter_map(|(p, _)| pins::lockfile_for(&p.manifest, None))
-        .collect();
-    for lock in locks {
-        let packages = pins::read_lock(&lock).map_err(|e| e.to_string())?;
-        let mut mine: Vec<(GitPin, Verdict)> = Vec::new();
-        let mut rest: Vec<(GitPin, Verdict)> = Vec::new();
-        for item in plan.drain(..) {
-            if pins::lockfile_for(&item.0.manifest, None).as_ref() == Some(&lock) {
-                mine.push(item);
-            } else {
-                rest.push(item);
-            }
-        }
-        pins::reconcile_with_lock(&mut mine, &packages);
-        plan = rest;
-        plan.extend(mine);
-        let dups = pins::duplicate_git_sources(&packages);
-        if !dups.is_empty() {
-            duplicates.push((lock, dups));
-        }
-    }
-
-    let stale = plan
-        .iter()
-        .filter(|(_, v)| matches!(v, Verdict::Stale { .. }))
-        .count();
-    let unreachable = plan
-        .iter()
-        .filter(|(_, v)| matches!(v, Verdict::Unreachable { .. }))
-        .count();
-    let held = plan
-        .iter()
-        .filter(|(_, v)| matches!(v, Verdict::Held { .. }))
-        .count();
-    let duplicate_count: usize = duplicates.iter().map(|(_, d)| d.len()).sum();
+    // One copy of every git source: the audit reads each lockfile once and reconciles the pins that
+    // use it. `caretakerctl verify`'s pin gate runs this same function.
+    let audit = pins::audit_pins(
+        all,
+        &GitRefDatasource::with_git(c.git.clone()),
+        &policy,
+        None,
+        &[],
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let stale = audit.stale().len();
+    let unreachable = audit.unreachable().len();
+    let held = audit.held().len();
+    let duplicate_count = audit.duplicate_count();
+    let mut plan = audit.plan;
+    let duplicates = audit.duplicates;
 
     if c.json {
         let rows: Vec<_> = plan
@@ -515,20 +491,20 @@ fn resolves(dir: &Path) -> Result<(), String> {
 /// Try each stale pin alone. A pin whose bump leaves the graph unresolvable (the new revision no
 /// longer has a crate this one names, say) becomes `Held`; the rest proceed.
 fn hold_back_pins_that_break_the_graph(plan: &mut [(GitPin, Verdict)]) {
-    for entry in plan.iter_mut() {
-        if !matches!(entry.1, Verdict::Stale { .. }) {
+    for item in plan.iter_mut() {
+        if !matches!(item.1, Verdict::Stale { .. }) {
             continue;
         }
-        let one = vec![entry.clone()];
+        let one = vec![item.clone()];
         let snap = snapshot_of(&one);
         let verdict = match pins::apply(&one) {
-            Ok(_) => resolves(&dir_of(&entry.0.manifest)),
+            Ok(_) => resolves(&dir_of(&item.0.manifest)),
             Err(e) => Err(e.to_string()),
         };
         restore(&snap);
         if let Err(why) = verdict {
-            eprintln!("held back {}: {why}", entry.0.package);
-            entry.1 = Verdict::Held {
+            eprintln!("held back {}: {why}", item.0.package);
+            item.1 = Verdict::Held {
                 why: format!("the graph does not resolve with this bump: {why}"),
             };
         }
