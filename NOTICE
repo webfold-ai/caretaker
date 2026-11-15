@@ -2,3 +2,32 @@ caretaker
 Copyright 2026 Ptyktos contributors
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes material from the following upstream projects.
+
+cloudflare/security-audit-skill (MIT License)
+  Copyright (c) 2025-2026 Cloudflare, Inc.
+  https://github.com/cloudflare/security-audit-skill, read at commit c1c8a8c1471069fb0e188eeaff69b8e8db6564a8.
+  - caretaker-gates/schemas/report-schema.json is a verbatim copy of skills/security-audit/report-schema.json.
+  - caretaker-gates/src/{findings,ledger,preflight,text}.rs are Rust ports of validate-findings.cjs and
+    validate-coverage-ledger.cjs; caretaker-gates/tests/{findings_port,ledger_port}.rs are ports of their
+    test files. Changes: translated from JavaScript to Rust, Node-specific tests mapped or marked not
+    applicable in caretaker-gates/tests/PORT-LEDGER.md.
+  - docs/practices/security-audit/attack-classes/*.md are verbatim copies of the attack-class and
+    companion checklist files.
+  The MIT licence text is kept beside the copied files
+  (caretaker-gates/schemas/LICENSE-cloudflare-security-audit-skill and
+  docs/practices/security-audit/attack-classes/LICENSE-cloudflare-security-audit-skill).
+
+google/elephant-goldfish-model (Apache License 2.0)
+  https://github.com/google/elephant-goldfish-model, read at commit e4747323aab66157812cd3a71755f6447b2803a2.
+  docs/practices/goldfish-review-loop.md and caretaker-gates/src/review_loop.rs describe and check the
+  elephant/goldfish review loop defined by that project (the role split, the fresh-context rule, the
+  retry-then-not-run rule, the clean-round and two-consecutive-clean-rounds convergence rule, the 5 round
+  cap). No upstream source file is copied; the record format and the gate are original to this repository.
+
+mozilla/sccache (Apache License 2.0)
+  https://github.com/mozilla/sccache. scripts/provision-build-box-sccache.sh, the Dockerfiles and
+  nix/lib/default.nix download or reference the unmodified release binary (v0.19.0); no sccache source is
+  copied. docs/practices/build-box-sccache.md and caretaker-gates/src/build_box.rs describe and check how
+  the build box is wired to it.

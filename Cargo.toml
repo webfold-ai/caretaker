@@ -27,6 +27,7 @@ members = [
     "caretaker-bindings",
     "caretaker-emit",
     "caretaker-harness",
+    "caretaker-gates",
 ]
 exclude = [
     "vendor/invokr",

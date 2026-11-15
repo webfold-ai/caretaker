@@ -103,6 +103,9 @@ let
       # before any push).
       oci ? { },
       sbom ? true,
+      # Put sccache on the development shell's PATH as cargo's RUSTC_WRAPPER (disk cache, 10G cap).
+      # Never applied to package or gate derivations: they stay hermetic and reproducible.
+      devShellSccache ? true,
       # Package version in derivation names (the binary itself carries Cargo's version).
       version ? "0.1.0",
     }:
@@ -205,16 +208,28 @@ let
         program = "${reproScript}/bin/tas-repro-check";
         meta.description = "Build an installable twice and compare the results byte for byte";
       };
-      devShell = craneLib.devShell {
-        packages = [
-          pkgs.cargo-deny
-          pkgs.cargo-audit
-          pkgs.cargo-cyclonedx
-          pkgs.skopeo
-          pkgs.jq
-          pkgs.git
-        ];
-      };
+      devShell = craneLib.devShell (
+        {
+          packages = [
+            pkgs.cargo-deny
+            pkgs.cargo-audit
+            pkgs.cargo-cyclonedx
+            pkgs.skopeo
+            pkgs.jq
+            pkgs.git
+          ] ++ lib.optional devShellSccache pkgs.sccache;
+        }
+        # sccache (mozilla/sccache, Apache-2.0) in the development shell only: cargo runs there with
+        # a writable home and a persistent cache. The sandboxed package and gate derivations stay
+        # hermetic (no wrapper, no cache outside the store), so `tas-repro-check` still compares
+        # byte-identical builds; crane's dependency derivation is their cache. Incremental
+        # compilation is off because sccache cannot cache it.
+        // lib.optionalAttrs devShellSccache {
+          RUSTC_WRAPPER = "${pkgs.sccache}/bin/sccache";
+          SCCACHE_CACHE_SIZE = "10G";
+          CARGO_INCREMENTAL = "0";
+        }
+      );
     };
 
   # Whole-flake convenience: every system, standard output names.

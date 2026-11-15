@@ -11,8 +11,20 @@ ARG RUST_VERSION=1.88.0
 
 FROM rust:${RUST_VERSION} AS builder
 WORKDIR /build
+# sccache (mozilla/sccache, Apache-2.0): rustc wrapper with a BuildKit-mounted local disk cache,
+# capped at 5G; pinned release and sha256; incremental off (sccache cannot cache it).
+ARG SCCACHE_VERSION=0.19.0
+ARG SCCACHE_SHA256=aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd
+RUN mkdir /opt/sccache-install \
+ && curl -fsSL -o /opt/sccache-install/sccache.tgz \
+      "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+ && echo "${SCCACHE_SHA256}  /opt/sccache-install/sccache.tgz" | sha256sum -c - \
+ && tar -xzf /opt/sccache-install/sccache.tgz -C /opt/sccache-install \
+ && install -m 0755 "/opt/sccache-install/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" /usr/local/bin/sccache \
+ && rm -rf /opt/sccache-install
+ENV RUSTC_WRAPPER=/usr/local/bin/sccache SCCACHE_DIR=/sccache SCCACHE_CACHE_SIZE=5G CARGO_INCREMENTAL=0
 COPY . .
-RUN cargo build --release --locked \
+RUN --mount=type=cache,target=/sccache cargo build --release --locked \
       -p caretaker-datasource --bin caretaker-pins --bin caretaker-toolchain \
       -p caretaker-bump
 
