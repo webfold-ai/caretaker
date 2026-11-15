@@ -63,6 +63,7 @@ over-ride convention everywhere else.
 | `cargo clippy --workspace --all-targets -- -D warnings` | Yes |
 | `cargo test --workspace --quiet` | Yes |
 | `cargo deny check advisories` | Yes |
+| `caretakerctl verify --profile toolchain` (or `caretaker-toolchain check`) | Yes, for any repo that names a Rust compiler outside `Cargo.toml` (Dockerfile, flake, workflow) |
 
 **Regression (test recursion).** `benchmarks/collect_evidence.sh` runs
 `cargo test --workspace`, which ran the `scripts_emit_compatible_jsonl` test, which
