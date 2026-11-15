@@ -79,6 +79,7 @@ over-ride convention everywhere else.
 | `cargo clippy --workspace --all-targets -- -D warnings` | Yes |
 | `cargo test --workspace --quiet` | Yes |
 | `cargo deny check advisories` | Yes |
+| `caretakerctl verify --profile toolchain` (or `caretaker-toolchain check`) | Yes, for any repo that names a Rust compiler outside `Cargo.toml` (Dockerfile, flake, workflow) |
 
 **Mechanical gates (`caretakerctl verify`, `caretaker-verification::gates`).** These run inside the
 `rust-fast` / `rust-standard` profiles and cannot be waived: there is no flag, allow-list or `--skip`.

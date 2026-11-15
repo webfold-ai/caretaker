@@ -31,15 +31,12 @@ members = [
 exclude = [
     "vendor/invokr",
     # Workflow templates carry `{{CRATE_NAME}}` placeholders and are rendered into a real crate
-    # before use — they are not manifests. Cargo parses every `Cargo.toml` beneath a member's
-    # directory, so `caretaker-ossf/templates/fuzz/Cargo.toml` was read as a package and failed with
-    #   error: invalid key-value pair, expected key
-    #   --> caretaker-ossf/templates/fuzz/Cargo.toml:12:1
-    #    |
-    # 12 | {{CRATE_NAME}} = { path = ".." }
-    # This bites any consumer that depends on one crate from this repo by git: cargo loads the whole
-    # workspace to resolve it. Discovered via ptyktos-coding-agent, whose `caretaker-emit` dep
-    # could not resolve until this was excluded.
+    # before use; they are not manifests. This `exclude` keeps them out of the workspace's own
+    # member glob, but it does NOT stop cargo from reading them when another repository depends on one
+    # crate here by git: cargo scans the whole checkout for `Cargo.toml` files and fails on the first
+    # one that does not parse (`invalid key-value pair, expected key` at `{{CRATE_NAME}} = ...`).
+    # The fuzz manifest template is therefore stored as `fuzz/Cargo.toml.tmpl` and written out as
+    # `fuzz/Cargo.toml` by `caretaker-ossf/src/template_table.rs`.
     "caretaker-ossf/templates/**",
 ]
 
