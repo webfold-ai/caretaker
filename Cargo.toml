@@ -27,6 +27,9 @@ members = [
     "caretaker-bindings",
     "caretaker-emit",
     "caretaker-harness",
+    "caretaker-chaos",
+    "caretaker-spbench",
+    "caretaker-profile",
     "caretaker-gates",
 ]
 exclude = [

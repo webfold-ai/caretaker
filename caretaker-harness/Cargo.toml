@@ -20,3 +20,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+# The harness drives faultbox over HTTP; the end-to-end test runs the merged server in process.
+caretaker-chaos = { path = "../caretaker-chaos" }
+axum = { workspace = true }
+tokio = { workspace = true }

@@ -97,6 +97,24 @@ that is intentionally beyond Renovate/Dependabot in this slice.
 
 (2) = Phase 2 / Phase 3 in `docs/roadmap.md`.
 
+## Benchmarking, profiling and fault injection
+
+Merged from `Ptyktos/spbench` and `Ptyktos/faultbox`, plus the capability of `EmbarkStudios/puffin` and
+`EmbarkStudios/tiny-bench`. One home per capability; `caretaker-bench` keeps the criterion suites for caretaker's
+own hot paths and everything that compares two samples goes through `caretaker-spbench::stats`.
+
+| Capability | Where | Not here |
+|---|---|---|
+| Time an external command, store the run, compare with a base run (bootstrap CI, Welch t, change decision) | `caretaker-spbench` (`spbench run/compare/list/report`) | the bedrock web server and dashboard (`caretaker-dashboard` owns dashboards) |
+| Regression alert (latest run vs the one before, over a threshold) | `spbench report`, `runner::regression_alerts` | GitHub check runs and PR comments (`caretaker-forge-github`) |
+| In-code bench with a persisted baseline and a returned verdict (tiny-bench) | `caretaker_spbench::tinybench` | HTML reports (criterion, in `caretaker-bench`) |
+| Repeated timing, timed iterators (tiny-bench timer) | `caretaker_spbench::tinybench::{time, time_times, TimedIterator}` | |
+| Scopes, frames, merged scope trees, folded stacks, SVG flamegraph, HTTP viewer (puffin) | `caretaker-profile` | puffin's compressed byte stream and egui viewer |
+| Loom / turmoil verdict recording | `spbench test --type loom\|turmoil` | the vendored loom and turmoil source trees (not referenced by anything) |
+| TCP chaos proxy, toxics, toxiproxy-shaped REST | `caretaker-chaos` (`faultbox serve`) | |
+| Docker, Proxmox VE, LXD, Kubernetes, Spin, arcbox, process, micro-sandbox faults | `caretaker_chaos::kinds` | wasmtime fuel helpers (a host-call budget replaces them) |
+| Peer-mesh control plane over `transport::native` (dialkey auth, gossip) | `caretaker_chaos::overwatch::serve_stream` serves any stream | the `NativeEndpoint` binding: blocked on the toolchain, see the PR |
+
 ## Configuration
 
 | Capability                                       | Renovate | Dependabot | caretaker |
