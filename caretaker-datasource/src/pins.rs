@@ -233,7 +233,7 @@ fn pin_from(manifest: &Path, prefix: &[String], name: &str, dep: &Item) -> Optio
     })
 }
 
-/// Every git dependency in every `Cargo.toml` under `root` (skipping `target`, `.git`,
+/// Every git dependency in every `Cargo.toml` under `root` (skipping `target`, `.git`, `.caretaker`,
 /// `node_modules` and `vendor`).
 ///
 /// # Errors
@@ -245,9 +245,20 @@ pub fn scan_tree(root: &Path) -> Result<Vec<GitPin>, PinError> {
     manifests.sort();
     let mut pins = Vec::new();
     for m in manifests {
+        // A scaffold template (`{{CRATE_NAME}} = { path = ".." }`) is not a manifest cargo reads.
+        // Any other manifest that does not parse is an error: skipping it would hide its pins.
+        if is_template(&m) {
+            continue;
+        }
         pins.extend(scan_manifest(&m)?);
     }
     Ok(pins)
+}
+
+/// A manifest with `{{placeholder}}` template syntax, which is a file to be rendered, not TOML.
+fn is_template(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .is_ok_and(|text| text.contains("{{") && text.parse::<DocumentMut>().is_err())
 }
 
 fn collect_manifests(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), PinError> {
@@ -261,7 +272,10 @@ fn collect_manifests(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), PinError>
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if entry.file_type().map_err(io)?.is_dir() {
-            if !matches!(name.as_ref(), "target" | ".git" | "node_modules" | "vendor") {
+            if !matches!(
+                name.as_ref(),
+                "target" | ".git" | ".caretaker" | "node_modules" | "vendor"
+            ) {
                 collect_manifests(&path, out)?;
             }
         } else if name == "Cargo.toml" {
@@ -762,6 +776,127 @@ fn converge_siblings(plan: &mut [(GitPin, Verdict)]) {
             };
         }
     }
+}
+
+// ---------------------------------------------------------------- auditing
+
+/// Everything `caretaker-pins check` knows about a tree: a decision for every pin, reconciled with
+/// the lockfile that builds it, and every git source a lockfile resolves at more than one commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinAudit {
+    pub plan: Vec<(GitPin, Verdict)>,
+    pub duplicates: Vec<(PathBuf, Vec<DuplicateSource>)>,
+}
+
+impl PinAudit {
+    /// Pins that are behind their remote (or on a leftover work branch) and could be bumped.
+    #[must_use]
+    pub fn stale(&self) -> Vec<&(GitPin, Verdict)> {
+        self.plan
+            .iter()
+            .filter(|(_, v)| matches!(v, Verdict::Stale { .. }))
+            .collect()
+    }
+
+    /// Pins whose remote could not be read.
+    #[must_use]
+    pub fn unreachable(&self) -> Vec<&(GitPin, Verdict)> {
+        self.plan
+            .iter()
+            .filter(|(_, v)| matches!(v, Verdict::Unreachable { .. }))
+            .collect()
+    }
+
+    /// Pins that are behind but cannot move before another crate in the graph does.
+    #[must_use]
+    pub fn held(&self) -> Vec<&(GitPin, Verdict)> {
+        self.plan
+            .iter()
+            .filter(|(_, v)| matches!(v, Verdict::Held { .. }))
+            .collect()
+    }
+
+    /// How many git sources resolve at more than one commit, across every lockfile read.
+    #[must_use]
+    pub fn duplicate_count(&self) -> usize {
+        self.duplicates.iter().map(|(_, d)| d.len()).sum()
+    }
+
+    /// The `caretaker-pins check` exit code for this audit: `1` stale, `2` unreachable, `4`
+    /// duplicate source, `0` clean. Held pins do not count (they cannot move yet).
+    #[must_use]
+    pub fn exit_code(&self) -> u8 {
+        if !self.stale().is_empty() {
+            1
+        } else if !self.unreachable().is_empty() {
+            2
+        } else if self.duplicate_count() > 0 {
+            4
+        } else {
+            0
+        }
+    }
+}
+
+/// Decide every pin in `pins` against its remote, reconcile the decisions with the lockfile that
+/// builds each manifest, and list the git sources a lockfile resolves at more than one commit.
+///
+/// A lockfile is read for every pin's manifest (searching upward, not above `stop` when given) and
+/// for every path in `extra_locks`, so a duplicate source is reported even when no manifest names a
+/// git dependency directly (a transitive pair of copies).
+///
+/// # Errors
+/// [`PinError`] if a lockfile cannot be read or parsed.
+#[instrument(err, skip_all, fields(pins = pins.len()))]
+pub async fn audit_pins(
+    pins: Vec<GitPin>,
+    source: &GitRefDatasource,
+    policy: &Policy,
+    stop: Option<&Path>,
+    extra_locks: &[PathBuf],
+) -> Result<PinAudit, PinError> {
+    let mut plan = resolve(pins, source, policy).await;
+    let mut duplicates: Vec<(PathBuf, Vec<DuplicateSource>)> = Vec::new();
+    let mut locks: std::collections::BTreeSet<PathBuf> = plan
+        .iter()
+        .filter_map(|(p, _)| lockfile_for(&p.manifest, stop))
+        .collect();
+    locks.extend(extra_locks.iter().filter(|l| l.is_file()).cloned());
+    for lock in locks {
+        let packages = read_lock(&lock)?;
+        let mut mine: Vec<(GitPin, Verdict)> = Vec::new();
+        let mut rest: Vec<(GitPin, Verdict)> = Vec::new();
+        for item in plan.drain(..) {
+            if lockfile_for(&item.0.manifest, stop).as_ref() == Some(&lock) {
+                mine.push(item);
+            } else {
+                rest.push(item);
+            }
+        }
+        reconcile_with_lock(&mut mine, &packages);
+        plan = rest;
+        plan.extend(mine);
+        let dups = duplicate_git_sources(&packages);
+        if !dups.is_empty() {
+            duplicates.push((lock, dups));
+        }
+    }
+    Ok(PinAudit { plan, duplicates })
+}
+
+/// [`audit_pins`] over every manifest under `root`, confined to `root`: only lockfiles at or below
+/// it are consulted, and `root/Cargo.lock` is always read.
+///
+/// # Errors
+/// [`PinError`] if a manifest or lockfile cannot be read or parsed.
+#[instrument(err, skip_all, fields(root = %root.display()))]
+pub async fn audit_tree(
+    root: &Path,
+    source: &GitRefDatasource,
+    policy: &Policy,
+) -> Result<PinAudit, PinError> {
+    let pins = scan_tree(root)?;
+    audit_pins(pins, source, policy, Some(root), &[root.join("Cargo.lock")]).await
 }
 
 // ---------------------------------------------------------------- applying
@@ -1476,6 +1611,31 @@ patched = { git = "URL", rev = "1234567" }
         }
         let pins = scan_tree(tmp.path()).unwrap();
         assert_eq!(pins.len(), 2, "{pins:?}");
+    }
+
+    #[test]
+    fn scan_tree_skips_scaffold_templates_but_not_broken_manifests() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(".caretaker")
+            .join("test-scratch");
+        std::fs::create_dir_all(&root).unwrap();
+        let tmp = tempfile::Builder::new().prefix("scan-").tempdir_in(root).unwrap();
+        std::fs::create_dir_all(tmp.path().join("templates")).unwrap();
+        std::fs::write(
+            tmp.path().join("templates/Cargo.toml"),
+            "[dependencies]\n{{CRATE_NAME}} = { path = \"..\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("Cargo.toml"),
+            "[dependencies]\nx = { git = \"u\", rev = \"1\" }\n",
+        )
+        .unwrap();
+        assert_eq!(scan_tree(tmp.path()).unwrap().len(), 1);
+        // The same tree with a genuinely broken manifest is still an error.
+        std::fs::write(tmp.path().join("templates/Cargo.toml"), "[dependencies\nx =").unwrap();
+        assert!(scan_tree(tmp.path()).is_err());
     }
 
     #[test]

@@ -8,6 +8,10 @@
 //! - `cargo audit` (RustSec)
 //! - `cargo deny check advisories bans licenses sources`
 //!
+//! Three gates that cannot be waived live in [`gates`]: `Pins` (stale git pins, duplicate git
+//! sources), `BaseFresh` (built on the current base tip) and `NoRegression` (no test that passed
+//! at the base fails at HEAD). A command with no driver is a failure, never a silent skip.
+//!
 //! Each driver wraps `caretaker_cargo::runner` and produces an
 //! `Evidence` row keyed to an `EvaluationSubject`. Drivers are stateless
 //! and run inside the worker process.
@@ -23,6 +27,7 @@
 #![forbid(unsafe_code)]
 #![recursion_limit = "256"]
 
+pub mod gates;
 pub mod qa;
 
 use std::path::Path;
@@ -35,7 +40,8 @@ use sha2::Digest as _;
 use thiserror::Error;
 use tracing::instrument;
 
-use caretaker_cargo::runner::{CargoRunner, CommandOutput, RunnerOptions};
+pub use caretaker_cargo::runner::RunnerOptions;
+use caretaker_cargo::runner::{CargoRunner, CommandOutput};
 use caretaker_cargo::CargoError;
 use caretaker_domain::{
     digest::Digest,
@@ -77,6 +83,10 @@ impl VerificationProfile {
             id: ProfileId::new("rust-fast".to_owned()),
             description: "fast iteration".to_owned(),
             commands: vec![
+                // The gates that stop outdated pins / bases come first: there is no point
+                // building on either.
+                ProfileCommand::Pins,
+                ProfileCommand::BaseFresh,
                 ProfileCommand::Cargo("fmt --all -- --check".to_owned()),
                 ProfileCommand::Cargo("check --workspace --all-targets --all-features".to_owned()),
                 ProfileCommand::CargoDeny("advisories bans licenses sources".to_owned()),
@@ -94,6 +104,8 @@ impl VerificationProfile {
         p.commands.push(ProfileCommand::Cargo(
             "test --workspace --all-features".to_owned(),
         ));
+        // Last: it builds and runs the suite twice (base and HEAD).
+        p.commands.push(ProfileCommand::NoRegression { command: None });
         p
     }
 
@@ -141,6 +153,18 @@ pub enum ProfileCommand {
     CargoAudit,
     CargoDeny(String),
     CargoSemverChecks(String),
+    /// Gate: every git pin is current and every git source has one copy (`caretaker-pins check`).
+    Pins,
+    /// Gate: the base branch's tip (`CARETAKER_BASE`, else `origin/HEAD`, `origin/main`,
+    /// `origin/master`) is an ancestor of `HEAD`.
+    BaseFresh,
+    /// Gate: no test that passed at the base commit fails, is ignored or disappears at `HEAD`.
+    /// `command` is the test command (default `cargo test --workspace --all-features
+    /// --no-fail-fast`). There is deliberately no waiver, allow-list or skip.
+    NoRegression {
+        #[serde(default)]
+        command: Option<String>,
+    },
     /// Rust compiler pins (toolchain file, Dockerfile/compose image tags, flake, workflows, MSRV)
     /// are consistent and not below what the locked graph needs. Fails on any pending change;
     /// `caretaker-toolchain apply` fixes it. See [`caretaker_datasource::toolchain`].
@@ -152,6 +176,7 @@ pub enum ProfileCommand {
     Qa {
         check: caretaker_domain::QaKind,
     },
+    /// A command this build has no driver for. `run_profile` reports it as a failure.
     #[serde(other)]
     Other,
 }
@@ -287,6 +312,52 @@ impl Driver for CargoDenyDriver {
         let out = runner.deny_check(workdir).await?;
         wrap_to_evidence(subject, self.kind(), out)
     }
+}
+
+/// Runs a `cargo` subcommand exactly as the profile spelled it (`package --allow-dirty`), so a
+/// command is never quietly replaced by a different one.
+#[derive(Debug, Clone)]
+pub struct CargoArgsDriver {
+    args: String,
+    kind: EvidenceKind,
+}
+
+impl CargoArgsDriver {
+    pub fn new(args: impl Into<String>, kind: EvidenceKind) -> Self {
+        Self {
+            args: args.into(),
+            kind,
+        }
+    }
+}
+
+#[async_trait]
+impl Driver for CargoArgsDriver {
+    fn kind(&self) -> EvidenceKind {
+        self.kind
+    }
+
+    async fn execute(
+        &self,
+        subject: &EvaluationSubject,
+        runner: &CargoRunner,
+        workdir: &Path,
+    ) -> VerificationResult<Evidence> {
+        let args: Vec<&str> = self.args.split_whitespace().collect();
+        let out = runner.cmd(workdir, &args).await?;
+        wrap_to_evidence(subject, self.kind(), out)
+    }
+}
+
+/// Evidence for a profile command this build has no driver for: a failure, never a silent skip.
+fn unsupported_command_evidence(subject: &EvaluationSubject, kind: EvidenceKind, what: &str) -> Evidence {
+    gates::failed(
+        subject,
+        kind,
+        "unsupported-command",
+        format!("not run: {what} has no driver in this build; a gate that did not run is not a passing gate"),
+        Utc::now(),
+    )
 }
 
 /// The compiler-consistency gate: every place the repository names a Rust compiler agrees and is not
@@ -456,6 +527,9 @@ fn kind_name(kind: EvidenceKind) -> &'static str {
         EvidenceKind::VisualRegression => "qa-visual-regression",
         EvidenceKind::AccessibilityAudit => "qa-accessibility-audit",
         EvidenceKind::WebSecurityScan => "qa-web-security-scan",
+        EvidenceKind::PinFreshness => "caretaker-pins",
+        EvidenceKind::BaseFreshness => "caretaker-base-fresh",
+        EvidenceKind::RegressionCheck => "caretaker-no-regression",
     }
 }
 
@@ -516,18 +590,37 @@ impl Verifier {
                 ProfileCommand::Cargo(args) if args.starts_with("clippy ") => Box::new(CargoClippyDriver),
                 ProfileCommand::CargoAudit => Box::new(CargoAuditDriver),
                 ProfileCommand::CargoDeny(_) => Box::new(CargoDenyDriver),
+                ProfileCommand::Pins => Box::new(gates::pins_gate::PinsDriver::default()),
+                ProfileCommand::BaseFresh => Box::new(gates::base_fresh::BaseFreshDriver::from_env()),
                 ProfileCommand::Toolchain => Box::new(ToolchainDriver),
-                ProfileCommand::Cargo(_) => Box::new(CargoCheckDriver), // safe-ish fallback
+                ProfileCommand::NoRegression { command } => {
+                    Box::new(gates::regression::NoRegressionDriver::new(command.clone()))
+                }
+                ProfileCommand::CargoSemverChecks(args) => Box::new(CargoArgsDriver::new(
+                    format!("semver-checks {args}"),
+                    EvidenceKind::SemverCheck,
+                )),
+                // Run what the profile says, not a different cargo command.
+                ProfileCommand::Cargo(args) => {
+                    Box::new(CargoArgsDriver::new(args.clone(), EvidenceKind::Build))
+                }
                 ProfileCommand::Qa { check } => {
                     out.push(qa_requires_runtime_evidence(subject, *check));
                     break;
                 }
-                ProfileCommand::CargoSemverChecks(_) | ProfileCommand::Other => continue,
+                ProfileCommand::Other => {
+                    out.push(unsupported_command_evidence(
+                        subject,
+                        EvidenceKind::PolicyEvaluation,
+                        "an unrecognised profile command",
+                    ));
+                    break;
+                }
             };
             let ev = driver.execute(subject, &self.runner, workdir).await?;
-            // Fail fast: if a profile command fails, don't bother running
-            // the rest (Phase 1 conservatively).
-            if matches!(ev.status, EvidenceStatus::Failed) {
+            // Fail fast: anything that is not a pass (failed, timed out, infrastructure error)
+            // stops the profile; the rest would be built on a state already known to be bad.
+            if !ev.status.counts_as_passed() {
                 out.push(ev);
                 break;
             }
@@ -586,9 +679,68 @@ mod tests {
     }
 
     #[test]
-    fn rust_fast_profile_has_three_commands() {
+    fn rust_fast_profile_starts_with_the_pin_and_base_gates() {
         let p = VerificationProfile::rust_fast();
-        assert_eq!(p.commands.len(), 3);
+        assert_eq!(p.commands.len(), 5);
+        assert_eq!(p.commands[0], ProfileCommand::Pins);
+        assert_eq!(p.commands[1], ProfileCommand::BaseFresh);
+    }
+
+    #[test]
+    fn rust_standard_ends_with_the_regression_gate() {
+        let p = VerificationProfile::rust_standard();
+        assert_eq!(
+            p.commands.last(),
+            Some(&ProfileCommand::NoRegression { command: None })
+        );
+        // It extends rust-fast, so it carries the gates that come first.
+        assert_eq!(p.commands[0], ProfileCommand::Pins);
+        assert_eq!(p.commands[1], ProfileCommand::BaseFresh);
+    }
+
+    #[test]
+    fn gate_commands_serde_round_trip() {
+        for (c, j) in [
+            (ProfileCommand::Pins, r#"{"kind":"pins"}"#),
+            (ProfileCommand::BaseFresh, r#"{"kind":"base_fresh"}"#),
+            (
+                ProfileCommand::NoRegression { command: None },
+                r#"{"kind":"no_regression","command":null}"#,
+            ),
+            (
+                ProfileCommand::NoRegression {
+                    command: Some("cargo test -p x".into()),
+                },
+                r#"{"kind":"no_regression","command":"cargo test -p x"}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&c).unwrap(), j);
+            assert_eq!(serde_json::from_str::<ProfileCommand>(j).unwrap(), c);
+        }
+        // A bare `no_regression` still means the default command.
+        assert_eq!(
+            serde_json::from_str::<ProfileCommand>(r#"{"kind":"no_regression"}"#).unwrap(),
+            ProfileCommand::NoRegression { command: None }
+        );
+    }
+
+    #[test]
+    fn an_unknown_command_is_failed_evidence_not_a_silent_skip() {
+        let unknown: ProfileCommand = serde_json::from_str(r#"{"kind":"from_the_future"}"#).unwrap();
+        assert_eq!(unknown, ProfileCommand::Other);
+        let p = VerificationProfile {
+            id: ProfileId::new("x".to_owned()),
+            description: String::new(),
+            commands: vec![unknown, ProfileCommand::Cargo("fmt --all -- --check".to_owned())],
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let ev = rt
+            .block_on(Verifier::default().run_profile(&make_subject(), &p, Path::new(".")))
+            .unwrap();
+        // Failed, and the profile stopped there: the fmt step after it never ran.
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].status, EvidenceStatus::Failed);
+        assert!(ev[0].summary.starts_with("not run"), "{}", ev[0].summary);
     }
 
     #[test]
