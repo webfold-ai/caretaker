@@ -1,0 +1,25 @@
+[package]
+name = "faultbox-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+description = "faultbox API-key auth via biota-kleis's Seal primitive (copied verbatim — biota-kleis's Cargo.toml transitively pulls in bedrock, which doesn't compile here; the Seal itself is self-contained). Bearer tokens are sealed at rest per-key (HMAC-SHA256 + hash-CTR keystream); the keystore loads from FAULTBOX_KEYS_PATH at startup."
+
+[dependencies]
+transport = { git = "https://github.com/Ptyktos/transport", rev = "1f1513393e3fd870ba1d1529797ae0dd87a8f787" }
+hashtrinity = { git = "https://github.com/Ptyktos/hashtrinity", rev = "8de00eff38d3ffa5393190c2358a9e54dac5bc2f", features = ["codec"] }
+tokio.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+
+[features]
+default = []
+
+[[bin]]
+name = "faultbox-seal-token"
+path = "src/bin/seal-token.rs"
