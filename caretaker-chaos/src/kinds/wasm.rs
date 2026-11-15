@@ -1,46 +1,50 @@
-//! faultbox-wasm: WASM chaos via wasmtime.
+//! WASM trap injection without a WASM runtime.
 //!
-//! Implemented as the `WasmTrapInject` toxic kind. The toxic's
-//! `wasm_module_hash` attribute identifies the target module (its
-//! SHA-256 hash of the `.wasm` bytes). The trap fires when the
-//! module is instantiated; chaos consists of returning an error
-//! after a configured number of host calls.
-//!
-//! Useful for testing the resilience of WASM-based compute (Spin
-//! apps, wasmtime-embedded modules, WasmEdge, etc.) against
-//! mid-flight host-call failures.
+//! The imported crate pulled in `wasmtime` for two one-line helpers (`Store::set_fuel`,
+//! `Config::consume_fuel`). A runtime embedder can set fuel itself; what chaos needs is a budget of host
+//! calls after which the next one fails, which is a counter.
 
-use async_trait::async_trait;
-use faultbox_core::toxic::{ToxicImpl, ToxicKind};
-use rand::Rng;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-pub struct WasmTrapInjectToxic {
-    pub module_hash: String,
-    pub probability: f64,
+/// The injected failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("injected wasm trap: host-call budget of {budget} exhausted")]
+pub struct Trap {
+    pub budget: u64,
 }
 
-#[async_trait]
-impl ToxicImpl for WasmTrapInjectToxic {
-    fn kind(&self) -> ToxicKind { ToxicKind::WasmTrapInject }
-    fn should_drop(&self, rng: &mut impl Rng) -> bool {
-        rng.gen::<f64>() < self.probability
+/// A budget of host calls. Call [`HostCallBudget::spend`] at the top of each host function; once the budget is
+/// used up every call returns [`Trap`], which the embedder turns into a trap.
+#[derive(Debug)]
+pub struct HostCallBudget {
+    budget: u64,
+    used: AtomicU64,
+}
+
+impl HostCallBudget {
+    pub fn new(budget: u64) -> Self {
+        HostCallBudget { budget, used: AtomicU64::new(0) }
     }
-    fn latency(&self, _rng: &mut impl Rng) -> Duration {
-        Duration::from_millis(500)
+
+    pub fn spend(&self) -> Result<(), Trap> {
+        if self.used.fetch_add(1, Ordering::Relaxed) < self.budget {
+            Ok(())
+        } else {
+            Err(Trap { budget: self.budget })
+        }
     }
 }
 
-/// Fuel-limit a wasmtime `Store` — once the fuel runs out, wasmtime
-/// traps with `out of fuel`. Default 10_000 fuel units is enough for
-/// a few hundred host calls.
-pub fn limit_fuel<T>(store: &mut wasmtime::Store<T>, fuel: u64) {
-    store.set_fuel(fuel);
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Build a wasmtime engine with a fuel-limit policy wired.
-pub fn engine_with_fuel_policy() -> anyhow::Result<wasmtime::Engine> {
-    let mut config = wasmtime::Config::new();
-    config.consume_fuel(true);
-    Ok(wasmtime::Engine::new(&config)?)
+    #[test]
+    fn traps_exactly_after_the_budget() {
+        let b = HostCallBudget::new(3);
+        assert!((0..3).all(|_| b.spend().is_ok()));
+        assert_eq!(b.spend(), Err(Trap { budget: 3 }));
+        assert_eq!(b.spend(), Err(Trap { budget: 3 }));
+        assert!(HostCallBudget::new(0).spend().is_err());
+    }
 }

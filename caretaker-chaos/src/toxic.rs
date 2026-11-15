@@ -1,187 +1,239 @@
-//! The `Toxic` trait — one Term at a different applicative.
+//! The `Toxic` value: one structural shape for every fault.
 //!
-//! JSON serialisation goes through `hashtrinity::codec::syntax` — the
-//! `Toxic` struct here is what the JSON shape collapses to, but the
-//! actual bytes go through `parse_surface` / `render_surface`. No
-//! serde, no serde_json. See spbench's `src/main.rs` for the
-//! canonical Ptyktos convention.
+//! `Toxic = { name, kind, attributes, stream }`. `kind` selects what is attacked (bytes on a TCP
+//! connection, a container, a VM, a pod, a process, ...), `attributes` parameterises it and `stream` is
+//! the per-occurrence probability for probabilistic kinds.
 
-use async_trait::async_trait;
-use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
-use rand::Rng;
-use std::time::Duration;
+use rand::RngCore;
+use serde_json::{json, Map, Value};
 
-/// The structural shape of every toxic — the "Term at a different
-/// applicative" pattern from the Ptyktos subsumption convention.
-///
-/// `Toxic` is the Ptyktos surface; the wire format (what the REST API
-/// sends/receives) is `SyntaxTerm`, rendered via
-/// `hashtrinity::codec::syntax::render_surface(Surface::Json, ...)`.
+use crate::Result;
+
+/// A fault attached to a proxy.
 #[derive(Debug, Clone)]
 pub struct Toxic {
     pub name: String,
     pub kind: ToxicKind,
     pub attributes: ToxicAttrs,
-    /// 0.0..=1.0; used by probabilistic toxics (`reset_peer`,
-    /// `timeout`). Deterministic toxics ignore this.
+    /// 0.0..=1.0; used by probabilistic toxics (`reset_peer` and the external-target kinds).
     pub stream: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToxicKind {
-    Latency,
-    Bandwidth,
-    ResetPeer,
-    Timeout,
-    SlowClose,
-    /// Reserved for faultbox-chaosmonkey.
-    ChaosmonkeyProcessKill,
-    /// Reserved for faultbox-docker.
-    DockerContainerKill,
-    /// Reserved for faultbox-pve.
-    PveVmKill,
-    /// Reserved for faultbox-lxc.
-    LxcContainerKill,
-    /// Reserved for faultbox-k8s.
-    K8sPodKill,
-    /// Reserved for faultbox-spin.
-    SpinInstanceKill,
-    /// Reserved for faultbox-wasm.
-    WasmTrapInject,
-    /// Reserved for faultbox-arcbox.
-    ArcboxSandboxReset,
-    /// Reserved for faultbox-microsandboxes.
-    MicrosandboxJail,
+macro_rules! kinds {
+    ($($variant:ident => $wire:literal),+ $(,)?) => {
+        /// What a toxic attacks.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ToxicKind { $($variant),+ }
+
+        impl ToxicKind {
+            /// Every kind, in declaration order.
+            pub const ALL: &'static [ToxicKind] = &[$(ToxicKind::$variant),+];
+
+            /// The wire-format discriminator used in the REST `type` field.
+            pub fn wire_str(self) -> &'static str {
+                match self { $(ToxicKind::$variant => $wire),+ }
+            }
+
+            /// Inverse of [`ToxicKind::wire_str`].
+            pub fn from_wire(s: &str) -> Option<Self> {
+                match s { $($wire => Some(ToxicKind::$variant),)+ _ => None }
+            }
+        }
+    };
+}
+
+kinds! {
+    Latency => "latency",
+    Bandwidth => "bandwidth",
+    ResetPeer => "reset_peer",
+    Timeout => "timeout",
+    SlowClose => "slow_close",
+    ChaosmonkeyProcessKill => "chaosmonkey_process_kill",
+    DockerContainerKill => "docker_container_kill",
+    PveVmKill => "pve_vm_kill",
+    LxcContainerKill => "lxc_container_kill",
+    K8sPodKill => "k8s_pod_kill",
+    SpinInstanceKill => "spin_instance_kill",
+    WasmTrapInject => "wasm_trap_inject",
+    ArcboxSandboxReset => "arcbox_sandbox_reset",
+    MicrosandboxJail => "microsandbox_jail",
 }
 
 impl ToxicKind {
-    /// The wire-format string for this kind. Used as the `type_` field
-    /// in the JSON request body and as the discriminator in
-    /// `attrs_from_spec` (see `api.rs`).
-    pub fn wire_str(self) -> &'static str {
-        match self {
-            ToxicKind::Latency => "latency",
-            ToxicKind::Bandwidth => "bandwidth",
-            ToxicKind::ResetPeer => "reset_peer",
-            ToxicKind::Timeout => "timeout",
-            ToxicKind::SlowClose => "slow_close",
-            ToxicKind::ChaosmonkeyProcessKill => "chaosmonkey_process_kill",
-            ToxicKind::DockerContainerKill => "docker_container_kill",
-            ToxicKind::PveVmKill => "pve_vm_kill",
-            ToxicKind::LxcContainerKill => "lxc_container_kill",
-            ToxicKind::K8sPodKill => "k8s_pod_kill",
-            ToxicKind::SpinInstanceKill => "spin_instance_kill",
-            ToxicKind::WasmTrapInject => "wasm_trap_inject",
-            ToxicKind::ArcboxSandboxReset => "arcbox_sandbox_reset",
-            ToxicKind::MicrosandboxJail => "microsandbox_jail",
-        }
-    }
-
-    pub fn from_wire(s: &str) -> Option<Self> {
-        Some(match s {
-            "latency" => ToxicKind::Latency,
-            "bandwidth" => ToxicKind::Bandwidth,
-            "reset_peer" => ToxicKind::ResetPeer,
-            "timeout" => ToxicKind::Timeout,
-            "slow_close" => ToxicKind::SlowClose,
-            "chaosmonkey_process_kill" => ToxicKind::ChaosmonkeyProcessKill,
-            "docker_container_kill" => ToxicKind::DockerContainerKill,
-            "pve_vm_kill" => ToxicKind::PveVmKill,
-            "lxc_container_kill" => ToxicKind::LxcContainerKill,
-            "k8s_pod_kill" => ToxicKind::K8sPodKill,
-            "spin_instance_kill" => ToxicKind::SpinInstanceKill,
-            "wasm_trap_inject" => ToxicKind::WasmTrapInject,
-            "arcbox_sandbox_reset" => ToxicKind::ArcboxSandboxReset,
-            "microsandbox_jail" => ToxicKind::MicrosandboxJail,
-            _ => return None,
-        })
+    /// True for the kinds the TCP data plane applies itself; the rest act on external targets through
+    /// [`crate::kinds::fire`].
+    pub fn is_network(self) -> bool {
+        matches!(
+            self,
+            ToxicKind::Latency
+                | ToxicKind::Bandwidth
+                | ToxicKind::ResetPeer
+                | ToxicKind::Timeout
+                | ToxicKind::SlowClose
+        )
     }
 }
 
-/// Per-kind toxic attributes. Each kind uses the subset relevant
-/// to it; the unused fields stay None.
-#[derive(Debug, Clone, Default)]
+/// Per-kind attributes. Each kind uses the subset relevant to it.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToxicAttrs {
-    /// Latency in milliseconds (Latency, SlowClose).
+    /// Latency in milliseconds (`latency`, `slow_close`).
     pub latency_ms: Option<u64>,
-    /// Jitter in milliseconds (Latency).
+    /// Jitter in milliseconds (`latency`).
     pub jitter_ms: Option<u64>,
-    /// Bandwidth in KB/s (Bandwidth).
+    /// Bandwidth in KB/s (`bandwidth`).
     pub rate_kbps: Option<u64>,
-    /// Idle timeout in ms before closing (Timeout).
+    /// Idle timeout in ms before closing (`timeout`).
     pub timeout_ms: Option<u64>,
-    /// Process name pattern (ChaosmonkeyProcessKill).
     pub process_pattern: Option<String>,
-    /// Container ID (Docker, Lxc).
+    /// Container id (docker) or name (LXD).
     pub container_id: Option<String>,
-    /// VMID (Pve).
     pub vmid: Option<u64>,
-    /// K8s namespace + pod name.
     pub k8s_namespace: Option<String>,
     pub k8s_pod: Option<String>,
-    /// WASM module hash (Wasm).
     pub wasm_module_hash: Option<String>,
-    /// Spin app id (Spin).
     pub spin_app_id: Option<String>,
-    /// Arcbox profile name.
     pub arcbox_profile: Option<String>,
-    /// Microsandbox profile.
     pub microsandbox_profile: Option<String>,
 }
 
 impl ToxicAttrs {
-    /// Build the JSON SyntaxTerm that represents this attributes set.
-    /// Used by `api.rs` when rendering the wire-format response.
-    pub fn to_term(&self) -> SyntaxTerm {
-        let mut fields: Vec<(String, SyntaxTerm)> = Vec::new();
-        if let Some(v) = self.latency_ms {
-            fields.push(("latency_ms".into(), SyntaxTerm::B(Atom::Num(v.to_string()))));
+    /// The attributes as a JSON object holding only the set fields.
+    pub fn to_json(&self) -> Value {
+        let mut m = Map::new();
+        let nums = [
+            ("latency_ms", self.latency_ms),
+            ("jitter_ms", self.jitter_ms),
+            ("rate_kbps", self.rate_kbps),
+            ("timeout_ms", self.timeout_ms),
+            ("vmid", self.vmid),
+        ];
+        for (k, v) in nums {
+            if let Some(v) = v {
+                m.insert(k.into(), json!(v));
+            }
         }
-        if let Some(v) = self.jitter_ms {
-            fields.push(("jitter_ms".into(), SyntaxTerm::B(Atom::Num(v.to_string()))));
+        let strs = [
+            ("process_pattern", &self.process_pattern),
+            ("container_id", &self.container_id),
+            ("k8s_namespace", &self.k8s_namespace),
+            ("k8s_pod", &self.k8s_pod),
+            ("wasm_module_hash", &self.wasm_module_hash),
+            ("spin_app_id", &self.spin_app_id),
+            ("arcbox_profile", &self.arcbox_profile),
+            ("microsandbox_profile", &self.microsandbox_profile),
+        ];
+        for (k, v) in strs {
+            if let Some(v) = v {
+                m.insert(k.into(), json!(v));
+            }
         }
-        if let Some(v) = self.rate_kbps {
-            fields.push(("rate_kbps".into(), SyntaxTerm::B(Atom::Num(v.to_string()))));
+        Value::Object(m)
+    }
+
+    /// Build the attributes for `kind` from the REST `attributes` object, using toxiproxy's attribute
+    /// names (`latency`, `jitter`, `rate`, `timeout`, `delay`, ...).
+    pub fn from_spec(kind: ToxicKind, attributes: &Value) -> Result<Self> {
+        let obj = attributes
+            .as_object()
+            .ok_or_else(|| crate::ChaosError::InvalidSpec("attributes must be an object".into()))?;
+        let num = |k: &str| -> Result<u64> {
+            obj.get(k)
+                .and_then(Value::as_u64)
+                .ok_or_else(|| crate::ChaosError::InvalidAttr(format!("{k} missing or not a non-negative integer")))
+        };
+        let text = |k: &str| -> Result<String> {
+            obj.get(k)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| crate::ChaosError::InvalidAttr(format!("{k} missing or not a string")))
+        };
+        let mut a = ToxicAttrs::default();
+        match kind {
+            ToxicKind::Latency => {
+                a.latency_ms = Some(num("latency")?);
+                a.jitter_ms = obj.get("jitter").and_then(Value::as_u64);
+            }
+            ToxicKind::Bandwidth => a.rate_kbps = Some(num("rate")?),
+            ToxicKind::Timeout => a.timeout_ms = Some(num("timeout")?),
+            ToxicKind::SlowClose => a.latency_ms = Some(num("delay")?),
+            ToxicKind::ResetPeer => {}
+            ToxicKind::ChaosmonkeyProcessKill => a.process_pattern = Some(text("process")?),
+            ToxicKind::DockerContainerKill | ToxicKind::LxcContainerKill => a.container_id = Some(text("container")?),
+            ToxicKind::PveVmKill => a.vmid = Some(num("vmid")?),
+            ToxicKind::K8sPodKill => {
+                a.k8s_namespace = Some(text("namespace")?);
+                a.k8s_pod = Some(text("pod")?);
+            }
+            ToxicKind::SpinInstanceKill => a.spin_app_id = Some(text("app")?),
+            ToxicKind::WasmTrapInject => a.wasm_module_hash = Some(text("module")?),
+            ToxicKind::ArcboxSandboxReset => a.arcbox_profile = Some(text("profile")?),
+            ToxicKind::MicrosandboxJail => a.microsandbox_profile = Some(text("profile")?),
         }
-        if let Some(v) = self.timeout_ms {
-            fields.push(("timeout_ms".into(), SyntaxTerm::B(Atom::Num(v.to_string()))));
-        }
-        if let Some(v) = &self.process_pattern {
-            fields.push(("process_pattern".into(), SyntaxTerm::B(Atom::Str(v.clone()))));
-        }
-        if let Some(v) = &self.container_id {
-            fields.push(("container_id".into(), SyntaxTerm::B(Atom::Str(v.clone()))));
-        }
-        if let Some(v) = self.vmid {
-            fields.push(("vmid".into(), SyntaxTerm::B(Atom::Num(v.to_string()))));
-        }
-        if let Some(v) = &self.k8s_namespace {
-            fields.push(("k8s_namespace".into(), SyntaxTerm::B(Atom::Str(v.clone()))));
-        }
-        if let Some(v) = &self.k8s_pod {
-            fields.push(("k8s_pod".into(), SyntaxTerm::B(Atom::Str(v.clone()))));
-        }
-        if let Some(v) = &self.wasm_module_hash {
-            fields.push(("wasm_module_hash".into(), SyntaxTerm::B(Atom::Str(v.clone()))));
-        }
-        if let Some(v) = &self.spin_app_id {
-            fields.push(("spin_app_id".into(), SyntaxTerm::B(Atom::Str(v.clone()))));
-        }
-        if let Some(v) = &self.arcbox_profile {
-            fields.push(("arcbox_profile".into(), SyntaxTerm::B(Atom::Str(v.clone()))));
-        }
-        if let Some(v) = &self.microsandbox_profile {
-            fields.push(("microsandbox_profile".into(), SyntaxTerm::B(Atom::Str(v.clone()))));
-        }
-        SyntaxTerm::Bu(fields.into_iter().collect())
+        Ok(a)
     }
 }
 
-/// The data-plane hook. Implemented per-toxic.
-#[async_trait]
-pub trait ToxicImpl: Send + Sync {
-    fn kind(&self) -> ToxicKind;
-    fn latency(&self, rng: &mut impl Rng) -> Duration { Duration::ZERO }
-    fn should_drop(&self, rng: &mut impl Rng) -> bool { let _ = rng; false }
-    fn bandwidth_bps(&self) -> u64 { 0 }
+impl Toxic {
+    /// The REST representation of this toxic.
+    pub fn to_json(&self) -> Value {
+        let mut m = Map::new();
+        m.insert("name".into(), json!(self.name));
+        m.insert("kind".into(), json!(self.kind.wire_str()));
+        m.insert("stream".into(), json!(self.stream));
+        if let Value::Object(a) = self.attributes.to_json() {
+            if !a.is_empty() {
+                m.insert("attributes".into(), Value::Object(a));
+            }
+        }
+        Value::Object(m)
+    }
+
+    /// True when this toxic fires on this draw (`stream` is the probability).
+    pub fn fires(&self, rng: &mut dyn RngCore) -> bool {
+        use rand::Rng;
+        rng.random::<f64>() < self.stream
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{rngs::StdRng, SeedableRng};
+
+    #[test]
+    fn wire_names_round_trip_for_every_kind() {
+        for k in ToxicKind::ALL {
+            assert_eq!(ToxicKind::from_wire(k.wire_str()), Some(*k));
+        }
+        assert_eq!(ToxicKind::from_wire("nope"), None);
+    }
+
+    #[test]
+    fn attrs_parse_toxiproxy_names_and_reject_missing() {
+        let a = ToxicAttrs::from_spec(ToxicKind::Latency, &json!({"latency": 120, "jitter": 5})).unwrap();
+        assert_eq!((a.latency_ms, a.jitter_ms), (Some(120), Some(5)));
+        assert!(ToxicAttrs::from_spec(ToxicKind::Latency, &json!({"jitter": 5})).is_err());
+        assert!(ToxicAttrs::from_spec(ToxicKind::Bandwidth, &json!({"rate": "fast"})).is_err());
+        assert!(ToxicAttrs::from_spec(ToxicKind::PveVmKill, &json!([])).is_err());
+    }
+
+    #[test]
+    fn stream_is_a_probability() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let mk = |s| Toxic { name: "t".into(), kind: ToxicKind::ResetPeer, attributes: ToxicAttrs::default(), stream: s };
+        assert!((0..100).all(|_| !mk(0.0).fires(&mut rng)));
+        assert!((0..100).all(|_| mk(1.0).fires(&mut rng)));
+    }
+
+    #[test]
+    fn json_omits_unset_attributes() {
+        let t = Toxic {
+            name: "x".into(),
+            kind: ToxicKind::ResetPeer,
+            attributes: ToxicAttrs::default(),
+            stream: 1.0,
+        };
+        assert!(t.to_json().get("attributes").is_none());
+    }
 }

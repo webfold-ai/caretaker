@@ -1,0 +1,44 @@
+[package]
+name = "caretaker-chaos"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Toxiproxy-shape TCP chaos proxy with a REST control plane and external-target fault kinds (docker, pve, lxd, k8s, spin, wasm, arcbox, microsandbox, process kill). Merged from Ptyktos/faultbox."
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "faultbox"
+path = "src/bin/faultbox.rs"
+
+[[bin]]
+name = "faultbox-seal-token"
+path = "src/bin/faultbox-seal-token.rs"
+
+[dependencies]
+tokio = { workspace = true }
+axum = { workspace = true }
+tower = { workspace = true, features = ["util"] }
+hyper = { workspace = true, features = ["server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+futures = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+clap = { workspace = true }
+rand = { workspace = true }
+uuid = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

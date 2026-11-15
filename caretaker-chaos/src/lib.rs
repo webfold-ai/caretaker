@@ -1,45 +1,31 @@
-//! faultbox-core: the chaos substrate.
+//! `caretaker-chaos`: the chaos substrate merged from `Ptyktos/faultbox`.
 //!
-//! Two surfaces:
-//! - **Data plane**: a TCP proxy that rewrites / delays / drops bytes
-//!   according to a stack of `Toxic` impls (latency, jitter, reset_peer,
-//!   timeout, bandwidth, slow_close). Same shape as toxiproxy, pure
-//!   Rust on tokio.
-//! - **Control plane**: a small axum REST API that registers proxies,
-//!   attaches / detaches toxics, lists state. Same JSON shape as
-//!   toxiproxy's `8474` endpoint for drop-in compatibility with existing
-//!   recipes (`webfold-bench/docs/BREAKING-IT.md` uses this contract).
+//! * **Data plane** ([`proxy`]): a TCP proxy that delays, throttles, resets or stalls bytes according to
+//!   a stack of [`Toxic`]s (latency, jitter, bandwidth, reset_peer, timeout, slow_close).
+//! * **Control plane** ([`api`]): an axum REST API with the toxiproxy `8474` JSON shape, so existing
+//!   recipes drop in. Optional bearer-token auth lives in [`auth`].
+//! * **External targets** ([`kinds`]): fault kinds that act on a docker container, Proxmox VM, LXD
+//!   container, Kubernetes pod, Spin app, arcbox profile or local process through those systems' HTTP APIs.
+//! * **Target pool** ([`targets`]): which registered proxy a recipe hits (round-robin or random).
+//! * **Peer serving** ([`overwatch`]): the control plane over any async byte stream.
 //!
-//! ## Subsumption pattern
-//!
-//! Per `spbench`'s collapse convention (one Term at a different
-//! applicative), each toxic is a single structural shape:
-//!
-//! ```text
-//! Toxic = {
-//!     name:        &'static str,
-//!     kind:        ToxicKind,    // Latency | Bandwidth | ResetPeer | Timeout | SlowClose
-//!     attributes:  ToxicAttrs,
-//!     stream:      Probability,  // 0..=1, used by probabilistic toxics
-//! }
-//! ```
-//!
-//! The `kind` selects which applicative; `attributes` parameterises it;
-//! `stream` is the per-byte / per-connection probability for the
-//! probabilistic ones. Same pattern across all 11 faultbox crates —
-//! docker, pve, lxc, k8s, spin, wasm, arcbox, microsandboxes, chaosmonkey
-//! each add their own kind + applicative.
+//! Libraries here never call `tokio::spawn`: connection handling is driven inside the future returned by
+//! [`proxy::Proxy::serve`], and the binary decides where futures run (see [`api::Spawn`]).
 
-pub mod toxic;
-pub mod toxics;
-pub mod proxy;
+#![forbid(unsafe_code)]
+
 pub mod api;
-pub mod subsume;
+pub mod auth;
 pub mod error;
+pub mod kinds;
+pub mod overwatch;
+pub mod proxy;
+pub mod targets;
+pub mod toxic;
 
-pub use toxic::{Toxic, ToxicKind, ToxicAttrs};
-pub use proxy::{Proxy, ProxySpec, ProxyState, ToxicSpec};
-pub use error::FaultboxError;
+pub use error::ChaosError;
+pub use proxy::{Proxy, ProxyRegistry, ProxySpec};
+pub use toxic::{Toxic, ToxicAttrs, ToxicKind};
 
 /// Result alias used across the crate.
-pub type Result<T> = std::result::Result<T, FaultboxError>;
+pub type Result<T> = std::result::Result<T, ChaosError>;

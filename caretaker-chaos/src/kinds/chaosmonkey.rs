@@ -1,102 +1,78 @@
-//! faultbox-chaosmonkey: process-level chaos.
-//!
-//! Implemented as the `ChaosmonkeyProcessKill` toxic kind in
-//! faultbox-core. The toxic's `stream` field carries the kill
-//! probability; `process_pattern` is a substring match against the
-//! target process command line.
-//!
-//! ## Toxics
-//!
-//! - `chaosmonkey_process_kill` — SIGKILL every matching process with
-//!   probability `stream` per tox check (the toxic check fires on a
-//!   timer; see `scheduler`).
-//!
-//! ## Why a separate crate
-//!
-//! process-kill needs libc (`nix::sys::signal::kill`) and is invasive
-//! enough that keeping it out of faultbox-core's default build is
-//! worth the workspace split. Other repos that want process chaos
-//! take a path dep on this crate.
+//! Process chaos: SIGKILL every process whose command line contains a pattern.
 
-use async_trait::async_trait;
-use faultbox_core::toxic::{ToxicImpl, ToxicKind};
-use rand::{rngs::StdRng, Rng, SeedableRng};
 use std::time::Duration;
-use tracing::warn;
 
-pub struct ChaosmonkeyKillToxic {
-    pub process_pattern: String,
-    pub probability: f64,
-    /// Optional: how often to re-check for matches. Default 1s.
-    pub check_interval: Duration,
-}
+use rand::Rng;
 
-#[async_trait]
-impl ToxicImpl for ChaosmonkeyKillToxic {
-    fn kind(&self) -> ToxicKind { ToxicKind::ChaosmonkeyProcessKill }
-    fn should_drop(&self, rng: &mut impl Rng) -> bool {
-        rng.gen::<f64>() < self.probability
+use crate::{ChaosError, Result};
+
+/// Kill every process (other than this one) whose NUL-separated `/proc/<pid>/cmdline` contains `pattern`.
+/// Returns how many were signalled.
+///
+/// An empty pattern matches every process and is refused. The imported version also matched its own command
+/// line, which contains the pattern, and killed itself; this one skips its own pid.
+pub async fn kill_matching(pattern: &str) -> Result<usize> {
+    if pattern.is_empty() {
+        return Err(ChaosError::InvalidAttr("process pattern must not be empty".into()));
     }
-    /// Reuse `latency` to drive the scheduler tick (the proxy's
-    /// tokio loop reads this as the next-check delay).
-    fn latency(&self, _rng: &mut impl Rng) -> Duration {
-        self.check_interval
-    }
-}
-
-/// Run one kill pass — scan `/proc`, kill every PID whose cmdline
-/// contains `pattern`. Returns the number of processes killed.
-pub async fn kill_matching(pattern: &str) -> anyhow::Result<usize> {
+    let me = std::process::id();
     let mut killed = 0usize;
     let mut entries = tokio::fs::read_dir("/proc").await?;
     while let Some(entry) = entries.next_entry().await? {
-        let pid_str = entry.file_name().to_string_lossy().to_string();
-        let pid: i32 = match pid_str.parse() {
-            Ok(p) => p,
-            Err(_) => continue,
-        };
-        let cmdline_path = format!("/proc/{}/cmdline", pid);
-        let cmdline = match tokio::fs::read(&cmdline_path).await {
-            Ok(b) => b,
-            Err(_) => continue,
-        };
-        // cmdline is NUL-separated; replace with spaces for matching.
-        let cmd = String::from_utf8_lossy(&cmdline).replace('\0', " ");
-        if cmd.contains(pattern) {
-            unsafe {
-                let r = nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(pid),
-                    nix::sys::signal::Signal::SIGKILL,
-                );
-                if r.is_ok() {
-                    killed += 1;
-                } else {
-                    warn!(pid, "kill failed: {:?}", r);
-                }
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else { continue };
+        if pid == me {
+            continue;
+        }
+        let Ok(raw) = tokio::fs::read(format!("/proc/{pid}/cmdline")).await else { continue };
+        if String::from_utf8_lossy(&raw).replace('\0', " ").contains(pattern) {
+            let status = tokio::process::Command::new("kill").arg("-KILL").arg(pid.to_string()).status().await?;
+            if status.success() {
+                killed += 1;
+            } else {
+                tracing::warn!(pid, %status, "kill failed");
             }
         }
     }
     Ok(killed)
 }
 
-/// Spawn the chaosmonkey scheduler — every `interval`, calls
-/// `kill_matching(pattern)` until the receiver is dropped.
-pub fn spawn_scheduler(
-    pattern: String,
-    probability: f64,
-    interval: Duration,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut rng = StdRng::from_entropy();
-        loop {
-            tokio::time::sleep(interval).await;
-            if rng.gen::<f64>() < probability {
-                match kill_matching(&pattern).await {
-                    Ok(n) if n > 0 => tracing::warn!(killed = n, "chaosmonkey killed {n} processes matching {pattern}"),
-                    Ok(_) => {}
-                    Err(e) => tracing::warn!("chaosmonkey kill pass failed: {e}"),
-                }
+/// Every `interval`, run a kill pass with `probability`. Runs until dropped.
+pub async fn run_scheduler(pattern: String, probability: f64, interval: Duration) {
+    use rand::{rngs::StdRng, SeedableRng};
+    let mut rng = StdRng::from_os_rng();
+    loop {
+        tokio::time::sleep(interval).await;
+        if rng.random::<f64>() < probability {
+            match kill_matching(&pattern).await {
+                Ok(n) if n > 0 => tracing::warn!(killed = n, "chaosmonkey killed processes matching {pattern}"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("chaosmonkey pass failed: {e}"),
             }
         }
-    })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn kills_a_matching_child_and_refuses_an_empty_pattern() {
+        assert!(kill_matching("").await.is_err());
+        let marker = format!("caretaker-chaos-test-{}", uuid::Uuid::new_v4());
+        // `read` blocks on the open stdin pipe; the marker is `$0`, so it is in the command line.
+        let mut child = tokio::process::Command::new("sh").arg("-c").arg("read x").arg(&marker).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        // `spawn` returns before `exec`, when the child still shows the parent's command line: retry.
+        let mut killed = 0;
+        for _ in 0..100 {
+            killed = kill_matching(&marker).await.unwrap();
+            if killed > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(killed, 1);
+        let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.unwrap().unwrap();
+        assert!(!status.success());
+    }
 }

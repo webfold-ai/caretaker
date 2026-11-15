@@ -1,71 +1,33 @@
-//! faultbox-k8s: Kubernetes chaos via the kube-apiserver REST API.
-//!
-//! Implemented as the `K8sPodKill` toxic kind. The toxic's
-//! `k8s_namespace` + `k8s_pod` attributes name the target. HTTP
-//! layer through `transport::http_client`. Auth: bearer token from
-//! `~/.kube/config` or in-cluster service-account token.
+//! Kubernetes pod chaos through the kube-apiserver REST API. The imported crate declared `kube` and
+//! `k8s-openapi` but called neither; the one request it needs is a bearer-authenticated `DELETE`.
 
-use async_trait::async_trait;
-use faultbox_core::toxic::{ToxicImpl, ToxicKind};
-use rand::Rng;
-use std::time::Duration;
+use super::{ensure_ok, http};
+use crate::{ChaosError, Result};
 
-pub struct K8sPodKillToxic {
-    pub namespace: String,
-    pub pod: String,
-    pub probability: f64,
-}
-
-#[async_trait]
-impl ToxicImpl for K8sPodKillToxic {
-    fn kind(&self) -> ToxicKind { ToxicKind::K8sPodKill }
-    fn should_drop(&self, rng: &mut impl Rng) -> bool {
-        rng.gen::<f64>() < self.probability
-    }
-    fn latency(&self, _rng: &mut impl Rng) -> Duration {
-        Duration::from_secs(10)
-    }
-}
-
-/// Read the bearer token from `K8S_TOKEN` env, the in-cluster
-/// service-account file, or `~/.kube/config` (last).
-pub fn bearer_token() -> anyhow::Result<String> {
+/// The bearer token from `K8S_TOKEN`, the in-cluster service-account file, or the first `token:` line of
+/// `~/.kube/config`.
+pub fn bearer_token() -> Result<String> {
     if let Ok(t) = std::env::var("K8S_TOKEN") {
         return Ok(t);
     }
     if let Ok(t) = std::fs::read_to_string("/var/run/secrets/kubernetes.io/serviceaccount/token") {
         return Ok(t.trim().to_string());
     }
-    let home = std::env::var("HOME")?;
-    let kubeconfig = std::fs::read_to_string(format!("{home}/.kube/config"))?;
-    // Simple grep for `token:` line.
-    for line in kubeconfig.lines() {
-        if let Some(rest) = line.trim_start().strip_prefix("token:") {
-            return Ok(rest.trim().to_string());
-        }
-    }
-    anyhow::bail!("no K8s bearer token found")
+    let home = std::env::var("HOME").map_err(|_| ChaosError::InvalidAttr("HOME not set".into()))?;
+    let cfg = std::fs::read_to_string(format!("{home}/.kube/config"))?;
+    cfg.lines()
+        .find_map(|l| l.trim_start().strip_prefix("token:").map(|t| t.trim().to_string()))
+        .ok_or_else(|| ChaosError::InvalidAttr("no Kubernetes bearer token found".into()))
 }
 
-/// `DELETE /api/v1/namespaces/{ns}/pods/{pod}`.
-pub async fn delete_pod(
-    api_server: &str,
-    namespace: &str,
-    pod: &str,
-    token: &str,
-) -> anyhow::Result<()> {
-    let url = format!(
-        "{}/api/v1/namespaces/{}/pods/{}",
-        api_server.trim_end_matches('/'),
-        namespace,
-        pod
-    );
-    let client = transport::http_client::Client::new();
-    let resp = client.delete(&url)
-        .header("authorization", format!("Bearer {token}"))
-        .send().await?;
-    if !resp.status().is_success() && resp.status().as_u16() != 404 {
-        anyhow::bail!("k8s delete_pod failed: {}", resp.status());
-    }
-    Ok(())
+/// `DELETE /api/v1/namespaces/{namespace}/pods/{pod}`; a missing pod counts as already gone.
+pub async fn delete_pod(api_server: &str, namespace: &str, pod: &str, token: &str) -> Result<()> {
+    let url = format!("{}/api/v1/namespaces/{namespace}/pods/{pod}", api_server.trim_end_matches('/'));
+    let r = http()
+        .delete(url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| ChaosError::Target { target: "k8s", detail: e.to_string() })?;
+    ensure_ok("k8s", "delete_pod", r.status(), true)
 }

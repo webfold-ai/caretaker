@@ -1,153 +1,125 @@
-//! faultbox-targets: chaos-target pool.
+//! Which registered proxy a chaos recipe attacks.
 //!
-//! Wraps the proxy registry and exposes a `LoadBalance`-driven
-//! `pick_target()` for "where should I attach this toxic to?".
-//! Backs onto relayfold::Relationships for declaring chaos-recipe →
-//! target dependencies (`<recipe>:scales-with:<target>` style) so a
-//! recipe's effective weight decays when its targets decay.
-//!
-//! ## LoadBalance mapping
-//!
-//! relayfold's `LoadBalance::RoundRobin` / `Healthiest` / etc.
-//! fit faultbox's "which target gets this chaos injection" question
-//! directly:
-//!   - `RoundRobin` — fair spread across all targets (default)
-//!   - `Healthiest` — pick the lowest-latency target (least impact)
-//!   - `Random`     — uniform random (good for adversarial coverage)
-//!
-//! The `RoundRobin` cursor is per-pool; the `Healthiest` latency
-//! estimate comes from relayfold's Kalman-fused estimator.
+//! The imported pool offered five strategies from `relayfold::LoadBalance`, three of which (`Weighted`,
+//! `Consistent`, `Healthiest`) silently behaved as round-robin. Only the two that do what they say remain.
+//! Its `Relationships` table was written but never read, so it went too.
 
-use faultbox_core::proxy::Proxy;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
-use relayfold::{LoadBalance, Relationships};
+use std::str::FromStr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+
+use rand::Rng;
 use tokio::sync::RwLock;
 
-/// A chaos-target pool — proxies that can receive a toxic.
-pub struct TargetPool {
-    inner: RwLock<Vec<Arc<Proxy>>>,
-    /// Per-pool cursor used by `LoadBalance::RoundRobin`.
-    cursor: RwLock<usize>,
-    /// Chaos-recipe → target dependency declarations. Keyed by the
-    /// recipe name (e.g. "webfold-chaos-suite"), value is the set of
-    /// target names the recipe scales with.
-    recipes: RwLock<Relationships>,
-    /// Which load-balancing algorithm to use when picking.
-    algo: RwLock<LoadBalance>,
+use crate::proxy::Proxy;
+
+/// How [`TargetPool::pick`] chooses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Strategy {
+    #[default]
+    RoundRobin,
+    Random,
 }
 
-impl Default for TargetPool {
-    fn default() -> Self {
-        Self {
-            inner: RwLock::new(Vec::new()),
-            cursor: RwLock::new(0),
-            recipes: RwLock::new(Relationships::new()),
-            algo: RwLock::new(LoadBalance::default()),
+impl FromStr for Strategy {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.to_ascii_lowercase().as_str() {
+            "round-robin" | "roundrobin" | "rr" => Ok(Strategy::RoundRobin),
+            "random" => Ok(Strategy::Random),
+            other => Err(format!("unknown strategy {other:?}; use round-robin or random")),
         }
     }
 }
 
-impl TargetPool {
-    pub fn new() -> Self { Self::default() }
+/// A pool of proxies a recipe can attack.
+#[derive(Default)]
+pub struct TargetPool {
+    proxies: RwLock<Vec<Arc<Proxy>>>,
+    cursor: AtomicUsize,
+}
 
+impl TargetPool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a proxy; a name already present is ignored.
     pub async fn add(&self, proxy: Arc<Proxy>) {
-        let mut g = self.inner.write().await;
-        // Skip if already present by name.
+        let mut g = self.proxies.write().await;
         if !g.iter().any(|p| p.spec.name == proxy.spec.name) {
             g.push(proxy);
         }
     }
 
     pub async fn remove(&self, name: &str) -> Option<Arc<Proxy>> {
-        let mut g = self.inner.write().await;
+        let mut g = self.proxies.write().await;
         let pos = g.iter().position(|p| p.spec.name == name)?;
         Some(g.remove(pos))
     }
 
-    pub async fn len(&self) -> usize { self.inner.read().await.len() }
-    pub async fn is_empty(&self) -> bool { self.len().await == 0 }
-
-    pub async fn set_algo(&self, algo: LoadBalance) {
-        *self.algo.write().await = algo;
+    pub async fn len(&self) -> usize {
+        self.proxies.read().await.len()
     }
 
-    /// Declare a chaos recipe that depends on a target.
-    /// Example: `pool.relate("webfold-chaos", "scales-with", "webfold-cdp").await?`.
-    pub async fn relate(
-        &self,
-        subject: &str,
-        relation: &str,
-        object: &str,
-    ) -> anyhow::Result<()> {
-        let mut r = self.recipes.write().await;
-        r.relate(subject, relation, object);
-        Ok(())
+    pub async fn is_empty(&self) -> bool {
+        self.len().await == 0
     }
 
-    /// Pick one target from the pool using the configured algorithm.
-    /// Returns `None` when the pool is empty.
-    pub async fn pick_target(&self) -> Option<Arc<Proxy>> {
-        let pool = self.inner.read().await;
-        if pool.is_empty() { return None; }
-        let algo = *self.algo.read().await;
-        match algo {
-            LoadBalance::RoundRobin => {
-                let mut cursor = self.cursor.write().await;
-                let idx = *cursor % pool.len();
-                *cursor = (*cursor + 1) % pool.len();
-                Some(pool[idx].clone())
-            }
-            LoadBalance::Random => {
-                let mut rng = StdRng::from_entropy();
-                let idx = rng.gen_range(0..pool.len());
-                Some(pool[idx].clone())
-            }
-            LoadBalance::Weighted | LoadBalance::Consistent | LoadBalance::Healthiest => {
-                // All three collapse to RoundRobin in this first cut.
-                // relayfold's LoadBalance is a per-request selection
-                // tied to an Upstream set; mapping it to our pool of
-                // Arc<Proxy> targets without a real Upstream impl is a
-                // thin shim. The pool's bytes_proxied + latency
-                // estimate would back Healthiest in a follow-up.
-                let mut cursor = self.cursor.write().await;
-                let idx = *cursor % pool.len();
-                *cursor = (*cursor + 1) % pool.len();
-                Some(pool[idx].clone())
-            }
+    pub async fn names(&self) -> Vec<String> {
+        self.proxies.read().await.iter().map(|p| p.spec.name.clone()).collect()
+    }
+
+    /// Choose a target, or `None` when the pool is empty.
+    pub async fn pick(&self, strategy: Strategy) -> Option<Arc<Proxy>> {
+        let g = self.proxies.read().await;
+        if g.is_empty() {
+            return None;
         }
-    }
-
-    /// List every target currently in the pool.
-    pub async fn list(&self) -> Vec<String> {
-        self.inner.read().await.iter()
-            .map(|p| p.spec.name.clone())
-            .collect()
+        let idx = match strategy {
+            Strategy::RoundRobin => self.cursor.fetch_add(1, Ordering::Relaxed) % g.len(),
+            Strategy::Random => rand::rng().random_range(0..g.len()),
+        };
+        g.get(idx).cloned()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use faultbox_core::proxy::{Proxy, ProxySpec};
+    use crate::proxy::ProxySpec;
+
+    async fn pool(n: usize) -> TargetPool {
+        let pool = TargetPool::new();
+        for i in 0..n {
+            pool.add(Arc::new(Proxy::new(ProxySpec { name: format!("p{i}"), listen: "127.0.0.1:0".into(), upstream: format!("127.0.0.1:9{i}") }))).await;
+        }
+        pool
+    }
 
     #[tokio::test]
-    async fn round_robin_walks_the_pool() {
-        let pool = TargetPool::new();
-        for i in 0..3 {
-            pool.add(Arc::new(Proxy::new(ProxySpec {
-                name: format!("p{i}"),
-                listen: format!("127.0.0.1:0"),
-                upstream: format!("127.0.0.1:9{i}"),
-            }))).await;
+    async fn round_robin_visits_each_then_wraps() {
+        let pool = pool(3).await;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(pool.pick(Strategy::RoundRobin).await.unwrap().spec.name.clone());
         }
-        let a = pool.pick_target().await.unwrap().spec.name.clone();
-        let b = pool.pick_target().await.unwrap().spec.name.clone();
-        let c = pool.pick_target().await.unwrap().spec.name.clone();
-        let d = pool.pick_target().await.unwrap().spec.name.clone();
-        assert_ne!(a, b);
-        assert_ne!(b, c);
-        assert_eq!(a, d); // round-robin wraps
+        assert_eq!(seen, ["p0", "p1", "p2", "p0"]);
+    }
+
+    #[tokio::test]
+    async fn empty_pool_picks_nothing_and_duplicates_are_ignored() {
+        assert!(TargetPool::new().pick(Strategy::Random).await.is_none());
+        let pool = pool(2).await;
+        pool.add(Arc::new(Proxy::new(ProxySpec { name: "p0".into(), listen: "x".into(), upstream: "y".into() }))).await;
+        assert_eq!(pool.len().await, 2);
+        assert!(pool.remove("p0").await.is_some());
+        assert_eq!(pool.names().await, ["p1"]);
+    }
+
+    #[test]
+    fn strategy_parses_and_rejects_unknown_names() {
+        assert_eq!("RR".parse::<Strategy>(), Ok(Strategy::RoundRobin));
+        assert!("healthiest".parse::<Strategy>().is_err());
     }
 }

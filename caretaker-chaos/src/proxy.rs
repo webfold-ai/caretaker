@@ -1,378 +1,217 @@
-//! TCP data-plane proxy + state.
+//! TCP data-plane proxy and the registry of running proxies.
 //!
-//! The data plane applies the proxy's toxic stack per byte per
-//! direction. Latency / jitter are per-chunk sleeps, bandwidth is a
-//! token-bucket-style throttle, reset_peer drops the connection
-//! probabilistically, timeout sets the per-read deadline, slow_close
-//! holds the FIN handshake.
+//! The toxic stack is snapshotted when a connection opens (late additions apply to the next connection,
+//! as in toxiproxy). Per chunk and per direction: `reset_peer` drops the connection with probability
+//! `stream`, `latency` sleeps `latency ± jitter`, `bandwidth` sleeps `bytes / rate`, `timeout` bounds
+//! each read, and `slow_close` holds the connection open after both directions finish.
 //!
-//! `transport::native` is the right substrate for *authenticated*
-//! proxies (dialkey-signed upstreams); the toxiproxy-compat
-//! surface is intentionally unauthenticated. The authenticated
-//! variant lives in `transport::edge_proxy::ConnectorPool`.
+//! Nothing here spawns a task: [`Proxy::serve_on`] drives every connection inside its own future.
 
-use crate::error::FaultboxError;
-use crate::toxic::{Toxic, ToxicAttrs, ToxicKind};
-use crate::Result;
-use hashtrinity::codec::syntax::{Atom, SyntaxTerm};
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::time::Duration;
+
+use futures::stream::{FuturesUnordered, StreamExt};
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::RwLock;
-use uuid::Uuid;
+use tracing::{debug, info, warn};
 
-#[derive(Debug, Clone)]
+use crate::toxic::{Toxic, ToxicKind};
+use crate::{ChaosError, Result};
+
+/// What a proxy listens on and forwards to.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxySpec {
     pub name: String,
     pub listen: String,
     pub upstream: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct ToxicSpec {
-    pub type_: String,
-    pub attributes: SyntaxTerm,
-    pub toxicity: f64,
+/// Connection and byte counters, readable while the proxy runs.
+#[derive(Debug, Default)]
+pub struct ProxyStats {
+    pub connections_total: AtomicU64,
+    pub connections_active: AtomicU64,
+    pub bytes_proxied: AtomicU64,
 }
 
+/// One proxy: a spec, its toxic stack and its counters.
 pub struct Proxy {
     pub spec: ProxySpec,
-    pub state: Arc<RwLock<ProxyState>>,
-}
-
-#[derive(Debug, Default)]
-pub struct ProxyState {
-    pub toxics: HashMap<String, Toxic>,
-    pub connections_total: u64,
-    pub connections_active: u64,
-    pub bytes_proxied: u64,
+    pub stats: ProxyStats,
+    toxics: RwLock<HashMap<String, Toxic>>,
 }
 
 impl Proxy {
     pub fn new(spec: ProxySpec) -> Self {
-        Proxy {
-            spec,
-            state: Arc::new(RwLock::new(ProxyState::default())),
-        }
+        Proxy { spec, stats: ProxyStats::default(), toxics: RwLock::new(HashMap::new()) }
     }
 
+    /// Attach a toxic. Fails if the name is taken.
     pub async fn add_toxic(&self, toxic: Toxic) -> Result<()> {
-        let mut s = self.state.write().await;
-        if s.toxics.contains_key(&toxic.name) {
-            return Err(FaultboxError::ToxicNotFound(format!(
-                "{} already exists; remove it first",
-                toxic.name
-            )));
+        let mut g = self.toxics.write().await;
+        if g.contains_key(&toxic.name) {
+            return Err(ChaosError::ToxicExists(toxic.name));
         }
-        s.toxics.insert(toxic.name.clone(), toxic);
+        g.insert(toxic.name.clone(), toxic);
         Ok(())
     }
 
+    /// Detach a toxic by name.
     pub async fn remove_toxic(&self, name: &str) -> Result<()> {
-        let mut s = self.state.write().await;
-        s.toxics.remove(name)
-            .ok_or_else(|| FaultboxError::ToxicNotFound(name.to_string()))?;
+        self.toxics.write().await.remove(name).map(|_| ()).ok_or_else(|| ChaosError::ToxicNotFound(name.to_string()))
+    }
+
+    /// The attached toxics, ordered by name.
+    pub async fn list_toxics(&self) -> Vec<Toxic> {
+        let mut v: Vec<Toxic> = self.toxics.read().await.values().cloned().collect();
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+        v
+    }
+
+    /// Bind the listen address. Separate from serving so a bind failure can be reported to the caller.
+    pub async fn bind(&self) -> Result<TcpListener> {
+        let addr: SocketAddr = self
+            .spec
+            .listen
+            .parse()
+            .map_err(|e| ChaosError::InvalidSpec(format!("listen {:?}: {e}", self.spec.listen)))?;
+        TcpListener::bind(addr).await.map_err(|source| ChaosError::Bind { addr: self.spec.listen.clone(), source })
+    }
+
+    /// Bind and serve until an accept error.
+    pub async fn serve(self: Arc<Self>) -> Result<()> {
+        let listener = self.bind().await?;
+        self.serve_on(listener).await
+    }
+
+    /// Serve on an already-bound listener.
+    pub async fn serve_on(self: Arc<Self>, listener: TcpListener) -> Result<()> {
+        info!(proxy = %self.spec.name, listen = %self.spec.listen, upstream = %self.spec.upstream, "proxy bound");
+        let mut conns = FuturesUnordered::new();
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let (inbound, _) = accepted?;
+                    let proxy = Arc::clone(&self);
+                    conns.push(async move {
+                        if let Err(e) = proxy.handle_connection(inbound).await {
+                            warn!("connection error: {e}");
+                        }
+                    });
+                }
+                Some(()) = conns.next() => {}
+            }
+        }
+    }
+
+    async fn handle_connection(&self, inbound: TcpStream) -> Result<()> {
+        let outbound = TcpStream::connect(&self.spec.upstream)
+            .await
+            .map_err(|source| ChaosError::Upstream { addr: self.spec.upstream.clone(), source })?;
+        self.stats.connections_total.fetch_add(1, Ordering::Relaxed);
+        self.stats.connections_active.fetch_add(1, Ordering::Relaxed);
+
+        let toxics: Vec<Toxic> = self.list_toxics().await;
+        let timeout = first_attr(&toxics, ToxicKind::Timeout, |t| t.attributes.timeout_ms);
+        let slow_close = first_attr(&toxics, ToxicKind::SlowClose, |t| t.attributes.latency_ms);
+
+        let (ri, wi) = tokio::io::split(inbound);
+        let (ro, wo) = tokio::io::split(outbound);
+        let forward = pipe(ri, wo, &toxics, timeout, &self.stats.bytes_proxied);
+        let backward = pipe(ro, wi, &toxics, timeout, &self.stats.bytes_proxied);
+        // `try_join` drops the surviving direction as soon as one fails, which closes both sockets;
+        // a clean EOF on one side still lets the other drain (half close).
+        let outcome = futures::future::try_join(forward, backward).await;
+
+        if let Ok(((), ())) = &outcome {
+            if slow_close > 0 {
+                debug!("slow_close: holding for {slow_close} ms");
+                tokio::time::sleep(Duration::from_millis(slow_close)).await;
+            }
+        }
+        self.stats.connections_active.fetch_sub(1, Ordering::Relaxed);
+        if let Err(e) = outcome {
+            debug!("connection closed: {e}");
+        }
         Ok(())
     }
-
-    pub async fn list_toxics(&self) -> Vec<Toxic> {
-        self.state.read().await.toxics.values().cloned().collect()
-    }
-
-    /// Snapshot the active toxic stack (Vec for stable iteration order).
-    pub async fn snapshot_toxics(&self) -> Vec<Toxic> {
-        self.state.read().await.toxics.values().cloned().collect()
-    }
-
-    /// Start the data plane. Returns when the listener is bound.
-    pub async fn serve(self: Arc<Self>) -> Result<()> {
-        let listen_addr: SocketAddr = self.spec.listen.parse().map_err(|e| {
-            FaultboxError::Bind {
-                addr: self.spec.listen.clone(),
-                source: Box::new(e),
-            }
-        })?;
-        let listener = TcpListener::bind(listen_addr).await.map_err(|e| {
-            FaultboxError::Bind {
-                addr: self.spec.listen.clone(),
-                source: Box::new(e),
-            }
-        })?;
-        tracing::info!(
-            proxy = %self.spec.name,
-            listen = %self.spec.listen,
-            upstream = %self.spec.upstream,
-            "proxy bound"
-        );
-        loop {
-            let (inbound, _peer) = listener.accept().await?;
-            let proxy = Arc::clone(&self);
-            tokio::spawn(async move {
-                if let Err(e) = handle_connection(proxy, inbound).await {
-                    tracing::warn!("connection error: {e}");
-                }
-            });
-        }
-    }
 }
 
-pub fn proxy_spec_to_term(spec: &ProxySpec) -> SyntaxTerm {
-    SyntaxTerm::Bu(vec![
-        ("name".into(), SyntaxTerm::B(Atom::Str(spec.name.clone()))),
-        ("listen".into(), SyntaxTerm::B(Atom::Str(spec.listen.clone()))),
-        ("upstream".into(), SyntaxTerm::B(Atom::Str(spec.upstream.clone()))),
-    ])
+fn first_attr(toxics: &[Toxic], kind: ToxicKind, f: impl Fn(&Toxic) -> Option<u64>) -> u64 {
+    toxics.iter().filter(|t| t.kind == kind).find_map(f).unwrap_or(0)
 }
 
-async fn handle_connection(proxy: Arc<Proxy>, inbound: TcpStream) -> Result<()> {
-    let outbound = TcpStream::connect(&proxy.spec.upstream).await.map_err(|e| {
-        FaultboxError::Upstream {
-            addr: proxy.spec.upstream.clone(),
-            source: e,
-        }
-    })?;
-
-    {
-        let mut s = proxy.state.write().await;
-        s.connections_total += 1;
-        s.connections_active += 1;
-    }
-
-    // Snapshot the toxic stack at connection start. Late additions
-    // take effect on the next connection — same model as toxiproxy.
-    let toxics = proxy.snapshot_toxics().await;
-
-    let id = Uuid::new_v4();
-    let proxy_name = proxy.spec.name.clone();
-    let upstream_name = proxy.spec.upstream.clone();
-    let state = Arc::clone(&proxy.state);
-
-    tokio::spawn(async move {
-        let (ri, mut wi) = tokio::io::split(inbound);
-        let (ro, mut wo) = tokio::io::split(outbound);
-
-        // Per-connection RNG — !Send-safe StdRng instead of thread_rng.
-        // Locate the timeout toxic (if any) — sets the per-read
-        // deadline below. slow_close holds the FIN.
-        let timeout_ms = first_u64_attr(&toxics, &|k| k == ToxicKind::Timeout, "timeout_ms");
-        let slow_close_ms = first_u64_attr(&toxics, &|k| k == ToxicKind::SlowClose, "latency_ms");
-
-        // ---- inbound → outbound pipe ----
-        let c1 = {
-            let mut rng = StdRng::from_entropy();
-            let toxics = toxics.clone();
-            let upstream_name = upstream_name.clone();
-            let proxy_name = proxy_name.clone();
-            let state = Arc::clone(&state);
-            tokio::spawn(async move {
-                if let Err(e) = apply_toxics_to_pipe(
-                    ri, &mut wo, &toxics, &mut rng, timeout_ms,
-                    &upstream_name, &proxy_name, id, state, false,
-                ).await {
-                    tracing::debug!(%id, "inbound->outbound closed: {e}");
-                }
-            })
-        };
-
-        // ---- outbound → inbound pipe ----
-        let c2 = {
-            let mut rng = StdRng::from_entropy();
-            let toxics = toxics.clone();
-            let upstream_name = upstream_name.clone();
-            let proxy_name = proxy_name.clone();
-            let state = Arc::clone(&state);
-            tokio::spawn(async move {
-                if let Err(e) = apply_toxics_to_pipe(
-                    ro, &mut wi, &toxics, &mut rng, timeout_ms,
-                    &upstream_name, &proxy_name, id, state, true,
-                ).await {
-                    tracing::debug!(%id, "outbound->inbound closed: {e}");
-                }
-            })
-        };
-
-        let _ = tokio::try_join!(c1, c2);
-
-        // slow_close: hold the FIN handshake.
-        if slow_close_ms > 0 {
-            tracing::debug!(%id, "slow_close: holding FIN for {slow_close_ms} ms");
-            tokio::time::sleep(Duration::from_millis(slow_close_ms)).await;
-        }
-
-        let mut s = proxy.state.write().await;
-        s.connections_active = s.connections_active.saturating_sub(1);
-    });
-
-    Ok(())
-}
-
-fn first_u64_attr<F: Fn(ToxicKind) -> bool>(
-    toxics: &[Toxic],
-    kind_pred: F,
-    attr: &str,
-) -> u64 {
-    for t in toxics {
-        if kind_pred(t.kind) {
-            match attr {
-                "timeout_ms" => if let Some(v) = t.attributes.timeout_ms { return v; },
-                "latency_ms" => if let Some(v) = t.attributes.latency_ms { return v; },
-                _ => {}
-            }
-        }
-    }
-    0
-}
-
-/// Apply the toxic stack to one direction of a connection.
-///
-/// Pre-byte checks:
-///  - `reset_peer` — drop with probability `stream`.
-///  - `latency`   — sleep `latency_ms ± jitter_ms` before forwarding.
-///  - `bandwidth` — sleep `n_bytes / (rate_kbps * 1024 / 1000)` ms total.
-///  - `timeout`   — set the per-read deadline to `timeout_ms`.
-async fn apply_toxics_to_pipe<R, W>(
-    mut reader: R,
-    writer: &mut W,
-    toxics: &[Toxic],
-    rng: &mut StdRng,
-    timeout_ms: u64,
-    upstream: &str,
-    proxy_name: &str,
-    conn_id: Uuid,
-    state: Arc<RwLock<ProxyState>>,
-    is_outbound: bool,
-) -> Result<()>
+/// Forward one direction through the toxic stack.
+async fn pipe<R, W>(mut reader: R, mut writer: W, toxics: &[Toxic], timeout_ms: u64, bytes: &AtomicU64) -> Result<()>
 where
-    R: AsyncReadExt + Unpin + Send + 'static,
-    W: AsyncWriteExt + Unpin + Send + 'static,
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
 {
-    // Reset-peer decision happens at connection start too, so a
-    // 100%-stream reset_peer closes connections that never read
-    // any data — the per-byte check below only fires AFTER a
-    // successful read.
-    if let Some(true) = should_drop_reset_peer(toxics, rng) {
-        tracing::debug!(%conn_id, "reset_peer toxic fired at connection start ({}, {})", proxy_name, upstream);
-        return Err(FaultboxError::Io(std::io::Error::new(
-            std::io::ErrorKind::ConnectionReset,
-            "reset_peer toxic fired at connection start",
-        )));
+    let mut rng = StdRng::from_os_rng();
+    // A 100% reset_peer must reset connections that never send a byte.
+    if reset_fires(toxics, &mut rng) {
+        return Err(reset_error("reset_peer toxic fired at connection start"));
     }
-
     let mut buf = vec![0u8; 16 * 1024];
     loop {
-        let read_result = if timeout_ms > 0 {
-            tokio::time::timeout(Duration::from_millis(timeout_ms), reader.read(&mut buf)).await
+        let n = if timeout_ms > 0 {
+            match tokio::time::timeout(Duration::from_millis(timeout_ms), reader.read(&mut buf)).await {
+                Ok(r) => r?,
+                Err(_) => return Err(ChaosError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "timeout toxic fired"))),
+            }
         } else {
-            Ok(reader.read(&mut buf).await)
+            reader.read(&mut buf).await?
         };
-        let n = match read_result {
-            Ok(Ok(0)) => break, // EOF
-            Ok(Ok(n)) => n,
-            Ok(Err(e)) => return Err(e.into()),
-            Err(_) => {
-                // Idle timeout fired.
-                tracing::debug!(%conn_id, "timeout toxic fired on {upstream} (proxy {proxy_name})");
-                return Err(FaultboxError::Io(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "timeout toxic fired",
-                )));
-            }
-        };
-
-        // reset_peer: drop the connection probabilistically per chunk.
-        if let Some(drop) = should_drop_reset_peer(toxics, rng) {
-            if drop {
-                tracing::debug!(%conn_id, "reset_peer toxic fired ({}, {})", proxy_name, upstream);
-                return Err(FaultboxError::Io(std::io::Error::new(
-                    std::io::ErrorKind::ConnectionReset,
-                    "reset_peer toxic fired",
-                )));
-            }
+        if n == 0 {
+            break;
         }
-
-        // latency / jitter: sleep before forwarding.
-        let latency_delay = latency_jitter_delay(toxics, rng);
-        if latency_delay > Duration::ZERO {
-            tokio::time::sleep(latency_delay).await;
+        if reset_fires(toxics, &mut rng) {
+            return Err(reset_error("reset_peer toxic fired"));
         }
-
-        // bandwidth: throttle to rate_kbps.
-        let bw_delay = bandwidth_delay(toxics, n as u64);
-        if bw_delay > Duration::ZERO {
-            tokio::time::sleep(bw_delay).await;
+        let delay = latency_delay(toxics, &mut rng) + bandwidth_delay(toxics, n as u64);
+        if delay > Duration::ZERO {
+            tokio::time::sleep(delay).await;
         }
-
         writer.write_all(&buf[..n]).await?;
-        {
-            let mut s = state.write().await;
-            s.bytes_proxied += n as u64;
-        }
-        let _ = (is_outbound, conn_id); // for tracing
+        bytes.fetch_add(n as u64, Ordering::Relaxed);
     }
     writer.shutdown().await?;
     Ok(())
 }
 
-fn should_drop_reset_peer(toxics: &[Toxic], rng: &mut StdRng) -> Option<bool> {
-    let mut result = None;
-    for t in toxics {
-        if t.kind == ToxicKind::ResetPeer {
-            let drop = rng.gen::<f64>() < t.stream;
-            result = Some(drop);
-            break;
-        }
-    }
-    result
+fn reset_error(msg: &'static str) -> ChaosError {
+    ChaosError::Io(std::io::Error::new(std::io::ErrorKind::ConnectionReset, msg))
 }
 
-fn latency_jitter_delay(toxics: &[Toxic], rng: &mut StdRng) -> Duration {
-    for t in toxics {
-        if t.kind == ToxicKind::Latency {
-            let base = t.attributes.latency_ms.unwrap_or(0);
-            let jitter = t.attributes.jitter_ms.unwrap_or(0);
-            let actual = if jitter > 0 {
-                let j: i64 = rng.gen_range(-(jitter as i64)..=(jitter as i64));
-                (base as i64 + j).max(0) as u64
-            } else {
-                base
-            };
-            return Duration::from_millis(actual);
-        }
-    }
-    Duration::ZERO
+fn reset_fires(toxics: &[Toxic], rng: &mut StdRng) -> bool {
+    toxics.iter().find(|t| t.kind == ToxicKind::ResetPeer).is_some_and(|t| t.fires(rng))
 }
 
-fn bandwidth_delay(toxics: &[Toxic], n_bytes: u64) -> Duration {
-    let started = Instant::now();
-    for t in toxics {
-        if t.kind == ToxicKind::Bandwidth {
-            let rate_kbps = t.attributes.rate_kbps.unwrap_or(0);
-            if rate_kbps == 0 {
-                return Duration::ZERO;
-            }
-            // Token-bucket approximation: budget = rate_kbps * 1024 B/s.
-            // Sleep so that bytes_per_ms throughput is enforced.
-            // (A real token bucket would track elapsed time + accumulated
-            // tokens; this approximation is correct on average for
-            // uniform traffic, the standard toxiproxy semantics.)
-            let bytes_per_ms = (rate_kbps * 1024) / 1000;
-            if bytes_per_ms == 0 {
-                return Duration::ZERO;
-            }
-            let target_ms = n_bytes / bytes_per_ms.max(1);
-            let elapsed_ms = started.elapsed().as_millis() as u64;
-            let sleep_ms = target_ms.saturating_sub(elapsed_ms);
-            return Duration::from_millis(sleep_ms);
-        }
-    }
-    Duration::ZERO
+/// `latency ± jitter`, never negative.
+pub(crate) fn latency_delay(toxics: &[Toxic], rng: &mut StdRng) -> Duration {
+    let Some(t) = toxics.iter().find(|t| t.kind == ToxicKind::Latency) else { return Duration::ZERO };
+    let base = t.attributes.latency_ms.unwrap_or(0) as i64;
+    let jitter = t.attributes.jitter_ms.unwrap_or(0) as i64;
+    let j = if jitter > 0 { rng.random_range(-jitter..=jitter) } else { 0 };
+    Duration::from_millis((base + j).max(0) as u64)
 }
 
+/// The time `n_bytes` take at `rate_kbps` KB/s; zero when no bandwidth toxic is set.
+pub(crate) fn bandwidth_delay(toxics: &[Toxic], n_bytes: u64) -> Duration {
+    let Some(t) = toxics.iter().find(|t| t.kind == ToxicKind::Bandwidth) else { return Duration::ZERO };
+    match t.attributes.rate_kbps {
+        Some(rate) if rate > 0 => Duration::from_secs_f64(n_bytes as f64 / (rate as f64 * 1024.0)),
+        _ => Duration::ZERO,
+    }
+}
+
+/// Registry of running proxies, keyed by name.
 #[derive(Default)]
 pub struct ProxyRegistry {
     inner: RwLock<HashMap<String, Arc<Proxy>>>,
@@ -382,7 +221,7 @@ impl ProxyRegistry {
     pub async fn insert(&self, proxy: Arc<Proxy>) -> Result<()> {
         let mut g = self.inner.write().await;
         if g.contains_key(&proxy.spec.name) {
-            return Err(FaultboxError::ProxyExists(proxy.spec.name.clone()));
+            return Err(ChaosError::ProxyExists(proxy.spec.name.clone()));
         }
         g.insert(proxy.spec.name.clone(), proxy);
         Ok(())
@@ -392,8 +231,11 @@ impl ProxyRegistry {
         self.inner.read().await.get(name).cloned()
     }
 
+    /// Proxies ordered by name.
     pub async fn list(&self) -> Vec<Arc<Proxy>> {
-        self.inner.read().await.values().cloned().collect()
+        let mut v: Vec<_> = self.inner.read().await.values().cloned().collect();
+        v.sort_by(|a, b| a.spec.name.cmp(&b.spec.name));
+        v
     }
 
     pub async fn remove(&self, name: &str) -> Option<Arc<Proxy>> {
@@ -401,7 +243,41 @@ impl ProxyRegistry {
     }
 }
 
-// Keep ToxicAttrs in scope for the ToxicKind match in pipe_one
-// (referenced via the snapshot_toxics call).
-#[allow(dead_code)]
-fn _attrs_marker(_: ToxicAttrs) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::toxic::ToxicAttrs;
+
+    fn toxic(kind: ToxicKind, attrs: ToxicAttrs) -> Toxic {
+        Toxic { name: "t".into(), kind, attributes: attrs, stream: 1.0 }
+    }
+
+    #[test]
+    fn latency_with_jitter_stays_inside_the_band() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let t = [toxic(ToxicKind::Latency, ToxicAttrs { latency_ms: Some(100), jitter_ms: Some(20), ..Default::default() })];
+        for _ in 0..200 {
+            let d = latency_delay(&t, &mut rng).as_millis();
+            assert!((80..=120).contains(&d), "{d}");
+        }
+        assert_eq!(latency_delay(&[], &mut rng), Duration::ZERO);
+    }
+
+    #[test]
+    fn bandwidth_delay_is_bytes_over_rate() {
+        let t = [toxic(ToxicKind::Bandwidth, ToxicAttrs { rate_kbps: Some(10), ..Default::default() })];
+        // 10 KB at 10 KB/s is one second; the old integer arithmetic rounded small chunks to zero.
+        assert_eq!(bandwidth_delay(&t, 10 * 1024), Duration::from_secs(1));
+        assert!(bandwidth_delay(&t, 5) > Duration::ZERO);
+        assert_eq!(bandwidth_delay(&[], 10), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn duplicate_toxic_name_is_refused_and_remove_reports_missing() {
+        let p = Proxy::new(ProxySpec { name: "p".into(), listen: "127.0.0.1:0".into(), upstream: "127.0.0.1:9".into() });
+        p.add_toxic(toxic(ToxicKind::ResetPeer, ToxicAttrs::default())).await.unwrap();
+        assert!(matches!(p.add_toxic(toxic(ToxicKind::ResetPeer, ToxicAttrs::default())).await, Err(ChaosError::ToxicExists(_))));
+        p.remove_toxic("t").await.unwrap();
+        assert!(matches!(p.remove_toxic("t").await, Err(ChaosError::ToxicNotFound(_))));
+    }
+}
