@@ -1,0 +1,68 @@
+{
+  "schema": "caretaker.review-loop/1",
+  "target": "docs/designs/webhooks.md",
+  "harness": {"fresh_context_spawn": true},
+  "draft_references": ["src/webhooks.rs", "src/queue.rs"],
+  "rounds": [
+    {
+      "round": 1,
+      "clean": false,
+      "reviewers": [
+        {
+          "reviewer": "design_critic",
+          "instance": "design_critic-r1-a",
+          "status": "completed",
+          "attempts": 1,
+          "conversation_history": false,
+          "tools": ["Read", "Grep", "Glob"],
+          "inputs": [
+            {"role": "persona", "path": "agents/design_critic.md"},
+            {"role": "standard", "path": "resources/document_standards/feature-spec-standard.md"},
+            {"role": "draft", "path": "docs/designs/webhooks.md"},
+            {"role": "referenced_source", "path": "src/webhooks.rs"}
+          ],
+          "findings": [
+            {"id": "design_critic-1-1", "severity": "major", "scope": "Retries", "settled": false},
+            {"id": "design_critic-1-2", "severity": "nit", "scope": "Intro", "settled": false}
+          ]
+        }
+      ]
+    },
+    {
+      "round": 2,
+      "clean": true,
+      "reviewers": [
+        {
+          "reviewer": "design_critic",
+          "instance": "design_critic-r2-a",
+          "status": "completed",
+          "attempts": 1,
+          "conversation_history": false,
+          "tools": ["Read", "Grep"],
+          "inputs": [
+            {"role": "draft", "path": "docs/designs/webhooks.md"},
+            {"role": "referenced_source", "path": "src/queue.rs"}
+          ],
+          "findings": [{"id": "design_critic-2-1", "severity": "nit", "scope": "Retries", "settled": false}]
+        }
+      ]
+    },
+    {
+      "round": 3,
+      "clean": true,
+      "reviewers": [
+        {
+          "reviewer": "zoom_out",
+          "instance": "zoom_out-r3-a",
+          "status": "completed",
+          "attempts": 2,
+          "conversation_history": false,
+          "tools": ["Read"],
+          "inputs": [{"role": "draft", "path": "docs/designs/webhooks.md"}],
+          "findings": []
+        }
+      ]
+    }
+  ],
+  "outcome": "converged"
+}

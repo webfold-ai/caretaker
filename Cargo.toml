@@ -30,6 +30,7 @@ members = [
     "caretaker-chaos",
     "caretaker-spbench",
     "caretaker-profile",
+    "caretaker-gates",
 ]
 exclude = [
     "vendor/invokr",

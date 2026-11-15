@@ -11,6 +11,7 @@ publish = false
 caretaker-domain = { path = "../caretaker-domain" }
 caretaker-cargo = { path = "../caretaker-cargo" }
 caretaker-datasource = { path = "../caretaker-datasource" }
+caretaker-gates = { path = "../caretaker-gates" }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
