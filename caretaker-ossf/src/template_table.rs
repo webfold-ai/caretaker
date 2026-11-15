@@ -27,7 +27,7 @@ pub(crate) fn template_source(path: &str) -> &'static str {
         "workflows/release.yml" => include_str!("../templates/workflows/release.yml"),
         "dependabot.yml" => include_str!("../templates/dependabot.yml"),
         "CODEOWNERS" => include_str!("../templates/CODEOWNERS"),
-        "fuzz/Cargo.toml" => include_str!("../templates/fuzz/Cargo.toml"),
+        "fuzz/Cargo.toml" => include_str!("../templates/fuzz/Cargo.toml.tmpl"),
         "fuzz/.gitignore" => include_str!("../templates/fuzz/.gitignore"),
         "fuzz/fuzz_targets/fuzz_import.rs" => {
             include_str!("../templates/fuzz/fuzz_targets/fuzz_import.rs")
