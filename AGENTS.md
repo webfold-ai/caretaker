@@ -22,13 +22,13 @@ over-ride convention everywhere else.
 
 ## Workspace conventions
 
-- **Edition 2021, MSRV 1.81.** All members pin `version.workspace = true`,
+- **Edition 2021, MSRV 1.89.** All members pin `version.workspace = true`,
   `edition.workspace = true`, `rust-version.workspace = true`.
-- **Ptyktos.* dependency style.** `sangsec`, `sangdb`, `hashtrinity` and the rest come from
-  `git = https://github.com/Ptyktos/…` (pin a `rev`). Do **not** mix git and path
+- **webfold-ai dependency style.** `sangsec` (the `talon` repo), `telos-policy` and the rest come from
+  `git = https://github.com/webfold-ai/…` (pin a full-sha `rev`). Do **not** mix git and path
   sources for the same crate — Cargo would compile two copies. (A `rev` source and a `branch`
   source of the same repository are also two sources; `Cargo.lock` shows which crates still
-  compile a second `hashtrinity` because an upstream pins a different rev.)
+  compile a second copy of a shared crate because an upstream pins a different rev.)
 - **No `unsafe`.** Anywhere. Every safe alternative is acceptable.
 - **No `unwrap`/`expect` in production code.** Library code returns `Result<T, …>`;
   binary code may `expect`. Tests may `unwrap`. Library code may `unwrap` in
@@ -64,8 +64,8 @@ over-ride convention everywhere else.
 ## Ptyktos rung alignment
 
 - **Inference and training are not the work here.** Reuse existing Ptyktos primitives
-  rather than re-deriving them — `sangsec` for detection, `hashtrinity` for crypto /
-  encoding, `sangdb` for the long-term store. Do not import fold/fold/* primitives
+  rather than re-deriving them — `sangsec` for detection, apeiron / wirefold for crypto /
+  maps / encoding. Do not import fold/fold/* primitives
   that pull the ML stack into this binary.
 - **No Python glue.** Service plane stays Rust; Python tooling (if ever) is a
   one-shot caller that delegates to the daemon HTTP API.
