@@ -38,14 +38,20 @@ if [[ -z "$BASELINE_FILE" || ! -f "$BASELINE_FILE" ]]; then
     exit 0
 fi
 
-# Build a baseline-mean map from the baseline file: bench_name -> ns_per_op
+# Build a baseline map from the baseline file: bench_name -> ns_per_op, stddev_ns, sample_size
 declare -A baseline_means
+declare -A baseline_stddevs
+declare -A baseline_ns
 while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     bench=$(printf '%s' "$line" | jq -r 'select(.kind=="bench") | .bench' 2>/dev/null)
     mean=$(printf '%s' "$line" | jq -r 'select(.kind=="bench") | .ns_per_op' 2>/dev/null)
+    stddev=$(printf '%s' "$line" | jq -r 'select(.kind=="bench") | .stddev_ns // empty' 2>/dev/null)
+    n=$(printf '%s' "$line" | jq -r 'select(.kind=="bench") | .sample_size // .n // empty' 2>/dev/null)
     if [[ -n "$bench" && "$bench" != "null" && -n "$mean" && "$mean" != "null" ]]; then
         baseline_means[$bench]="$mean"
+        [[ -n "$stddev" ]] && baseline_stddevs[$bench]="$stddev"
+        [[ -n "$n" ]] && baseline_ns[$bench]="$n"
     fi
 done < "$BASELINE_FILE"
 
@@ -66,7 +72,13 @@ while IFS= read -r line; do
 
     bench=$(printf '%s' "$line" | jq -r '.bench' 2>/dev/null)
     mean=$(printf '%s' "$line" | jq -r '.ns_per_op' 2>/dev/null)
+    stddev=$(printf '%s' "$line" | jq -r '.stddev_ns // empty' 2>/dev/null)
+    sample_n=$(printf '%s' "$line" | jq -r '.sample_size // .n // empty' 2>/dev/null)
+
     base=${baseline_means[$bench]:-}
+    base_stddev=${baseline_stddevs[$bench]:-}
+    base_n=${baseline_ns[$bench]:-}
+
     if [[ -z "$base" ]]; then
         # No baseline for this bench — skip (new bench).
         continue
@@ -75,11 +87,26 @@ while IFS= read -r line; do
         continue
     fi
     total=$((total + 1))
+
+    # Check if statfold's slo_gate binary is available for Welch t-test gating
+    SLO_GATE_BIN="/home/ctown/.cache/cargo-target/release/slo_gate"
+    use_statfold=0
+    if [[ -x "$SLO_GATE_BIN" && -n "$stddev" && -n "$base_stddev" && -n "$sample_n" && -n "$base_n" && "$sample_n" -ge 2 && "$base_n" -ge 2 ]]; then
+        base_var=$(awk -v s="$base_stddev" 'BEGIN { printf "%.6f", s * s }')
+        curr_var=$(awk -v s="$stddev" 'BEGIN { printf "%.6f", s * s }')
+        if "$SLO_GATE_BIN" "$base" "$base_var" "$base_n" "$mean" "$curr_var" "$sample_n" "$DRIFT_THRESHOLD_PCT" 0.99 >/dev/null 2>&1; then
+            use_statfold=1
+        else
+            use_statfold=2 # Regressed by statistical test
+        fi
+    fi
+
     drift=$(awk -v h="$mean" -v b="$base" 'BEGIN { printf "%.4f", (h - b) / b * 100 }')
     abs_drift=$(awk -v d="$drift" 'BEGIN { d += 0; if (d < 0) d = -d; printf "%.4f", d }')
-    if (( $(awk -v d="$abs_drift" -v t="$DRIFT_THRESHOLD_PCT" 'BEGIN { print (d > t) }' ))); then
+
+    if [[ $use_statfold -eq 2 ]] || { [[ $use_statfold -eq 0 ]] && (( $(awk -v d="$abs_drift" -v t="$DRIFT_THRESHOLD_PCT" 'BEGIN { print (d > t) }') )); }; then
         regressions=$((regressions + 1))
-        failing_bench+=("$bench: $mean vs $base ($drift%)")
+        failing_bench+=("$bench: $mean vs $base ($drift%${use_statfold:+, statfold welch_t rejected})")
         echo "REGRESSION: $bench: $mean ns/iter vs baseline $base ns/iter ($drift%)" >&2
     fi
 done < "$EVIDENCE_FILE"
