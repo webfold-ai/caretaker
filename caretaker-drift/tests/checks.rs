@@ -258,3 +258,12 @@ fn drift007_accepts_the_policy_in_its_documented_home() {
     let findings = audit(dir.path(), &cfg).unwrap();
     assert!(findings.is_empty(), "docs/security-policy.md is a policy: {findings:#?}");
 }
+
+#[test]
+fn drift004_can_be_exempted_in_writing() {
+    let (dir, mut cfg) = clean("webfold");
+    write(dir.path(), "third_party/transport/Cargo.toml", "[package]\nname = \"transport\"\n");
+    cfg.allow.insert("third_party/transport/Cargo.toml".into());
+    let findings = audit(dir.path(), &cfg).unwrap();
+    assert!(findings.is_empty(), "a written exemption suppresses the vendored-copy finding: {findings:#?}");
+}

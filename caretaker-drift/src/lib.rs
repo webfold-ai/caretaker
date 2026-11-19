@@ -364,7 +364,8 @@ fn check_vendored_crates(root: &Path, cfg: &DriftConfig, out: &mut Vec<Finding>)
             // repository's own crate (caretaker/caretaker, guardfold/guardfold).
             let is_root = Path::new(&rel).parent().map(|p| p.as_os_str().is_empty()).unwrap_or(false);
             let is_own_crate = name.eq_ignore_ascii_case(&cfg.repo_name);
-            if !is_root && !is_own_crate {
+            let exempt = cfg.allow.contains(&rel);
+            if !is_root && !is_own_crate && !exempt {
                 out.push(Finding::new(
                     "DRIFT004",
                     Severity::Error,
