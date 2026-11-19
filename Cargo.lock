@@ -757,6 +757,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "caretaker-drift"
+version = "0.4.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "toml",
+]
+
+[[package]]
 name = "caretaker-emit"
 version = "0.4.0"
 dependencies = [

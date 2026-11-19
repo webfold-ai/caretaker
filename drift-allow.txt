@@ -1,0 +1,15 @@
+# Files exempt from DRIFT001 (retired substrate names).
+#
+# This repository is the authority on the migration, so its specification and
+# compliance documents must be able to name what was retired. Every other file
+# is still scanned. Add a line only with a reason.
+docs/rust-implementation-spec.md
+docs/ml-architecture-standard.md
+docs/PLAN.md
+docs/COMPLIANCE.md
+docs/spbench-web-gui-spec.md
+docs/architecture.md
+docs/spbench-third-party-notices.md
+# The check necessarily contains the names it looks for.
+caretaker-drift/src/lib.rs
+caretaker-drift/tests/checks.rs
