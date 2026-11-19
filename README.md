@@ -46,9 +46,9 @@ caretaker/                       # workspace root (this file)
 ├── caretaker-review/             # diff-pinned Syndesi review adapter + worker client
 ├── caretaker-reviewd/            # isolated internal review worker service
 ├── caretaker-dashboard/          # web dashboard (axum)
-├── caretaker-spbench/            # benchmark runner + statistics + tiny-bench style baselines (was Ptyktos/spbench)
+├── caretaker-spbench/            # benchmark runner + statistics + tiny-bench style baselines (was Webfold AI/spbench)
 ├── caretaker-profile/            # frame profiler: scopes, flamegraph, HTTP viewer (puffin capability)
-├── caretaker-chaos/              # TCP chaos proxy + external-target fault kinds (was Ptyktos/faultbox)
+├── caretaker-chaos/              # TCP chaos proxy + external-target fault kinds (was Webfold AI/faultbox)
 ├── migrations/                   # SQLx migrations
 ├── examples/                     # minimal TOML config + policy bundle
 └── docs/                         # architecture, capability-map, plan-format, security-policy
@@ -97,7 +97,7 @@ not draft or run tests. Treat these as review suggestions, not coverage proof.
 Security signatures can be added by configuring
 `CARETAKER_SANGSEC_EXECUTABLE` with a `sangsec-scan` binary; optional
 YARA/Sigma/Semgrep rules are loaded from `CARETAKER_SANGSEC_RULES_DIR`.
-Optional MemoryFold retrieval uses the configured Ptyktos CLI against each
+Optional MemoryFold retrieval uses the configured Webfold AI CLI against each
 repository's existing `.ptyktos/memory.kvlog`; see the service guide for its
 operator-managed repository-root layout. Conduit can federate the three
 read-only review tools by running `caretakerd mcp-stdio` with the same
@@ -148,14 +148,14 @@ This repository is one part of the Webfold stack. The parts you need are **not**
 | what | where |
 |---|---|
 | **the evals** — one binary, 101 benchmarks, closed-form scoring, zero model calls in the judging path | [`webfold-ai/agent-evals`](https://github.com/webfold-ai/agent-evals) |
-| **the gates** — the caretakers that refuse work (policy, provenance, scope) | [`Ptyktos/caretaker`](https://github.com/Ptyktos/caretaker) |
-| **the store** — the substrate; new storage code belongs here | [`Ptyktos/sangdb`](https://github.com/Ptyktos/sangdb), [`webfold-ai/iotadb`](https://github.com/webfold-ai/iotadb) |
+| **the gates** — the caretakers that refuse work (policy, provenance, scope) | [`webfold-ai/caretaker`](https://github.com/webfold-ai/caretaker) |
+| **the store** — the substrate; new storage code belongs here | [`webfold-ai/iotadb`](https://github.com/webfold-ai/iotadb) |
 | **the training** — the distributed fleet and the Gram/RidgeFold shards | [`webfold-ai/webtrainer`](https://github.com/webfold-ai/webtrainer) |
-| **the models** — the model crates and the checkpoint format | [`webfold-ai/modelfold`](https://github.com/webfold-ai/modelfold), [`Ptyktos/seed-format`](https://github.com/Ptyktos/seed-format) |
+| **the models** — the model crates and the checkpoint format | [`webfold-ai/modelfold`](https://github.com/webfold-ai/modelfold), [`webfold-ai/seed-format`](https://github.com/webfold-ai/seed-format) |
 | **the serving** — the engine, the gateway and the admission guard | [`webfold-ai/peregrine-ng`](https://github.com/webfold-ai/peregrine-ng), [`webfold-ai/ai-gateway`](https://github.com/webfold-ai/ai-gateway), [`webfold-ai/guardfold`](https://github.com/webfold-ai/guardfold) |
-| **the statistics** — the monoid, the Gram, the significance tests | [`Ptyktos/statfold`](https://github.com/Ptyktos/statfold) |
-| **the product** — the engine, the API and the console | [`webfold-ai/webfold`](https://github.com/webfold-ai/webfold), [`webfold-ai/webfold-saas-api`](https://github.com/webfold-ai/webfold-saas-api), [`Ptyktos/ptyktos-webgui`](https://github.com/Ptyktos/ptyktos-webgui) |
-| **the agent** — the coding agent the harness adapters are written for | [`Ptyktos/ptyktos-coding-agent`](https://github.com/Ptyktos/ptyktos-coding-agent) |
+| **the statistics** — the monoid, the Gram, the significance tests | [`webfold-ai/statfold`](https://github.com/webfold-ai/statfold) |
+| **the product** — the engine | [`webfold-ai/webfold`](https://github.com/webfold-ai/webfold) |
+| **the agent** — the coding agent the harness adapters are written for | [`webfold-ai/webfold-coding-agent`](https://github.com/webfold-ai/webfold-coding-agent) |
 
 **The evals are the gate.** A change is measured by `agent-evals` (or by the benchmark
 harness in this repository), never by a private script:
@@ -197,7 +197,7 @@ candidate engine.
 
 ## Upstream and attribution
 
-Ptyktos work (Apache-2.0). The `carol`/`cargo` resolvers, the RustSec and OSV
+Webfold AI work (Apache-2.0). The `carol`/`cargo` resolvers, the RustSec and OSV
 datasources and the OpenSSF Scorecard templates it drives keep their own licences
 and are credited in `NOTICE`.
 
