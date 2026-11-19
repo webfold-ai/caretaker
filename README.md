@@ -168,3 +168,52 @@ cargo build --release
 
 If a benchmark you need does not exist there, add it there — not in a scratch
 directory next to the code.
+
+<!-- webfold-release:start -->
+## What this is
+
+**caretaker** is the self-hosted, Rust-first code and security review agent for
+GitHub pull requests and GitLab merge requests, with dependency and release
+maintenance reusing the same review, policy and verification path. Forge-neutral:
+GitHub, GitLab, Gitea and Forgejo are adapters behind one `ForgeAdapter` trait.
+
+## Quick start
+
+```sh
+cargo build --release
+```
+
+```sh
+cargo run --release --bin caretakerd
+```
+
+## Status
+
+Merged on `main`: the forge adapters, the event-sourced lifecycle (a green check is
+valid only for the precise source SHA, base SHA, policy digest and execution
+profile that produced it), the layered policy, the evidence store and the merge
+candidate engine.
+
+## Upstream and attribution
+
+Ptyktos work (Apache-2.0). The `carol`/`cargo` resolvers, the RustSec and OSV
+datasources and the OpenSSF Scorecard templates it drives keep their own licences
+and are credited in `NOTICE`.
+
+## Authors and attribution
+
+- **Lucas 'Paperboy' Rose-Winters** — creator of the fold/machine-proof framework this
+  repository's algebra and kernels are derived from; his work inspired and underpins it.
+- **Clay Townsend** and **Liam Lloyd** — core of the pre-print and of the benchmark narrative.
+- **Webfold AI** (Launceston, Tasmania, Australia) — platform integration, production
+  services, release engineering, and the business framing.
+
+## License
+
+See `LICENSE` in this repository. Third-party datasets, models and upstreams keep their own
+terms; the licence and the attribution for each are named above and in `NOTICE`.
+
+## Part of
+
+**Webfold AI** — an Australian AI lab based in Tasmania, Australia. <https://webfold.ai>
+<!-- webfold-release:end -->
