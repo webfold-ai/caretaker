@@ -1,0 +1,48 @@
+name: drift
+
+# Structural countermeasure to the drift this fleet actually accumulated:
+# retired substrate names surviving in prose, a README whose title contradicts
+# the repository, badges pointing at a repository that was renamed, a crate we
+# publish vendored back in-tree, a path dependency that only builds on the
+# machine that has the sibling checkout, scratch files at the root, and a
+# missing licence or security policy.
+#
+# The ratchet: `drift-baseline.json` records the debt that already exists. A
+# finding that is not in the baseline fails the build. Removing an entry from
+# the baseline is how the debt is paid, and adding one is a reviewable act.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Daily, so drift introduced by a merge that raced the PR run is caught.
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    name: fleet drift audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the auditor
+        run: cargo build -p caretaker-drift --bin caretaker-drift
+      - name: Audit this repository
+        run: |
+          ./target/debug/caretaker-drift audit \
+            --root . \
+            --repo "${GITHUB_REPOSITORY#*/}" \
+            --org "${GITHUB_REPOSITORY%%/*}" \
+            --baseline drift-baseline.json
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drift-report
+          path: drift-baseline.json
+          retention-days: 30
