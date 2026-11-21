@@ -1,7 +1,9 @@
 // caretaker-harness/src/harness.rs — minimal scenario runner.
 //
-// We deliberately do NOT lift testscript-rs's `run` module — its
-// upstream author notes it's incomplete ("this is mostly stub"). This
+// We deliberately do NOT use testscript-rs's `run` module here: `run_manifest`
+// drives scripts at run time, not from a `#[test]`. (Correction 2026-11-22: an
+// earlier note called upstream's runner a stub; it is not, see
+// THIRD-PARTY-NOTICES.md and docs/practices/testing-engine.md.) This
 // file is the caretakers-harness equivalent: parse a `.txtar`, write
 // its embedded files to a temp dir, then run each command via std
 // process, checking expectations (negation, basic stdout match) as we
