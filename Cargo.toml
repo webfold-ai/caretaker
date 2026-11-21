@@ -92,6 +92,8 @@ bytes = "1"
 flate2 = "1"
 tar = "0.4"
 tempfile = "3"
+# Property tests with shrinking. Dev-dependency only; no default features (no fork, no timeout, no bit-set).
+proptest = { version = "1", default-features = false, features = ["std"] }
 bitflags = { version = "2", features = ["serde"] }
 indexmap = { version = "2", features = ["serde"] }
 regex = "1"

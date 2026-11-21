@@ -158,8 +158,12 @@ impl Sample {
     }
 
     /// Percentile at position p (0.0–1.0) using linear interpolation.
+    ///
+    /// `values` keeps the order the timings arrived in, so the percentile is taken over a sorted copy.
     pub fn percentile(&self, p: f64) -> f64 {
-        percentile(&self.values, p)
+        let mut sorted = self.values.clone();
+        sorted.sort_unstable_by(|a, b| a.total_cmp(b));
+        percentile(&sorted, p)
     }
 
     /// Welch's t-test against another sample.
