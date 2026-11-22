@@ -32,12 +32,15 @@ Apache-2.0. SPDX header on the file: `// SPDX-License-Identifier: Apache-2.0`.
 - Replaced upstream's `Error::Generic(String)` with a single-string
   error variant, used by callers in wave 3.
 - The runner (`src/harness.rs::run_command`, `run_script`) is
-  purpose-built — upstream's `run.rs` is explicitly marked by its
-  author as incomplete ("doesn't actually run anything"), so we wrote
-  a std::process-based runner that satisfies the wave-2 needs
-  (exit-code + negation + condition-skip). Future waves add
-  `stdout`/`stderr`/`exists`/`cmp` assertions as the caretakers
-  evidence plane requires them.
+  purpose-built: a std::process-based runner for the wave-2 needs
+  (exit-code + negation + condition-skip). Correction (2026-11-22): this
+  notice used to say upstream's runner is an incomplete stub. That is not
+  true of `testscript-rs` 0.2.10 on crates.io, whose `src/run/` implements
+  `exec`, `stdout`, `stderr`, `cmp`, `exists`, `cp`, `env`, `stdin`, `wait`,
+  `kill` and conditions. The runner here stays because `run_manifest` drives
+  scripts at run time and a deleted lifted test would trip the unwaivable
+  `NoRegression` gate; see `docs/practices/testing-engine.md` for the plan to
+  consolidate onto the crate.
 
 ## `antithesishq/bombadil` (MIT, by way of conceptual lift)
 
