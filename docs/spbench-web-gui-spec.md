@@ -460,13 +460,13 @@ local grafana = import 'grafonnet/grafana.libsonnet';
 grafana.dashboard.new('Benchmark Overview')
   .addPanel(
     grafana.panel.timeseries.new('CPU Time')
-      .addTarget(grafana.target.sangdb(
+      .addTarget(grafana.target.iotadb(
         query="SELECT time, value FROM runs WHERE metric='wall_time'"
       ))
   )
   .addPanel(
     grafana.panel.flamegraph.new('Call Graph')
-      .addTarget(grafana.target.sangdb(
+      .addTarget(grafana.target.iotadb(
         query="GET flamegraph:{commit}:{benchmark}"
       ))
   )

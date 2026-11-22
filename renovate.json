@@ -17,10 +17,10 @@
 
   "packageRules": [
     {
-      "description": "Pin caretakers' own private dependencies (sangdb, sangsec, hashtrinity) to main branch — these are internal Ptyktos crates that don't follow SemVer.",
+      "description": "Pin caretakers' own private dependencies (iotadb, sangsec, hashtrinity) to main branch — these are internal Ptyktos crates that don't follow SemVer.",
       "matchPackageNames": [
         "sangsec",
-        "sangdb",
+        "iotadb",
         "hashtrinity"
       ],
       "enabled": false

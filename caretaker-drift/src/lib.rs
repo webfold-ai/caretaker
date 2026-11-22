@@ -48,7 +48,7 @@ const TEXT_EXTS: &[&str] = &["rs", "md", "toml", "yml", "yaml", "json", "txt", "
 
 /// Default retired substrate names. Add to this list when a name is retired;
 /// never remove, because the point is that the name stays dead.
-pub const DEFAULT_RETIRED: &[&str] = &["hashtrinity", "bedrock", "sangdb", "sangorm"];
+pub const DEFAULT_RETIRED: &[&str] = &["hashtrinity", "bedrock", "iotadb", "sangorm"];
 
 /// Crates that are published from their own repository, so a copy of one
 /// inside another repository is a duplicate rather than a member.

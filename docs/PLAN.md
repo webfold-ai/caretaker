@@ -56,7 +56,7 @@ Workspace: 18 crates.
 LoC: ~10,500 (all `.rs` excluding `target/`).
 
 Ptyktos substrate in use: `sangsec` (from caretaker-worker), `hashtrinity`
-(from caretaker-evidence). `sangdb` is patched into the workspace root but
+(from caretaker-evidence). `iotadb` is patched into the workspace root but
 declared "not used in the crate graph" — wiring it is a Phase 2 step.
 
 ---
@@ -128,7 +128,7 @@ without a bounded authority story.
    binary is concerned (`#[allow(dead_code)]` was needed to get past
    clippy — that's the canary, not the fix).
 3. **No persistence wired.** `migrations/20260101000001_init.sql` is 247
-   lines of schema, but no `sqlx::Pool` is built, no `sangdb` consumer
+   lines of schema, but no `sqlx::Pool` is built, no `iotadb` consumer
    exists. Phase 2's acceptance criteria — "An advisory RUSTSEC-… lands;
    the daemon opens an urgent PR/MR within the SLA" — requires persistence:
    the scheduler, the merge-candidate queue, the outbox, the audit log,
@@ -179,9 +179,9 @@ without a bounded authority story.
    exists; running `cargo deny check advisories bans licenses sources` as
    part of `caretaker-verification`'s `rust-fast` profile is the rank-0
    gate that the architecture document already names.
-5. **`sangdb` is the missing persistence layer and Ptyktos owns it.** The
+5. **`iotadb` is the missing persistence layer and Ptyktos owns it.** The
    patch is already declared; wiring `caretaker-evidence` and
-   `caretaker-merge`'s queue against a `sangdb::Client` collapses the four
+   `caretaker-merge`'s queue against a `iotadb::Client` collapses the four
    "outbox / event log / audit / evidence" rows in the architecture diagram
    into one dependency.
 6. **`cone_fraction`-style diagnostic for verification profile selection.**
@@ -210,7 +210,7 @@ without a bounded authority story.
    form; only the code has. Tier-1 / Tier-2 distinction isn't wired; per-
    tenant quota in `caretaker-worker` isn't enforced; the reconciliation
    loop is a `tokio::time::interval` that prints a log line. **Realism gap.**
-4. **The `sangdb` patch pointed at a local checkout (`sangdb-fix`)** which
+4. **The `iotadb` patch pointed at a local checkout (`iotadb-fix`)** which
    is not in the worktree. cargo reports `Patch was not used in the crate
    graph` — fine for now, but if Phase 2 ever needs to write evidence rows
    the absence will become a build error. **The Phase 2 event-log
@@ -241,7 +241,7 @@ without a bounded authority story.
 | Slice | Status | Δ |
 |---|---|---|
 | **Phase 1** | Code complete; not committed; not exercised against a real Gitea | commit + demo + flip the webhook stub on = shippable |
-| **Phase 2** | Skeletons in place; datasources real, merge-candidate + stacks + waivers compilable and tested | wire `caretakerd::Cmd::Run` → webhook + tick; persist event log to sangdb; wire Cedar-stub `authorize()`; add 4 acceptance tests |
+| **Phase 2** | Skeletons in place; datasources real, merge-candidate + stacks + waivers compilable and tested | wire `caretakerd::Cmd::Run` → webhook + tick; persist event log to iotadb; wire Cedar-stub `authorize()`; add 4 acceptance tests |
 | **Phase 3** | Zero | full slice — cross-repo graph, campaigns, `cargo-vet` / `cargo-semver-checks`, SBOM, in-toto provenance, Cedar Tier-0 |
 | **Beyond** | Zero | native UI in `lore`, multi-ecosystem, HSM-backed KMS |
 
@@ -253,7 +253,7 @@ Gitea instance + wire `caretakerd::run` to actually serve.
 
 **Phase 2 is a weekend of integration work, not a design problem.** The right
 shape is in the tree. What's missing is the wire: `caretakerd::run` ↔
-`WebhookState`, evidence rows into `sangdb`, the four acceptance-criterion
+`WebhookState`, evidence rows into `iotadb`, the four acceptance-criterion
 tests, and the Cedar `authorize()` stub. None of those is novel.
 
 **Phase 3 is its own slice.** Don't start it until Phase 1 is shipped and
@@ -326,7 +326,7 @@ Every minute the work lives only in the working tree is a minute a concurrent
       `policy-evaluator`, `security-response-controller`,
       `agent-proposer`). Tier-0 deny-list. `DenyAllAuthorizer` sentinel.
       17 unit tests + 7 integration tests in the merge engine.
-- [ ] **`sangdb` event log**: open `sangdb::Client`, append a row per
+- [ ] **`iotadb` event log**: open `iotadb::Client`, append a row per
       `LifecycleEvent`, surface as `caretaker-evidence`.
 - [ ] **Phase 2 acceptance test #1 — advisory SLA**: RUSTSEC advisory
       lands in OSV; daemon opens a PR/MR within the SLA for the repo's tier.

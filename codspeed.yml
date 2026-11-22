@@ -1,11 +1,11 @@
 # spbench (CodSpeed fork) configuration — caretaker
 #
-# spbench = Ptyktos's fork of CodSpeed, with sangdb-backed storage
+# spbench = Ptyktos's fork of CodSpeed, with iotadb-backed storage
 # and eBPF observation. Used for §3.9 BenchResult evidence + §12
 # SLO-cadence monitoring.
 #
 # The simulator + comparator instrument the bench binaries; the
-# stored runs land in ~/.sang-codspeed/db (sangdb). Our evidence
+# stored runs land in ~/.sang-codspeed/db (iotadb). Our evidence
 # pipeline (benchmarks/spbench_evidence.sh) reads that store and
 # emits signed BenchResult events into the JSONL evidence stream.
 #
@@ -16,7 +16,7 @@
 # - spbench's regression detection (>10% drift = CI fail) is the
 #   automated control that satisfies §12's "a regression above the
 #   SLO triggers an investigation" requirement.
-# - All bench results land in sangdb (the same append-only store
+# - All bench results land in iotadb (the same append-only store
 #   the evidence spec recommends), satisfying §11.3's "one store
 #   for compliance retention" property.
 

@@ -100,7 +100,7 @@ the merge, they're here so we can spot a regression early.
 |---|---|---|
 | `candidate_state_machine/allocate_only` | < 500 ns | floor on candidate-build cost; one merge = one candidate, so this is the per-merge ceiling |
 | `candidate_state_machine/authorise_round_trip` | < 1 µs | Cedar-stub authorisation cost per merge attempt |
-| `candidate_state_machine/serialise_roundtrip` | < 10 µs | sangdb write cost per merge event |
+| `candidate_state_machine/serialise_roundtrip` | < 10 µs | iotadb write cost per merge event |
 | `webhook_receive/verify_signed_valid` | < 50 µs | forge signature verification per webhook |
 | `webhook_receive/register_lookup_roundtrip` | < 1 µs | parking_lot BTreeMap write — pure overhead |
 | `planner_choose_target/cold_100_versions` | < 10 µs | per-dep cost; 30 repos × 100 deps = 3000 calls / tick |
@@ -119,8 +119,8 @@ If any of those move by an order of magnitude, the PR should call it out.
   load-bearing.
 - **`caretakerd::run` end-to-end** — boot the daemon, send N concurrent
   webhooks, measure ingress latency + state-machine depth.
-- **sangdb event-log write throughput** — once `caretaker-evidence` opens
-  a real `sangdb::Client`, the `sangdb` substrate has its own micro-bench
+- **iotadb event-log write throughput** — once `caretaker-evidence` opens
+  a real `iotadb::Client`, the `iotadb` substrate has its own micro-bench
   for the append-only write path; we should mirror it.
 - **`forge_capability_matrix`** — for each `ForgeCapabilities` variant,
   measure how the adapter fallback path performs vs the native path.

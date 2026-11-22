@@ -11,35 +11,35 @@
     "severity": "error",
     "path": "benchmarks/README.md",
     "line": 103,
-    "detail": "retired name \"sangdb\": | `candidate_state_machine/serialise_roundtrip` | < 10 µs | sangdb write cost per merge event |"
+    "detail": "retired name \"iotadb\": | `candidate_state_machine/serialise_roundtrip` | < 10 µs | iotadb write cost per merge event |"
   },
   {
     "code": "DRIFT001",
     "severity": "error",
     "path": "benchmarks/README.md",
     "line": 122,
-    "detail": "retired name \"sangdb\": - **sangdb event-log write throughput** — once `caretaker-evidence` opens"
+    "detail": "retired name \"iotadb\": - **iotadb event-log write throughput** — once `caretaker-evidence` opens"
   },
   {
     "code": "DRIFT001",
     "severity": "error",
     "path": "benchmarks/README.md",
     "line": 123,
-    "detail": "retired name \"sangdb\": a real `sangdb::Client`, the `sangdb` substrate has its own micro-bench"
+    "detail": "retired name \"iotadb\": a real `iotadb::Client`, the `iotadb` substrate has its own micro-bench"
   },
   {
     "code": "DRIFT001",
     "severity": "error",
     "path": "benchmarks/spbench_evidence.sh",
     "line": 14,
-    "detail": "retired name \"sangdb\": #   - spbench stores results in sangdb (RESP + PG); the same store"
+    "detail": "retired name \"iotadb\": #   - spbench stores results in iotadb (RESP + PG); the same store"
   },
   {
     "code": "DRIFT001",
     "severity": "error",
     "path": "caretaker-bench/benches/bench_candidate.rs",
     "line": 90,
-    "detail": "retired name \"sangdb\": // 3) Serialise round-trip — what we'd write into sangdb."
+    "detail": "retired name \"iotadb\": // 3) Serialise round-trip — what we'd write into iotadb."
   },
   {
     "code": "DRIFT001",
@@ -67,7 +67,7 @@
     "severity": "error",
     "path": "caretaker-spbench/src/agent_trial.rs",
     "line": 16,
-    "detail": "retired name \"sangdb\": //! sangdb's kv face, the verifier runs as a bounded exec inside the trial."
+    "detail": "retired name \"iotadb\": //! iotadb's kv face, the verifier runs as a bounded exec inside the trial."
   },
   {
     "code": "DRIFT001",
@@ -95,7 +95,7 @@
     "severity": "error",
     "path": "caretaker-verification/src/gates/pins_gate.rs",
     "line": 254,
-    "detail": "retired name \"sangdb\": pin(\"sangdb\", \"aaaaaaaa\"),"
+    "detail": "retired name \"iotadb\": pin(\"iotadb\", \"aaaaaaaa\"),"
   },
   {
     "code": "DRIFT001",
@@ -109,28 +109,28 @@
     "severity": "error",
     "path": "caretaker-verification/src/gates/pins_gate.rs",
     "line": 274,
-    "detail": "retired name \"sangdb\": \"UNREACHABLE  Cargo.toml `sangdb`\","
+    "detail": "retired name \"iotadb\": \"UNREACHABLE  Cargo.toml `iotadb`\","
   },
   {
     "code": "DRIFT001",
     "severity": "error",
     "path": "codspeed.yml",
     "line": 3,
-    "detail": "retired name \"sangdb\": # spbench = Ptyktos's fork of CodSpeed, with sangdb-backed storage"
+    "detail": "retired name \"iotadb\": # spbench = Ptyktos's fork of CodSpeed, with iotadb-backed storage"
   },
   {
     "code": "DRIFT001",
     "severity": "error",
     "path": "codspeed.yml",
     "line": 8,
-    "detail": "retired name \"sangdb\": # stored runs land in ~/.sang-codspeed/db (sangdb). Our evidence"
+    "detail": "retired name \"iotadb\": # stored runs land in ~/.sang-codspeed/db (iotadb). Our evidence"
   },
   {
     "code": "DRIFT001",
     "severity": "error",
     "path": "codspeed.yml",
     "line": 19,
-    "detail": "retired name \"sangdb\": # - All bench results land in sangdb (the same append-only store"
+    "detail": "retired name \"iotadb\": # - All bench results land in iotadb (the same append-only store"
   },
   {
     "code": "DRIFT001",
@@ -144,7 +144,7 @@
     "severity": "error",
     "path": "nix/README.md",
     "line": 80,
-    "detail": "retired name \"sangdb\": is Rust (`caretakerctl`), not more shell. (3) Consumers (hosting-runtime, webfold, memoryfold, sangdb and others)"
+    "detail": "retired name \"iotadb\": is Rust (`caretakerctl`), not more shell. (3) Consumers (hosting-runtime, webfold, memoryfold, iotadb and others)"
   },
   {
     "code": "DRIFT001",
@@ -228,21 +228,21 @@
     "severity": "error",
     "path": "renovate.json",
     "line": 20,
-    "detail": "retired name \"hashtrinity\": \"description\": \"Pin caretakers' own private dependencies (sangdb, sangsec, hashtrinity) to main branch — these are internal Ptyktos crates that don't follow SemVer.\","
+    "detail": "retired name \"hashtrinity\": \"description\": \"Pin caretakers' own private dependencies (iotadb, sangsec, hashtrinity) to main branch — these are internal Ptyktos crates that don't follow SemVer.\","
   },
   {
     "code": "DRIFT001",
     "severity": "error",
     "path": "renovate.json",
     "line": 20,
-    "detail": "retired name \"sangdb\": \"description\": \"Pin caretakers' own private dependencies (sangdb, sangsec, hashtrinity) to main branch — these are internal Ptyktos crates that don't follow SemVer.\","
+    "detail": "retired name \"iotadb\": \"description\": \"Pin caretakers' own private dependencies (iotadb, sangsec, hashtrinity) to main branch — these are internal Ptyktos crates that don't follow SemVer.\","
   },
   {
     "code": "DRIFT001",
     "severity": "error",
     "path": "renovate.json",
     "line": 23,
-    "detail": "retired name \"sangdb\": \"sangdb\","
+    "detail": "retired name \"iotadb\": \"iotadb\","
   },
   {
     "code": "DRIFT001",
