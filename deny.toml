@@ -9,7 +9,11 @@ all-features = false
 [advisories]
 version = 2
 yanked = "warn"
-ignore = []
+ignore = [
+    # Added 2026-11-22: chrono is unmaintained (RUSTSEC-2026-0543, informational, no patched version); used directly.
+    # Removal: migrate to jiff or time. The other unmaintained and rsa advisories are tracked in .cargo/audit.toml.
+    "RUSTSEC-2026-0543",
+]
 
 [licenses]
 version = 2

@@ -1,0 +1,15 @@
+# cargo-audit policy. Every ignore is dated, says why it cannot be fixed here, and names its removal condition.
+[advisories]
+ignore = [
+    # Added 2026-11-22. RUSTSEC-2023-0071 (rsa 0.9.10, Marvin timing side channel in PKCS#1 v1.5 decryption):
+    # no patched stable release exists. rsa is reached only through zen-engine -> reqsign (Azure request
+    # signing) via the telos-policy dependency; caretaker does no RSA decryption on attacker-chosen input.
+    # Removal: rsa publishes a fixed stable release, or zen-engine drops reqsign.
+    "RUSTSEC-2023-0071",
+    # Added 2026-11-22. Informational unmaintained advisories, no patched version: chrono, chrono-tz,
+    # humantime, smartstring (the last three through zen-engine). Removal: migrate to jiff/time, or zen-engine drops them.
+    "RUSTSEC-2026-0543",
+    "RUSTSEC-2026-0555",
+    "RUSTSEC-2026-0542",
+    "RUSTSEC-2026-0249",
+]
