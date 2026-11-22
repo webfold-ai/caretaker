@@ -2,15 +2,17 @@
 **Mechanical gates (`caretakerctl verify`, `caretaker-verification::gates`).** These run inside the
 `rust-fast` / `rust-standard` profiles and cannot be waived: there is no flag, allow-list or `--skip`.
 A gate that cannot establish its answer (no `origin`, no network, a timeout, an unsupported command)
-is **Failed**, never a pass and never a silent skip.
+is **Failed**, never a pass and never a silent skip. The one exception is the optional GitHub release
+lookup behind `ReleaseConfig` and `DocClaim`: when `gh` cannot list the releases, those two gates pass with
+a `releases not checked: <reason>` note and judge on git tags alone. The note is always in the evidence.
 
 | Gate (`ProfileCommand`) | Profile | Fails when |
 |---|---|---|
 | `Pins` | `rust-fast`, first | a git pin is behind its remote's default tip or on a leftover work branch; a remote is unreachable; `Cargo.lock` holds more than one commit of one git source. Fix: `caretaker-pins apply --update-lock` |
 | `BaseFresh` | `rust-fast`, second | `git fetch --quiet origin` fails, or the base tip (`CARETAKER_BASE`, else `origin/HEAD`, `origin/main`, `origin/master`) is not an ancestor of `HEAD`. Fix: `git rebase origin/main` (the message gives the exact command and the commits-behind count) |
 | `NoRegression` | `rust-standard`, last | a test that passed at the base commit fails, is `#[ignore]`d or disappears at `HEAD`; a new test fails; `HEAD` does not compile. The base is built in a worktree under `.caretaker/base-worktree`. When `HEAD` is the base and the tree is clean it passes vacuously and says `VACUOUS` |
-| `ReleaseConfig` | `rust-release` (opt-in) | `Cargo.toml` is below the highest `vX.Y.Z` tag; `release-plz.toml` is not valid TOML or a `git_release_body` names no workspace package; a packaging workflow names a `.tar.gz` with no tag/version variable, or builds archives with no `SHA256SUMS`. Nothing to check passes and says `VACUOUS` |
-| `DocClaim` | `rust-release` (opt-in) | `README.md`, `INSTALL.md`, `docs/INSTALL.md`, `docs/install/`, `docs/releases/` say a release or tag is absent ("no release exists", "not yet released", "tag vX does not exist") while a semver tag exists. It reads git tags only: a GitHub release with no tag is invisible to it, and it does not judge positive claims ("verified") |
+| `ReleaseConfig` | `rust-release` (opt-in) | `Cargo.toml` is below the highest `vX.Y.Z` git tag or the highest published GitHub release (`gh release list`, drafts and prereleases ignored); `release-plz.toml` is not valid TOML or a `git_release_body` names no workspace package; a packaging workflow names a `.tar.gz` with no tag/version variable, or builds archives with no `SHA256SUMS`. When the release lookup cannot run it passes with `releases not checked: <reason>` and judges on tags alone. Nothing to check passes and says `VACUOUS` |
+| `DocClaim` | `rust-release` (opt-in) | `README.md`, `INSTALL.md`, `docs/INSTALL.md`, `docs/install/`, `docs/releases/` say a release or tag is absent ("no release exists", "not yet released", "tag vX does not exist") while a `vX.Y.Z` git tag or a published GitHub release exists; a GitHub release with no git tag counts. Releases come from `gh release list --repo <origin owner/repo>` (first 100; drafts, prereleases and non-semver tags ignored). When the lookup cannot run (no `gh`, not logged in, offline, a non-`github.com` origin, a timeout) the gate passes with `releases not checked: <reason>` and judges on git tags alone. It does not judge positive claims ("verified") |
 | `InstalledBinary` | `rust-release` (opt-in) | a binary (`bins`, default the checkout's own) is not on `PATH`, its `--version` differs from `Cargo.toml`'s version, or an older copy later on `PATH` shadows it. `caretakerctl verify --profile release` |
 
 **A dependency bump that breaks tests is fixed, not shipped and not handed back as a question.**
@@ -87,15 +89,17 @@ over-ride convention everywhere else.
 **Mechanical gates (`caretakerctl verify`, `caretaker-verification::gates`).** These run inside the
 `rust-fast` / `rust-standard` profiles and cannot be waived: there is no flag, allow-list or `--skip`.
 A gate that cannot establish its answer (no `origin`, no network, a timeout, an unsupported command)
-is **Failed**, never a pass and never a silent skip.
+is **Failed**, never a pass and never a silent skip. The one exception is the optional GitHub release
+lookup behind `ReleaseConfig` and `DocClaim`: when `gh` cannot list the releases, those two gates pass with
+a `releases not checked: <reason>` note and judge on git tags alone. The note is always in the evidence.
 
 | Gate (`ProfileCommand`) | Profile | Fails when |
 |---|---|---|
 | `Pins` | `rust-fast`, first | a git pin is behind its remote's default tip or on a leftover work branch; a remote is unreachable; `Cargo.lock` holds more than one commit of one git source. Fix: `caretaker-pins apply --update-lock` |
 | `BaseFresh` | `rust-fast`, second | `git fetch --quiet origin` fails, or the base tip (`CARETAKER_BASE`, else `origin/HEAD`, `origin/main`, `origin/master`) is not an ancestor of `HEAD`. Fix: `git rebase origin/main` (the message gives the exact command and the commits-behind count) |
 | `NoRegression` | `rust-standard`, last | a test that passed at the base commit fails, is `#[ignore]`d or disappears at `HEAD`; a new test fails; `HEAD` does not compile. The base is built in a worktree under `.caretaker/base-worktree`. When `HEAD` is the base and the tree is clean it passes vacuously and says `VACUOUS` |
-| `ReleaseConfig` | `rust-release` (opt-in) | `Cargo.toml` is below the highest `vX.Y.Z` tag; `release-plz.toml` is not valid TOML or a `git_release_body` names no workspace package; a packaging workflow names a `.tar.gz` with no tag/version variable, or builds archives with no `SHA256SUMS`. Nothing to check passes and says `VACUOUS` |
-| `DocClaim` | `rust-release` (opt-in) | `README.md`, `INSTALL.md`, `docs/INSTALL.md`, `docs/install/`, `docs/releases/` say a release or tag is absent ("no release exists", "not yet released", "tag vX does not exist") while a semver tag exists. It reads git tags only: a GitHub release with no tag is invisible to it, and it does not judge positive claims ("verified") |
+| `ReleaseConfig` | `rust-release` (opt-in) | `Cargo.toml` is below the highest `vX.Y.Z` git tag or the highest published GitHub release (`gh release list`, drafts and prereleases ignored); `release-plz.toml` is not valid TOML or a `git_release_body` names no workspace package; a packaging workflow names a `.tar.gz` with no tag/version variable, or builds archives with no `SHA256SUMS`. When the release lookup cannot run it passes with `releases not checked: <reason>` and judges on tags alone. Nothing to check passes and says `VACUOUS` |
+| `DocClaim` | `rust-release` (opt-in) | `README.md`, `INSTALL.md`, `docs/INSTALL.md`, `docs/install/`, `docs/releases/` say a release or tag is absent ("no release exists", "not yet released", "tag vX does not exist") while a `vX.Y.Z` git tag or a published GitHub release exists; a GitHub release with no git tag counts. Releases come from `gh release list --repo <origin owner/repo>` (first 100; drafts, prereleases and non-semver tags ignored). When the lookup cannot run (no `gh`, not logged in, offline, a non-`github.com` origin, a timeout) the gate passes with `releases not checked: <reason>` and judges on git tags alone. It does not judge positive claims ("verified") |
 | `InstalledBinary` | `rust-release` (opt-in) | a binary (`bins`, default the checkout's own) is not on `PATH`, its `--version` differs from `Cargo.toml`'s version, or an older copy later on `PATH` shadows it. `caretakerctl verify --profile release` |
 
 **A dependency bump that breaks tests is fixed, not shipped and not handed back as a question.**
