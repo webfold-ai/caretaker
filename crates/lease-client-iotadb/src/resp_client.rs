@@ -1,5 +1,5 @@
 //! A minimal, hand-rolled RESP2 client — no `redis` crate, no third-party Redis client at all.
-//! sangdb's own test suite (`sangdb`'s `src/resp.rs`) doesn't use a client library either, not
+//! iotadb's own test suite (`iotadb`'s `src/resp.rs`) doesn't use a client library either, not
 //! even its own — it hand-encodes requests and reads raw bytes off a plain `tokio::net::TcpStream`
 //! (`ClientStream` there is just a type alias for it). This module does the same thing, one layer
 //! more structured (typed replies instead of raw byte comparisons), because a real client needs
@@ -163,7 +163,7 @@ mod tests {
     use super::*;
 
     /// A tiny fake RESP server that plays back one fixed reply to whatever it's sent, for testing
-    /// the client's decoder in isolation from a real sangdb instance.
+    /// the client's decoder in isolation from a real iotadb instance.
     async fn spawn_fixed_reply_server(reply: &'static [u8]) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");

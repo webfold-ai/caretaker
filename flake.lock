@@ -160,7 +160,7 @@
         "hashtrinity": "hashtrinity",
         "relayfold": "relayfold",
         "saga": "saga",
-        "sangdb": "sangdb",
+        "iotadb": "iotadb",
         "tas-nix": "tas-nix",
         "transport": "transport_2"
       }
@@ -222,7 +222,7 @@
         "url": "https://github.com/Tasmanian-Cloud/saga"
       }
     },
-    "sangdb": {
+    "iotadb": {
       "flake": false,
       "locked": {
         "lastModified": 1792735246,
@@ -231,13 +231,13 @@
         "rev": "657dc93c3506ccb7f1c7d9169d4e149964857f20",
         "shallow": true,
         "type": "git",
-        "url": "https://github.com/Ptyktos/sangdb"
+        "url": "https://github.com/webfold-ai/iotadb"
       },
       "original": {
         "rev": "657dc93c3506ccb7f1c7d9169d4e149964857f20",
         "shallow": true,
         "type": "git",
-        "url": "https://github.com/Ptyktos/sangdb"
+        "url": "https://github.com/webfold-ai/iotadb"
       }
     },
     "servelet": {

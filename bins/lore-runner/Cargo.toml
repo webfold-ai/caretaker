@@ -17,12 +17,12 @@ runner-core = { workspace = true }
 runner-protocol = { workspace = true }
 executor-oci = { workspace = true }
 executor-buildkit = { workspace = true }
-lease-client-sangdb = { workspace = true }
+lease-client-iotadb = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-sangdb = { git = "https://github.com/Ptyktos/sangdb" }
+iotadb = { git = "https://github.com/webfold-ai/iotadb", rev = "d3b8214895e55d2e802be27a9a1aabf293271fb7" }
 serde_json = { workspace = true }
 chrono = { workspace = true }

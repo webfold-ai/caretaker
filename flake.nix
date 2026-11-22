@@ -34,8 +34,8 @@
       url = "git+https://github.com/Ptyktos/transport?rev=829b91fe7295559649842dcacd6a224b69ac6999&shallow=1";
       flake = false;
     };
-    sangdb = {
-      url = "git+https://github.com/Ptyktos/sangdb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20&shallow=1";
+    iotadb = {
+      url = "git+https://github.com/webfold-ai/iotadb?rev=657dc93c3506ccb7f1c7d9169d4e149964857f20&shallow=1";
       flake = false;
     };
     saga = {
@@ -111,7 +111,7 @@
         "https://github.com/Ptyktos/hashtrinity" = hashtrinity;
         "https://github.com/Ptyktos/relayfold" = inputs.relayfold;
         "https://github.com/Ptyktos/transport" = inputs.transport;
-        "https://github.com/Ptyktos/sangdb" = inputs.sangdb;
+        "https://github.com/webfold-ai/iotadb" = inputs.iotadb;
         "https://github.com/Tasmanian-Cloud/saga" = saga;
       };
       # The lib's default licence label is the platform's AGPL; this repository is MIT OR Apache-2.0

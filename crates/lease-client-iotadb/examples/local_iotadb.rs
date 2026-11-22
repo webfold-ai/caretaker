@@ -1,11 +1,11 @@
-//! A real, local sangdb RESP instance (with the workflow engine enabled) for manual testing of
-//! `lore-runner` — `cargo run --example local_sangdb -p lease-client-sangdb -- <port>`. Submits
-//! one real job (via `SangdbLeaseClient::submit_job`, the same call a real scheduler would make)
+//! A real, local iotadb RESP instance (with the workflow engine enabled) for manual testing of
+//! `lore-runner` — `cargo run --example local_iotadb -p lease-client-iotadb -- <port>`. Submits
+//! one real job (via `IotadbLeaseClient::submit_job`, the same call a real scheduler would make)
 //! so a `lore-runner` daemon pointed at this instance has real work waiting for it.
 
-use lease_client_sangdb::{SangdbConfig, SangdbLeaseClient};
+use lease_client_iotadb::{IotadbConfig, IotadbLeaseClient};
 use runner_protocol::{JobId, JobSpec, NetworkPolicy, ResourceLimits, TrustClass};
-use sangdb::resp::{new_state_with_workflow, serve};
+use iotadb::resp::{new_state_with_workflow, serve};
 
 const SIGNING_KEY: &[u8] = b"lore-runner-local-dev-signing-key-do-not-use-in-prod";
 const TASK_QUEUE: &str = "tq";
@@ -14,10 +14,10 @@ const TASK_QUEUE: &str = "tq";
 async fn main() {
     let port: u16 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(6390);
     let addr = format!("127.0.0.1:{port}");
-    let store_path = std::env::temp_dir().join(format!("lore-runner-local-sangdb-{port}.kvlog"));
-    println!("sangdb (workflow engine enabled) listening on {addr}");
+    let store_path = std::env::temp_dir().join(format!("lore-runner-local-iotadb-{port}.kvlog"));
+    println!("iotadb (workflow engine enabled) listening on {addr}");
     println!("workflow store: {}", store_path.display());
-    println!("LORE_SANGDB_ADDR={addr}");
+    println!("LORE_IOTADB_ADDR={addr}");
     println!("LORE_TASK_QUEUE={TASK_QUEUE}");
     println!("LORE_SIGNING_KEY={}", String::from_utf8_lossy(SIGNING_KEY));
 
@@ -29,11 +29,11 @@ async fn main() {
         println!("submitted one real job on task queue {TASK_QUEUE:?}");
     });
 
-    serve(addr, state).await.expect("sangdb serve");
+    serve(addr, state).await.expect("iotadb serve");
 }
 
 async fn submit_one_job(addr: &str) {
-    let client = SangdbLeaseClient::new(SangdbConfig::new(addr, TASK_QUEUE, SIGNING_KEY.to_vec()));
+    let client = IotadbLeaseClient::new(IotadbConfig::new(addr, TASK_QUEUE, SIGNING_KEY.to_vec()));
     let spec = JobSpec {
         job_id: JobId::new(),
         executor: "oci".to_string(),

@@ -1,13 +1,13 @@
-//! `lease-client-sangdb` — a [`runner_core::LeaseClient`] backed by sangdb's real, tested
-//! Temporal-equivalent workflow engine (`sangdb::workflow`), exposed over `sangdb`'s existing
+//! `lease-client-iotadb` — a [`runner_core::LeaseClient`] backed by iotadb's real, tested
+//! Temporal-equivalent workflow engine (`iotadb::workflow`), exposed over `iotadb`'s existing
 //! RESP2 wire via the `WF*` commands (`WFSTART`/`WFSIGNAL`/`WFPOLLWFTASK`/`WFCOMPLETEWFTASK`/
 //! `WFPOLLACTIVITY`/`WFCOMPLETEACTIVITY`/`WFFAILACTIVITY`/`WFQUERY`/`WFDESCRIBE`).
 //!
 //! ## Why this replaced the original BRPOP + SET-NX-EX protocol
 //!
-//! The first version of this crate hand-rolled a lease protocol on top of sangdb's plain list/
+//! The first version of this crate hand-rolled a lease protocol on top of iotadb's plain list/
 //! string commands: `BRPOP` as a hint, `SET <key> <runner_id> NX EX <ttl>` as the atomic claim
-//! arbiter. `sangdb::workflow::api::Service::poll_activity_task`/`respond_activity_task_completed`
+//! arbiter. `iotadb::workflow::api::Service::poll_activity_task`/`respond_activity_task_completed`
 //! already give exactly-once dispatch via the engine's own `VecDeque` pop, guarded by the
 //! engine's own mutex — there is no separate claim step, TTL, or renewal loop to get right.
 //!
@@ -17,13 +17,13 @@
 //! steps, executed strictly in sequence — the next step is only scheduled once the previous one's
 //! `ActivityTaskCompleted` appears in history, and a step that fails (`ActivityTaskFailed`) stops
 //! the run rather than continuing (real CI semantics: don't run step 3 if step 2 failed).
-//! [`SangdbLeaseClient::submit_job`] is the single-step case; [`SangdbLeaseClient::submit_pipeline`]
+//! [`IotadbLeaseClient::submit_job`] is the single-step case; [`IotadbLeaseClient::submit_pipeline`]
 //! is the general one — `submit_job` is defined in terms of it, not the other way around.
 //!
-//! `sangdb::workflow`'s `Event`/`Command` types are a faithful re-derivation of Temporal's *state
+//! `iotadb::workflow`'s `Event`/`Command` types are a faithful re-derivation of Temporal's *state
 //! machine* shapes — they carry no arbitrary payload (an `Event` is `{event_id, kind, ref_id,
 //! timer_id}`; `Command::ScheduleActivity` carries no fields at all). A step's `JobSpec` doesn't
-//! fit inside that state machine, so it rides alongside it as ordinary signed sangdb keys:
+//! fit inside that state machine, so it rides alongside it as ordinary signed iotadb keys:
 //! - `{pipeline_key_prefix}{wf_id}` → the signed, full `Vec<JobSpec>` for the run, written once at
 //!   submission.
 //! - `{step_key_prefix}{wf_id}` → the signed `JobSpec` for whichever step is *currently* scheduled,
@@ -37,7 +37,7 @@
 //! Because the workflow logic here (schedule the next step, or fail, or finish) is trivial and
 //! deterministic — a pure function of history plus the step list, see [`decide_next`] — this crate
 //! plays *both* Temporal roles in one process rather than needing a separate workflow-worker:
-//! [`SangdbLeaseClient::poll_lease`] first drives at most one pending workflow decision before
+//! [`IotadbLeaseClient::poll_lease`] first drives at most one pending workflow decision before
 //! polling for an activity task to hand back to [`runner_core::Daemon`] as a [`JobLease`].
 //!
 //! ## What's v1 here, named plainly
@@ -49,7 +49,7 @@
 //! - **`in_flight`'s job-id → `(wf_id, scheduled_id)` map is in-memory, not durable.** A crash
 //!   mid-job loses that mapping — but so does `Daemon`'s own `JoinSet` of running tasks; a crash
 //!   already loses in-flight work regardless of this map, so it adds no new failure mode.
-//! - **No signal/cancel/timeout support** — `sangdb::workflow`'s `Command`/`EventType` already
+//! - **No signal/cancel/timeout support** — `iotadb::workflow`'s `Command`/`EventType` already
 //!   model timers and cancellation; wiring them up (e.g. a per-step timeout as a workflow timer)
 //!   is a real, named follow-up, not built here.
 //! - **No branching/parallel steps** — strictly sequential, matching a `PipelineSpec.steps`
@@ -65,12 +65,12 @@ use async_trait::async_trait;
 use resp_client::{RespConnection, RespReply, RespScalar};
 use runner_core::{LeaseClient, LeaseClientError};
 use runner_protocol::{envelope, JobId, JobLease, JobOutcome, JobResult, JobSpec, LeaseId, RunnerCapabilities};
-use sangdb::workflow::replay::{Event, EventType};
-use sangdb::workflow::Command;
+use iotadb::workflow::replay::{Event, EventType};
+use iotadb::workflow::Command;
 
 #[derive(Clone, Debug)]
-pub struct SangdbConfig {
-    /// `host:port` sangdb's RESP face is listening on.
+pub struct IotadbConfig {
+    /// `host:port` iotadb's RESP face is listening on.
     pub addr: String,
     /// The Temporal task queue this daemon serves — both the workflow decisions it drives and
     /// the activity (step) tasks it executes come from this one queue.
@@ -80,7 +80,7 @@ pub struct SangdbConfig {
     /// Prefix for the currently-scheduled-step sidecar key: `{step_key_prefix}{wf_id}`.
     pub step_key_prefix: String,
     /// A plain list every completed [`JobResult`] is also `RPUSH`ed onto, purely for manual
-    /// visibility (`examples/peek_results.rs`) — `sangdb::workflow`'s durable log, queryable via
+    /// visibility (`examples/peek_results.rs`) — `iotadb::workflow`'s durable log, queryable via
     /// `WFQUERY`/`WFDESCRIBE`, is the actual source of truth, not this list.
     pub results_key: String,
     /// Prefix for the keyed-by-run result sidecar: `{result_key_prefix}{wf_id}` holds the signed
@@ -97,7 +97,7 @@ pub struct SangdbConfig {
     pub request_timeout: Duration,
 }
 
-impl SangdbConfig {
+impl IotadbConfig {
     #[must_use]
     pub fn new(addr: impl Into<String>, task_queue: impl Into<String>, signing_key: Vec<u8>) -> Self {
         Self {
@@ -155,22 +155,22 @@ fn decide_next(history: &[Event], step_count: usize) -> Decision {
     }
 }
 
-pub struct SangdbLeaseClient {
-    cfg: SangdbConfig,
+pub struct IotadbLeaseClient {
+    cfg: IotadbConfig,
     /// `job_id` (a step's own id, not the workflow/run id) → `(wf_id, scheduled_id)`, so
     /// [`Self::report_result`] knows which run and which activity within it to resolve. See the
     /// crate doc's "what's v1" section for why in-memory-only is fine here.
     in_flight: StdMutex<HashMap<JobId, (String, i64)>>,
 }
 
-impl SangdbLeaseClient {
+impl IotadbLeaseClient {
     #[must_use]
-    pub fn new(cfg: SangdbConfig) -> Self {
+    pub fn new(cfg: IotadbConfig) -> Self {
         Self { cfg, in_flight: StdMutex::new(HashMap::new()) }
     }
 
     async fn connect(&self) -> Result<RespConnection, LeaseClientError> {
-        RespConnection::connect(&self.cfg.addr).await.map_err(|e| LeaseClientError::Request(format!("sangdb connect: {e}")))
+        RespConnection::connect(&self.cfg.addr).await.map_err(|e| LeaseClientError::Request(format!("iotadb connect: {e}")))
     }
 
     /// Start a single-step run: exactly [`Self::submit_pipeline`] with one step, but keeping the
@@ -201,12 +201,12 @@ impl SangdbLeaseClient {
         let mut conn = self.connect().await?;
         conn.command(&[b"SET", pipeline_key.as_bytes(), &bytes], self.cfg.request_timeout)
             .await
-            .map_err(|e| LeaseClientError::Request(format!("sangdb set pipeline steps: {e}")))?;
+            .map_err(|e| LeaseClientError::Request(format!("iotadb set pipeline steps: {e}")))?;
 
         let mut conn = self.connect().await?;
         conn.command(&[b"WFSTART", wf_id.as_bytes(), self.cfg.task_queue.as_bytes()], self.cfg.request_timeout)
             .await
-            .map_err(|e| LeaseClientError::Request(format!("sangdb wfstart: {e}")))?;
+            .map_err(|e| LeaseClientError::Request(format!("iotadb wfstart: {e}")))?;
         Ok(())
     }
 
@@ -216,7 +216,7 @@ impl SangdbLeaseClient {
         let reply = conn
             .command(&[b"GET", pipeline_key.as_bytes()], self.cfg.request_timeout)
             .await
-            .map_err(|e| LeaseClientError::Request(format!("sangdb get pipeline steps: {e}")))?;
+            .map_err(|e| LeaseClientError::Request(format!("iotadb get pipeline steps: {e}")))?;
         let RespReply::Bulk(Some(bytes)) = reply else {
             return Err(LeaseClientError::MalformedResponse(format!("pipeline step-list sidecar missing for workflow {wf_id}")));
         };
@@ -236,7 +236,7 @@ impl SangdbLeaseClient {
         let reply = conn
             .command(&[b"WFPOLLWFTASK", self.cfg.task_queue.as_bytes()], self.cfg.request_timeout)
             .await
-            .map_err(|e| LeaseClientError::Request(format!("sangdb wfpollwftask: {e}")))?;
+            .map_err(|e| LeaseClientError::Request(format!("iotadb wfpollwftask: {e}")))?;
 
         let (wf_id, history_bytes) = match reply {
             RespReply::Bulk(None) => return Ok(()),
@@ -267,7 +267,7 @@ impl SangdbLeaseClient {
                 let mut conn = self.connect().await?;
                 conn.command(&[b"SET", step_key.as_bytes(), &bytes], self.cfg.request_timeout)
                     .await
-                    .map_err(|e| LeaseClientError::Request(format!("sangdb set current step: {e}")))?;
+                    .map_err(|e| LeaseClientError::Request(format!("iotadb set current step: {e}")))?;
                 vec![Command::ScheduleActivity]
             }
         };
@@ -276,13 +276,13 @@ impl SangdbLeaseClient {
         let mut conn = self.connect().await?;
         conn.command(&[b"WFCOMPLETEWFTASK", &wf_id, &commands_json], self.cfg.request_timeout)
             .await
-            .map_err(|e| LeaseClientError::Request(format!("sangdb wfcompletewftask: {e}")))?;
+            .map_err(|e| LeaseClientError::Request(format!("iotadb wfcompletewftask: {e}")))?;
         Ok(())
     }
 }
 
 #[async_trait]
-impl LeaseClient for SangdbLeaseClient {
+impl LeaseClient for IotadbLeaseClient {
     async fn poll_lease(&self, capabilities: &RunnerCapabilities) -> Result<Option<JobLease>, LeaseClientError> {
         self.drive_one_workflow_task().await?;
 
@@ -290,7 +290,7 @@ impl LeaseClient for SangdbLeaseClient {
         let reply = conn
             .command(&[b"WFPOLLACTIVITY", self.cfg.task_queue.as_bytes()], self.cfg.request_timeout)
             .await
-            .map_err(|e| LeaseClientError::Request(format!("sangdb wfpollactivity: {e}")))?;
+            .map_err(|e| LeaseClientError::Request(format!("iotadb wfpollactivity: {e}")))?;
 
         let (wf_id, scheduled_id) = match reply {
             RespReply::Bulk(None) => return Ok(None),
@@ -310,7 +310,7 @@ impl LeaseClient for SangdbLeaseClient {
         let reply = conn
             .command(&[b"GET", step_key.as_bytes()], self.cfg.request_timeout)
             .await
-            .map_err(|e| LeaseClientError::Request(format!("sangdb get current step: {e}")))?;
+            .map_err(|e| LeaseClientError::Request(format!("iotadb get current step: {e}")))?;
         let RespReply::Bulk(Some(bytes)) = reply else {
             return Err(LeaseClientError::MalformedResponse(format!("current-step sidecar missing for workflow {wf_id}")));
         };
@@ -351,20 +351,20 @@ impl LeaseClient for SangdbLeaseClient {
         let mut conn = self.connect().await?;
         conn.command(&[b"RPUSH", self.cfg.results_key.as_bytes(), &bytes], self.cfg.request_timeout)
             .await
-            .map_err(|e| LeaseClientError::Request(format!("sangdb rpush results: {e}")))?;
+            .map_err(|e| LeaseClientError::Request(format!("iotadb rpush results: {e}")))?;
         // ...and the keyed-by-run sidecar a producer can safely poll for *this run's* result
         // specifically without racing other concurrent consumers of the shared list above.
         let result_key = format!("{}{}", self.cfg.result_key_prefix, wf_id);
         let mut conn = self.connect().await?;
         conn.command(&[b"SET", result_key.as_bytes(), &bytes], self.cfg.request_timeout)
             .await
-            .map_err(|e| LeaseClientError::Request(format!("sangdb set keyed result: {e}")))?;
+            .map_err(|e| LeaseClientError::Request(format!("iotadb set keyed result: {e}")))?;
 
         let resp_cmd: &[u8] = if matches!(result.outcome, JobOutcome::Succeeded) { b"WFCOMPLETEACTIVITY" } else { b"WFFAILACTIVITY" };
         let mut conn = self.connect().await?;
         conn.command(&[resp_cmd, wf_id.as_bytes(), scheduled_id.to_string().as_bytes()], self.cfg.request_timeout)
             .await
-            .map_err(|e| LeaseClientError::Request(format!("sangdb {}: {e}", String::from_utf8_lossy(resp_cmd))))?;
+            .map_err(|e| LeaseClientError::Request(format!("iotadb {}: {e}", String::from_utf8_lossy(resp_cmd))))?;
         Ok(())
     }
 }
@@ -380,7 +380,7 @@ pub enum AwaitResultError {
     TimedOut(String),
 }
 
-impl SangdbLeaseClient {
+impl IotadbLeaseClient {
     /// Poll for a specific run's result (by workflow/run id), signed and verified, until it
     /// appears or `timeout` elapses. The producer-side counterpart to [`Self::submit_job`]/
     /// [`Self::submit_pipeline`] — a caller that started a run and wants to actually wait for its
@@ -394,7 +394,7 @@ impl SangdbLeaseClient {
             let reply = conn
                 .command(&[b"GET", result_key.as_bytes()], self.cfg.request_timeout)
                 .await
-                .map_err(|e| LeaseClientError::Request(format!("sangdb get keyed result: {e}")))?;
+                .map_err(|e| LeaseClientError::Request(format!("iotadb get keyed result: {e}")))?;
             if let RespReply::Bulk(Some(bytes)) = reply {
                 let signed: envelope::SignedEnvelope<JobResult> = serde_json::from_slice(&bytes)
                     .map_err(|e| LeaseClientError::MalformedResponse(format!("result parse: {e}")))?;
@@ -413,24 +413,24 @@ impl SangdbLeaseClient {
 #[cfg(test)]
 mod tests {
     use runner_protocol::{NetworkPolicy, ResourceLimits, TrustClass};
-    use sangdb::resp::new_state_with_workflow;
-    use sangdb::resp::serve;
+    use iotadb::resp::new_state_with_workflow;
+    use iotadb::resp::serve;
 
     use super::*;
 
-    const SIGNING_KEY: &[u8] = b"lease-client-sangdb-test-key";
+    const SIGNING_KEY: &[u8] = b"lease-client-iotadb-test-key";
 
-    async fn spawn_sangdb() -> (String, std::path::PathBuf) {
+    async fn spawn_iotadb() -> (String, std::path::PathBuf) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local_addr");
-        let path = std::env::temp_dir().join(format!("lease-client-sangdb-test-{}-{}.kvlog", std::process::id(), addr.port()));
+        let path = std::env::temp_dir().join(format!("lease-client-iotadb-test-{}-{}.kvlog", std::process::id(), addr.port()));
         let _ = std::fs::remove_file(&path);
         let state = std::sync::Arc::new(new_state_with_workflow(&path).expect("open workflow store"));
         drop(listener); // serve() binds its own listener; free the port first
         let addr_str = addr.to_string();
         let serve_addr = addr_str.clone();
         tokio::spawn(async move {
-            serve(serve_addr, state).await.expect("sangdb serve");
+            serve(serve_addr, state).await.expect("iotadb serve");
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         (addr_str, path)
@@ -473,9 +473,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_submitted_job_is_discovered_verified_and_claimed_as_a_lease() {
-        let (addr, path) = spawn_sangdb().await;
-        let cfg = SangdbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
-        let client = SangdbLeaseClient::new(cfg);
+        let (addr, path) = spawn_iotadb().await;
+        let cfg = IotadbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
+        let client = IotadbLeaseClient::new(cfg);
         let spec = test_spec("echo hi");
 
         client.submit_job(&spec).await.expect("submit_job");
@@ -488,18 +488,18 @@ mod tests {
 
     #[tokio::test]
     async fn polling_with_nothing_submitted_returns_none_not_an_error() {
-        let (addr, path) = spawn_sangdb().await;
-        let cfg = SangdbConfig::new(addr, "empty-tq", SIGNING_KEY.to_vec());
-        let client = SangdbLeaseClient::new(cfg);
+        let (addr, path) = spawn_iotadb().await;
+        let cfg = IotadbConfig::new(addr, "empty-tq", SIGNING_KEY.to_vec());
+        let client = IotadbLeaseClient::new(cfg);
         assert_eq!(client.poll_lease(&test_capabilities()).await.expect("must not error"), None);
         std::fs::remove_file(&path).ok();
     }
 
     #[tokio::test]
     async fn a_pipeline_step_sidecar_tampered_after_signing_is_rejected_not_claimed() {
-        let (addr, path) = spawn_sangdb().await;
-        let cfg = SangdbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
-        let client = SangdbLeaseClient::new(cfg.clone());
+        let (addr, path) = spawn_iotadb().await;
+        let cfg = IotadbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
+        let client = IotadbLeaseClient::new(cfg.clone());
         let spec = test_spec("echo hi");
         client.submit_job(&spec).await.expect("submit_job");
 
@@ -517,9 +517,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_full_job_lifecycle_completes_the_underlying_workflow() {
-        let (addr, path) = spawn_sangdb().await;
-        let cfg = SangdbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
-        let client = SangdbLeaseClient::new(cfg);
+        let (addr, path) = spawn_iotadb().await;
+        let cfg = IotadbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
+        let client = IotadbLeaseClient::new(cfg);
         let spec = test_spec("echo hi");
         client.submit_job(&spec).await.expect("submit_job");
 
@@ -534,17 +534,17 @@ mod tests {
         let mut conn = RespConnection::connect(&addr).await.expect("connect");
         let reply = conn.command(&[b"WFQUERY", spec.job_id.to_string().as_bytes()], Duration::from_secs(2)).await.expect("wfquery");
         let RespReply::Bulk(Some(bytes)) = reply else { panic!("expected a bulk reply") };
-        let state: sangdb::workflow::replay::MutableState = serde_json::from_slice(&bytes).expect("parse state");
-        assert_eq!(state.status, sangdb::workflow::replay::WfStatus::Completed);
+        let state: iotadb::workflow::replay::MutableState = serde_json::from_slice(&bytes).expect("parse state");
+        assert_eq!(state.status, iotadb::workflow::replay::WfStatus::Completed);
 
         std::fs::remove_file(&path).ok();
     }
 
     #[tokio::test]
     async fn a_multi_step_pipeline_runs_every_step_in_order_and_completes() {
-        let (addr, path) = spawn_sangdb().await;
-        let cfg = SangdbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
-        let client = SangdbLeaseClient::new(cfg);
+        let (addr, path) = spawn_iotadb().await;
+        let cfg = IotadbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
+        let client = IotadbLeaseClient::new(cfg);
         let steps = vec![test_spec("echo one"), test_spec("echo two"), test_spec("echo three")];
         let wf_id = client.submit_pipeline(&steps).await.expect("submit_pipeline");
 
@@ -561,17 +561,17 @@ mod tests {
         let mut conn = RespConnection::connect(&addr).await.expect("connect");
         let reply = conn.command(&[b"WFQUERY", wf_id.as_bytes()], Duration::from_secs(2)).await.expect("wfquery");
         let RespReply::Bulk(Some(bytes)) = reply else { panic!("expected a bulk reply") };
-        let state: sangdb::workflow::replay::MutableState = serde_json::from_slice(&bytes).expect("parse state");
-        assert_eq!(state.status, sangdb::workflow::replay::WfStatus::Completed);
+        let state: iotadb::workflow::replay::MutableState = serde_json::from_slice(&bytes).expect("parse state");
+        assert_eq!(state.status, iotadb::workflow::replay::WfStatus::Completed);
 
         std::fs::remove_file(&path).ok();
     }
 
     #[tokio::test]
     async fn a_failed_step_stops_the_pipeline_before_the_next_step() {
-        let (addr, path) = spawn_sangdb().await;
-        let cfg = SangdbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
-        let client = SangdbLeaseClient::new(cfg);
+        let (addr, path) = spawn_iotadb().await;
+        let cfg = IotadbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
+        let client = IotadbLeaseClient::new(cfg);
         let steps = vec![test_spec("echo one"), test_spec("false"), test_spec("echo never runs")];
         let wf_id = client.submit_pipeline(&steps).await.expect("submit_pipeline");
 
@@ -591,17 +591,17 @@ mod tests {
         let mut conn = RespConnection::connect(&addr).await.expect("connect");
         let reply = conn.command(&[b"WFQUERY", wf_id.as_bytes()], Duration::from_secs(2)).await.expect("wfquery");
         let RespReply::Bulk(Some(bytes)) = reply else { panic!("expected a bulk reply") };
-        let state: sangdb::workflow::replay::MutableState = serde_json::from_slice(&bytes).expect("parse state");
-        assert_eq!(state.status, sangdb::workflow::replay::WfStatus::Failed);
+        let state: iotadb::workflow::replay::MutableState = serde_json::from_slice(&bytes).expect("parse state");
+        assert_eq!(state.status, iotadb::workflow::replay::WfStatus::Failed);
 
         std::fs::remove_file(&path).ok();
     }
 
     #[tokio::test]
     async fn submit_pipeline_rejects_an_empty_step_list() {
-        let (addr, path) = spawn_sangdb().await;
-        let cfg = SangdbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
-        let client = SangdbLeaseClient::new(cfg);
+        let (addr, path) = spawn_iotadb().await;
+        let cfg = IotadbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
+        let client = IotadbLeaseClient::new(cfg);
         let err = client.submit_pipeline(&[]).await.expect_err("must reject an empty pipeline");
         assert!(matches!(err, LeaseClientError::Request(_)));
         std::fs::remove_file(&path).ok();
@@ -609,9 +609,9 @@ mod tests {
 
     #[tokio::test]
     async fn reporting_a_result_for_an_untracked_job_is_a_clean_error_not_a_panic() {
-        let (addr, path) = spawn_sangdb().await;
-        let cfg = SangdbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
-        let client = SangdbLeaseClient::new(cfg);
+        let (addr, path) = spawn_iotadb().await;
+        let cfg = IotadbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
+        let client = IotadbLeaseClient::new(cfg);
         let result = succeeded(JobId::new(), LeaseId::new());
         let err = client.report_result(&result).await.expect_err("must fail cleanly");
         assert!(matches!(err, LeaseClientError::Request(_)));
@@ -620,10 +620,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_producer_can_await_its_own_runs_result() {
-        let (addr, path) = spawn_sangdb().await;
-        let cfg = SangdbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
-        let producer = SangdbLeaseClient::new(cfg.clone());
-        let runner = SangdbLeaseClient::new(cfg);
+        let (addr, path) = spawn_iotadb().await;
+        let cfg = IotadbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
+        let producer = IotadbLeaseClient::new(cfg.clone());
+        let runner = IotadbLeaseClient::new(cfg);
         let spec = test_spec("echo hi");
         producer.submit_job(&spec).await.expect("submit_job");
 
@@ -642,9 +642,9 @@ mod tests {
 
     #[tokio::test]
     async fn awaiting_a_result_that_never_comes_times_out_cleanly() {
-        let (addr, path) = spawn_sangdb().await;
-        let cfg = SangdbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
-        let client = SangdbLeaseClient::new(cfg);
+        let (addr, path) = spawn_iotadb().await;
+        let cfg = IotadbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
+        let client = IotadbLeaseClient::new(cfg);
         let err = client
             .await_result("no-such-run", Duration::from_millis(20), Duration::from_millis(100))
             .await

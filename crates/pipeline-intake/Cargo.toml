@@ -12,20 +12,20 @@ publish.workspace = true
 name = "pipeline_intake"
 
 [features]
-default = ["sangdb"]
-# The production job port: submit to and await results from sangdb (needs the private sangdb
+default = ["iotadb"]
+# The production job port: submit to and await results from iotadb (needs the private iotadb
 # git dependency). Off for hermetic tests.
-sangdb = ["dep:lease-client-sangdb"]
+iotadb = ["dep:lease-client-iotadb"]
 
 [[bin]]
 name = "pipeline-intake"
 path = "src/main.rs"
-required-features = ["sangdb"]
+required-features = ["iotadb"]
 
 [dependencies]
 saga-pipeline = { workspace = true }
 runner-protocol = { workspace = true }
-lease-client-sangdb = { workspace = true, optional = true }
+lease-client-iotadb = { workspace = true, optional = true }
 axum = { workspace = true }
 reqwest = { workspace = true }
 tokio = { workspace = true }
