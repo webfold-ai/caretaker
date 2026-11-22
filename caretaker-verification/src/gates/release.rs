@@ -49,7 +49,8 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct Manifest {
     /// Every package name found (root package plus, for a workspace, the members' `[package].name`).
     pub names: Vec<String>,
-    /// Binary names: `[[bin]]` entries, else the root package name.
+    /// The primary binary: the root package name when it has a `[[bin]]` of that name or `src/main.rs`.
+    /// Empty for a virtual workspace. Dev and bench binaries are never included.
     pub bins: Vec<String>,
     pub version: Version,
 }
@@ -107,17 +108,16 @@ pub fn read_manifest(workdir: &Path) -> Result<Manifest, String> {
             }
         }
     }
-    let mut bins: Vec<String> = doc
-        .get("bin")
-        .and_then(toml::Value::as_array)
-        .map(|a| {
+    // Only the primary binary (named like the root package) is assumed to be installed. A crate
+    // often carries dev and bench binaries that are never installed, and running an arbitrary
+    // binary with `--version` can start a server, so every other binary must be named in the profile.
+    let mut bins: Vec<String> = Vec::new();
+    if let Some(n) = pkg.and_then(|p| p.get("name")).and_then(toml::Value::as_str) {
+        let declared = doc.get("bin").and_then(toml::Value::as_array).is_some_and(|a| {
             a.iter()
-                .filter_map(|b| b.get("name").and_then(toml::Value::as_str).map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    if bins.is_empty() {
-        if let Some(n) = pkg.and_then(|p| p.get("name")).and_then(toml::Value::as_str) {
+                .any(|b| b.get("name").and_then(toml::Value::as_str) == Some(n))
+        });
+        if declared || workdir.join("src").join("main.rs").is_file() {
             bins.push(n.to_owned());
         }
     }
@@ -602,7 +602,7 @@ impl Driver for InstalledBinaryDriver {
                 subject,
                 self.kind(),
                 producer,
-                "installed binary could not be checked: Cargo.toml names no binary and the profile lists none".to_owned(),
+                "installed binary could not be checked: Cargo.toml has no primary binary (a root package with a bin of its own name) and the profile lists none; set `bins`".to_owned(),
                 started,
             ));
         }
@@ -661,6 +661,7 @@ mod tests {
         let s = scratch();
         let (_origin, work) = origin_and_work(s.path());
         write(&work, "Cargo.toml", CARGO);
+        write(&work, "src/main.rs", "fn main() {}\n");
         for (p, c) in files {
             write(&work, p, c);
         }
@@ -916,6 +917,31 @@ mod tests {
     }
 
     #[test]
+    fn control_dev_and_bench_binaries_are_not_assumed_installed() {
+        let s = scratch();
+        write(
+            s.path(),
+            "Cargo.toml",
+            "[package]\nname=\"widget\"\nversion=\"1.0.0\"\n[[bin]]\nname=\"widget\"\npath=\"src/main.rs\"\n[[bin]]\nname=\"bench\"\npath=\"src/bench.rs\"\n[[bin]]\nname=\"widget-server\"\npath=\"src/s.rs\"\n",
+        );
+        assert_eq!(read_manifest(s.path()).unwrap().bins, vec!["widget".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn control_a_virtual_workspace_must_name_its_binaries() {
+        let s = scratch();
+        let (_o, w) = origin_and_work(s.path());
+        write(
+            &w,
+            "Cargo.toml",
+            "[workspace]\nmembers=[]\n[workspace.package]\nversion=\"1.0.0\"\n",
+        );
+        let (st, msg) = status(&InstalledBinaryDriver::default(), &w).await;
+        assert_eq!(st, EvidenceStatus::Failed, "{msg}");
+        assert!(msg.contains("no primary binary"), "{msg}");
+    }
+
+    #[test]
     fn manifest_reads_workspace_version_and_bins() {
         let s = scratch();
         write(
@@ -931,6 +957,7 @@ mod tests {
         let m = read_manifest(s.path()).unwrap();
         assert_eq!(m.version, Version::new(1, 4, 0));
         assert_eq!(m.names, vec!["a".to_owned()]);
+        assert!(m.bins.is_empty(), "a virtual workspace has no primary binary");
     }
 }
 
