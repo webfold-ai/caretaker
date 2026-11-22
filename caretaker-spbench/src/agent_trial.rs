@@ -13,7 +13,7 @@
 //!
 //! No shell-out to `harbor` — the agent loop is `conduit::agent_loop_dispatch`
 //! (already the substrate's own dispatch adapter), the persistence rides
-//! sangdb's kv face, the verifier runs as a bounded exec inside the trial.
+//! iotadb's kv face, the verifier runs as a bounded exec inside the trial.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;

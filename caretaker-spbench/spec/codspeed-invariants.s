@@ -26,7 +26,7 @@
     (sang-sec-observe (get-pid binary))))
 
 ;; 3. Storage → HashTrinity at the persistence cut (sang db)
-;;    All results (wall_time, instructions, cache_misses) → sangdb
+;;    All results (wall_time, instructions, cache_misses) → iotadb
 (define-store
   (lambda (run)
     (sang-db-redis SET (run-key run) (json-of run))

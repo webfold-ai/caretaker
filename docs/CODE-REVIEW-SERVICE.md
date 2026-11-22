@@ -96,7 +96,7 @@ proof-producing project annotations remain follow-on work.
 | Agent plan, annotations, bounded fix proposal | `ptyktos-coding-agent`; Intent is the operator-facing plan/review surface |
 | Tool policy, authorization and decision receipts | Sangsec/Talon and Telos; a review agent cannot approve or merge its own patch |
 | Model/provider routing and cost telemetry | existing model gateway / Switchyard path; Conduit hooks carry lifecycle events |
-| Source history and prior accepted/rejected findings | MemoryFold checkpoints/search plus SangDB relations; no new memory database |
+| Source history and prior accepted/rejected findings | MemoryFold checkpoints/search plus IotaDB relations; no new memory database |
 | Durable authorization decision | Telos policy and receipt, tied to the exact head SHA and review policy digest |
 | Builds, tests, static checks, dependency/security checks | caretaker verification and existing analyzers; findings remain attributable to their producer |
 

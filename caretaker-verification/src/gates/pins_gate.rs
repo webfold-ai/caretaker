@@ -251,7 +251,7 @@ mod tests {
             plan: vec![
                 (pin("hashtrinity", "0123456789"), stale("fedcba9876")),
                 (
-                    pin("sangdb", "aaaaaaaa"),
+                    pin("iotadb", "aaaaaaaa"),
                     Verdict::Unreachable {
                         detail: "repository not found".into(),
                     },
@@ -271,7 +271,7 @@ mod tests {
             "1 stale, 1 unreachable, 1 duplicate",
             "STALE  Cargo.toml `hashtrinity`",
             "0123456 -> fedcba9",
-            "UNREACHABLE  Cargo.toml `sangdb`",
+            "UNREACHABLE  Cargo.toml `iotadb`",
             "repository not found",
             "DUPLICATE  https://github.com/webfold-ai/apeiron resolves at 1111111 and 2222222 in Cargo.lock",
             "caretaker-pins apply --update-lock",

@@ -1489,7 +1489,7 @@ The fixed encoder is the ceiling. The predictor does not matter.
 | Quantization | GPTQ, AWQ, SmoothQuant, calibration set | seal (square-root-tau chart, no calibration) |
 | Monitoring | drift detection, retraining trigger | the encirclement residual, the cone fraction |
 | Data pipeline | Spark, Ray, distributed shuffle | the fold (monoid merge, order-free, shard-mergeable) |
-| Experiment tracking | MLflow, W and B, Neptune | sang-codspeed (Criterion stats, sangdb) |
+| Experiment tracking | MLflow, W and B, Neptune | sang-codspeed (Criterion stats, iotadb) |
 | Feature store | Feast, Tecton, online and offline | the Table (the count is the feature) |
 | Distributed training | DDP, FSDP, pipeline parallelism | shard the fold, merge the monoid |
 | Evaluation | held-out, cross-validation, human eval | held-out, parity test, cone fraction |
