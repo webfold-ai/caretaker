@@ -93,6 +93,13 @@ pub enum EvidenceKind {
     BaseFreshness,
     /// No test that passed at the base commit fails, is ignored or disappears at HEAD.
     RegressionCheck,
+    /// The release configuration (version, release body, archive names, checksums) agrees with the
+    /// repository and its tags.
+    ReleaseConsistency,
+    /// Install and release docs do not deny a release that a tag proves exists.
+    DocClaim,
+    /// The binary on `PATH` is the version the checkout builds, with no older copy shadowing it.
+    InstalledBinary,
 }
 
 /// The status of an evidence run. `Failed` ≠ `InfrastructureError`.
