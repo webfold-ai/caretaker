@@ -11,14 +11,16 @@
 //!
 //! | Command | Fails when |
 //! |---|---|
-//! | [`ProfileCommand::ReleaseConfig`](crate::ProfileCommand::ReleaseConfig) | `Cargo.toml` is below the highest `vX.Y.Z` tag; a `release-plz.toml` release body names no workspace package; a packaging workflow names an archive without a version variable, or builds archives without `SHA256SUMS` |
-//! | [`ProfileCommand::DocClaim`](crate::ProfileCommand::DocClaim) | an install or release doc says a release or tag is absent while a semver tag exists |
+//! | [`ProfileCommand::ReleaseConfig`](crate::ProfileCommand::ReleaseConfig) | `Cargo.toml` is below the highest `vX.Y.Z` tag or published GitHub release; a `release-plz.toml` release body names no workspace package; a packaging workflow names an archive without a version variable, or builds archives without `SHA256SUMS` |
+//! | [`ProfileCommand::DocClaim`](crate::ProfileCommand::DocClaim) | an install or release doc says a release or tag is absent while a semver tag or published GitHub release exists |
 //! | [`ProfileCommand::InstalledBinary`](crate::ProfileCommand::InstalledBinary) | a binary is not on `PATH`, reports a version other than `Cargo.toml`'s, or a second copy on `PATH` reports a different one |
 //!
-//! What they do **not** do: they read files, `git tag` and `<bin> --version`. They do not ask GitHub
-//! whether a release exists (a release with no git tag is invisible to `DocClaim`), and they do not
-//! judge whether a doc's positive claim ("verified") is true. Like every gate here a gate that cannot
-//! establish its answer fails; a repository with nothing to check passes and says `VACUOUS`.
+//! What they read: files, `git tag`, `<bin> --version`, and the published GitHub releases from
+//! `gh release list`. The release lookup is optional: when `gh` is missing, not logged in, offline or
+//! the origin is not a `github.com` remote, the gate passes with `releases not checked: <reason>` and
+//! judges on git tags alone. The lookup never fails a gate by itself. They do not judge whether a
+//! doc's positive claim ("verified") is true. Every other gate here fails when it cannot establish its
+//! answer; a repository with nothing to check passes and says `VACUOUS`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,6 +29,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use regex::Regex;
 use semver::Version;
+use serde::Deserialize;
 
 use caretaker_cargo::runner::CargoRunner;
 use caretaker_domain::{
@@ -147,6 +150,189 @@ pub async fn semver_tags(workdir: &Path) -> Result<Vec<Version>, String> {
     Ok(tags)
 }
 
+// ---------------------------------------------------------------------------------------------
+// GitHub releases (optional lookup)
+// ---------------------------------------------------------------------------------------------
+
+/// How long `gh release list` may take.
+const GH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// One row of `gh release list --json tagName,isDraft,isPrerelease`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GhRelease {
+    pub tag_name: String,
+    #[serde(default)]
+    pub is_draft: bool,
+    #[serde(default)]
+    pub is_prerelease: bool,
+}
+
+/// Lists the releases of a GitHub repository (`owner/repo`), as the JSON `gh` prints them.
+#[async_trait]
+pub trait ReleaseLookup: Send + Sync {
+    /// # Errors
+    /// A reason when the listing cannot be obtained: no `gh`, not logged in, offline, a timeout.
+    async fn list_json(&self, repo: &str) -> Result<String, String>;
+}
+
+/// The real lookup: `gh release list` through [`run_captured`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GhCli;
+
+#[async_trait]
+impl ReleaseLookup for GhCli {
+    async fn list_json(&self, repo: &str) -> Result<String, String> {
+        let args: Vec<String> = [
+            "release",
+            "list",
+            "--repo",
+            repo,
+            "--json",
+            "tagName,isDraft,isPrerelease",
+            "--limit",
+            "100",
+        ]
+        .iter()
+        .map(|a| (*a).to_owned())
+        .collect();
+        // A gate must never block on a login prompt.
+        let env = [("GH_PROMPT_DISABLED".to_owned(), "1".to_owned())];
+        let out = run_captured("gh", &args, Path::new("/"), &env, GH_TIMEOUT).await?;
+        if !out.success() {
+            return Err(format!("`gh release list` failed: {}", out.message()));
+        }
+        Ok(out.stdout)
+    }
+}
+
+/// `owner/repo` for a `github.com` remote in the https, `ssh://` or scp-like form. Any credentials
+/// in the URL are dropped and never returned. `None` for another host or a malformed path.
+#[must_use]
+pub fn github_slug(remote: &str) -> Option<String> {
+    let remote = remote.trim();
+    let (authority, path) = match remote.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        // scp-like: [user@]host:owner/repo
+        None => remote.split_once(':')?,
+    };
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host.split(':').next().unwrap_or(host);
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let mut parts = path.split('/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    if parts.next().is_some() || owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+/// Parse `gh release list --json` output.
+///
+/// # Errors
+/// A reason when the text is not a JSON array of release rows.
+pub fn parse_gh_releases(json: &str) -> Result<Vec<GhRelease>, String> {
+    serde_json::from_str(json).map_err(|e| format!("gh printed no release JSON: {e}"))
+}
+
+/// The `vX.Y.Z` versions of the published releases, highest first. Drafts, prereleases and tags
+/// that are not plain `vX.Y.Z` semver are ignored.
+#[must_use]
+pub fn published_versions(releases: &[GhRelease]) -> Vec<Version> {
+    let mut v: Vec<Version> = releases
+        .iter()
+        .filter(|r| !r.is_draft && !r.is_prerelease)
+        .filter_map(|r| r.tag_name.strip_prefix('v'))
+        .filter_map(|s| Version::parse(s).ok())
+        .filter(|v| v.pre.is_empty() && v.build.is_empty())
+        .collect();
+    v.sort();
+    v.reverse();
+    v
+}
+
+async fn github_repo(workdir: &Path) -> Result<String, String> {
+    let out = git(workdir, &["remote", "get-url", "origin"]).await?;
+    if !out.success() {
+        return Err("the checkout has no origin remote".to_owned());
+    }
+    github_slug(&out.stdout).ok_or_else(|| "origin is not a github.com repository".to_owned())
+}
+
+/// The published GitHub release versions (highest first) and, when the lookup could not run, the
+/// note `releases not checked: <reason>`. Never fails: every reason becomes a note.
+pub async fn lookup_releases(workdir: &Path, source: &dyn ReleaseLookup) -> (Vec<Version>, Option<String>) {
+    let repo = match github_repo(workdir).await {
+        Ok(repo) => repo,
+        Err(reason) => return (Vec::new(), Some(format!("releases not checked: {reason}"))),
+    };
+    let json = match source.list_json(&repo).await {
+        Ok(json) => json,
+        Err(reason) => return (Vec::new(), Some(format!("releases not checked: {reason}"))),
+    };
+    match parse_gh_releases(&json) {
+        Ok(releases) => (published_versions(&releases), None),
+        Err(reason) => (Vec::new(), Some(format!("releases not checked: {reason}"))),
+    }
+}
+
+/// What the release gates know about the published versions of a checkout.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReleaseView {
+    /// `vX.Y.Z` git tags, highest first.
+    pub tags: Vec<Version>,
+    /// Published GitHub release versions, highest first. Empty when the lookup did not run.
+    pub releases: Vec<Version>,
+    /// `releases not checked: <reason>` when the GitHub lookup could not run.
+    pub note: Option<String>,
+}
+
+/// The highest published version and where it was published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Published {
+    Tag(Version),
+    Release(Version),
+}
+
+impl Published {
+    fn describe(&self) -> String {
+        match self {
+            Self::Tag(v) => format!("tag v{v} exists"),
+            Self::Release(v) => format!("GitHub release v{v} exists"),
+        }
+    }
+}
+
+impl ReleaseView {
+    /// The highest published version from git tags or GitHub releases. A tie goes to the tag. A
+    /// release with no tag counts.
+    #[must_use]
+    pub fn highest(&self) -> Option<Published> {
+        match (self.tags.first(), self.releases.first()) {
+            (Some(t), Some(r)) if r > t => Some(Published::Release(r.clone())),
+            (Some(t), _) => Some(Published::Tag(t.clone())),
+            (None, Some(r)) => Some(Published::Release(r.clone())),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Tags and GitHub releases of a checkout.
+///
+/// # Errors
+/// A reason when `git tag --list` cannot run. A failed release lookup is a note, not an error.
+#[tracing::instrument(skip_all, err)]
+pub async fn release_view(workdir: &Path, source: &dyn ReleaseLookup) -> Result<ReleaseView, String> {
+    let tags = semver_tags(workdir).await?;
+    let (releases, note) = lookup_releases(workdir, source).await;
+    Ok(ReleaseView { tags, releases, note })
+}
+
+/// A passing or failing evidence row. A release-lookup `note` is appended to the summary either way.
 fn finish(
     subject: &EvaluationSubject,
     kind: EvidenceKind,
@@ -154,11 +340,26 @@ fn finish(
     started: chrono::DateTime<Utc>,
     findings: Vec<String>,
     ok_text: String,
+    note: Option<&str>,
 ) -> Evidence {
+    let suffix = note.map_or_else(String::new, |n| format!("; {n}"));
     if findings.is_empty() {
-        gate_evidence(subject, kind, producer, EvidenceStatus::Passed, ok_text, started)
+        gate_evidence(
+            subject,
+            kind,
+            producer,
+            EvidenceStatus::Passed,
+            format!("{ok_text}{suffix}"),
+            started,
+        )
     } else {
-        failed(subject, kind, producer, findings.join("; "), started)
+        failed(
+            subject,
+            kind,
+            producer,
+            format!("{}{suffix}", findings.join("; ")),
+            started,
+        )
     }
 }
 
@@ -269,20 +470,28 @@ fn workflow_files(workdir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// Run the release-config checks over a checkout.
+/// Run the release-config checks over a checkout, against its tags and GitHub releases.
 ///
 /// # Errors
-/// A reason when the manifest cannot be read or `git tag` cannot be run.
-pub async fn check_release_config(workdir: &Path) -> Result<(Vec<String>, bool), String> {
+/// A reason when the manifest cannot be read.
+pub fn check_release_config(workdir: &Path, view: &ReleaseView) -> Result<(Vec<String>, bool), String> {
     let manifest = read_manifest(workdir)?;
-    let tags = semver_tags(workdir).await?;
     let mut findings = Vec::new();
     let mut checked = false;
-    if let Some(top) = tags.first() {
+    if let Some(top) = view.tags.first() {
         checked = true;
         if manifest.version < *top {
             findings.push(format!(
                 "Cargo.toml version {} is below the highest release tag v{top}",
+                manifest.version
+            ));
+        }
+    }
+    if let Some(top) = view.releases.first() {
+        checked = true;
+        if manifest.version < *top {
+            findings.push(format!(
+                "Cargo.toml version {} is below the published GitHub release v{top}",
                 manifest.version
             ));
         }
@@ -325,14 +534,35 @@ impl Driver for ReleaseConfigDriver {
     ) -> VerificationResult<Evidence> {
         let started = Utc::now();
         let producer = "caretaker-release-config";
-        Ok(match check_release_config(workdir).await {
+        let view = match release_view(workdir, &GhCli).await {
+            Ok(view) => view,
+            Err(reason) => {
+                return Ok(failed(
+                    subject,
+                    self.kind(),
+                    producer,
+                    format!("release config could not be checked: {reason}"),
+                    started,
+                ))
+            }
+        };
+        Ok(match check_release_config(workdir, &view) {
             Ok((findings, checked)) => {
                 let ok = if checked {
-                    "release config agrees with Cargo.toml and the tags".to_owned()
+                    "release config agrees with Cargo.toml, the tags and the releases".to_owned()
                 } else {
-                    "VACUOUS: no release tag, release-plz.toml or packaging workflow to check".to_owned()
+                    "VACUOUS: no release tag, release, release-plz.toml or packaging workflow to check"
+                        .to_owned()
                 };
-                finish(subject, self.kind(), producer, started, findings, ok)
+                finish(
+                    subject,
+                    self.kind(),
+                    producer,
+                    started,
+                    findings,
+                    ok,
+                    view.note.as_deref(),
+                )
             }
             Err(reason) => failed(
                 subject,
@@ -404,20 +634,21 @@ fn doc_files(workdir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// Run the doc-claim check over a checkout.
+/// Run the doc-claim check over a checkout, against its tags and GitHub releases.
 ///
 /// # Errors
-/// A reason when `git tag` cannot be run or a doc cannot be read.
-pub async fn check_doc_claims(workdir: &Path) -> Result<(Vec<String>, usize), String> {
-    let tags = semver_tags(workdir).await?;
+/// A reason when a doc cannot be read.
+pub fn check_doc_claims(workdir: &Path, view: &ReleaseView) -> Result<(Vec<String>, usize), String> {
     let docs = doc_files(workdir);
+    let published = view.highest();
     let mut findings = Vec::new();
     for doc in &docs {
         let rel = doc.strip_prefix(workdir).unwrap_or(doc).display().to_string();
         for (n, line) in absence_claims(&read(doc)?) {
-            if let Some(top) = tags.first() {
+            if let Some(top) = &published {
                 findings.push(format!(
-                    "{rel}:{n} says a release or tag is absent ({line:?}) but tag v{top} exists"
+                    "{rel}:{n} says a release or tag is absent ({line:?}) but {}",
+                    top.describe()
                 ));
             }
         }
@@ -425,7 +656,8 @@ pub async fn check_doc_claims(workdir: &Path) -> Result<(Vec<String>, usize), St
     Ok((findings, docs.len()))
 }
 
-/// Fails when an install or release doc denies a release that a tag proves exists.
+/// Fails when an install or release doc denies a release that a tag or a published GitHub release
+/// proves exists.
 #[derive(Debug, Default, Clone)]
 pub struct DocClaimDriver;
 
@@ -443,14 +675,34 @@ impl Driver for DocClaimDriver {
     ) -> VerificationResult<Evidence> {
         let started = Utc::now();
         let producer = "caretaker-doc-claim";
-        Ok(match check_doc_claims(workdir).await {
+        let view = match release_view(workdir, &GhCli).await {
+            Ok(view) => view,
+            Err(reason) => {
+                return Ok(failed(
+                    subject,
+                    self.kind(),
+                    producer,
+                    format!("doc claims could not be checked: {reason}"),
+                    started,
+                ))
+            }
+        };
+        Ok(match check_doc_claims(workdir, &view) {
             Ok((findings, docs)) => {
                 let ok = if docs == 0 {
                     "VACUOUS: no install or release doc found".to_owned()
                 } else {
-                    format!("{docs} install/release doc(s) deny no release that a tag proves")
+                    format!("{docs} install/release doc(s) deny no release that a tag or release proves")
                 };
-                finish(subject, self.kind(), producer, started, findings, ok)
+                finish(
+                    subject,
+                    self.kind(),
+                    producer,
+                    started,
+                    findings,
+                    ok,
+                    view.note.as_deref(),
+                )
             }
             Err(reason) => failed(
                 subject,
@@ -618,6 +870,7 @@ impl Driver for InstalledBinaryDriver {
             started,
             findings,
             format!("{} on PATH report {}", bins.join(", "), manifest.version),
+            None,
         ))
     }
 }
@@ -959,6 +1212,200 @@ mod tests {
         assert_eq!(m.names, vec!["a".to_owned()]);
         assert!(m.bins.is_empty(), "a virtual workspace has no primary binary");
     }
+
+    // ---- GitHub releases (optional lookup) ----------------------------------------------
+
+    /// Shaped like real `gh release list --json tagName,isDraft,isPrerelease,...` output.
+    const GH_REAL: &str = r#"[
+  {"isDraft":false,"isLatest":true,"isPrerelease":false,"name":"widget 0.2.0","publishedAt":"2026-11-01T10:00:00Z","tagName":"v0.2.0"},
+  {"isDraft":true,"isLatest":false,"isPrerelease":false,"name":"widget 0.9.0 (draft)","publishedAt":null,"tagName":"v0.9.0"},
+  {"isDraft":false,"isLatest":false,"isPrerelease":true,"name":"widget 0.8.0-rc.1","publishedAt":"2026-10-01T10:00:00Z","tagName":"v0.8.0"},
+  {"isDraft":false,"isLatest":false,"isPrerelease":false,"name":"nightly","publishedAt":"2026-10-02T10:00:00Z","tagName":"nightly"},
+  {"isDraft":false,"isLatest":false,"isPrerelease":false,"name":"widget 0.1.0","publishedAt":"2026-09-01T10:00:00Z","tagName":"v0.1.0"}
+]"#;
+
+    /// A lookup that never touches the network: it returns a canned answer.
+    struct Canned(Result<String, String>);
+
+    #[async_trait]
+    impl ReleaseLookup for Canned {
+        async fn list_json(&self, _repo: &str) -> Result<String, String> {
+            self.0.clone()
+        }
+    }
+
+    fn view(tags: &[&str], releases: &[&str]) -> ReleaseView {
+        ReleaseView {
+            tags: tags.iter().map(|t| Version::parse(t).unwrap()).collect(),
+            releases: releases.iter().map(|t| Version::parse(t).unwrap()).collect(),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn real_gh_listing_drops_drafts_prereleases_and_non_semver() {
+        let rows = parse_gh_releases(GH_REAL).unwrap();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(
+            published_versions(&rows),
+            vec![Version::new(0, 2, 0), Version::new(0, 1, 0)]
+        );
+        assert!(parse_gh_releases("not json").is_err());
+        assert_eq!(published_versions(&parse_gh_releases("[]").unwrap()), vec![]);
+    }
+
+    #[test]
+    fn github_slug_handles_the_remote_forms_and_drops_credentials() {
+        assert_eq!(
+            github_slug("https://github.com/webfold-ai/caretaker.git").as_deref(),
+            Some("webfold-ai/caretaker")
+        );
+        let with_token = "https://x-access-token:SECRET123@github.com/webfold-ai/caretaker.git";
+        let slug = github_slug(with_token).unwrap();
+        assert_eq!(slug, "webfold-ai/caretaker");
+        assert!(!slug.contains("SECRET123"));
+        assert_eq!(
+            github_slug("git@github.com:webfold-ai/caretaker.git").as_deref(),
+            Some("webfold-ai/caretaker")
+        );
+        assert_eq!(
+            github_slug("ssh://git@github.com/webfold-ai/caretaker").as_deref(),
+            Some("webfold-ai/caretaker")
+        );
+        assert_eq!(github_slug("https://gitlab.com/a/b.git"), None);
+        assert_eq!(github_slug("https://github.com/only-owner"), None);
+        assert_eq!(github_slug("/home/ctown/origin.git"), None);
+    }
+
+    #[test]
+    fn highest_counts_a_release_with_no_tag_and_a_tie_goes_to_the_tag() {
+        assert_eq!(
+            view(&[], &["0.1.0"]).highest(),
+            Some(Published::Release(Version::new(0, 1, 0)))
+        );
+        assert_eq!(
+            view(&["0.1.0"], &["0.2.0"]).highest(),
+            Some(Published::Release(Version::new(0, 2, 0)))
+        );
+        assert_eq!(
+            view(&["0.3.0"], &["0.2.0"]).highest(),
+            Some(Published::Tag(Version::new(0, 3, 0)))
+        );
+        assert_eq!(view(&[], &[]).highest(), None);
+    }
+
+    #[test]
+    fn control_a_doc_denying_a_release_that_only_github_has_fails() {
+        // No git tag at all: only a published GitHub release exists.
+        let doc = "# Install\n\nNo release is published yet.\n";
+        let s = scratch();
+        write(s.path(), "docs/INSTALL.md", doc);
+        let (findings, docs) = check_doc_claims(s.path(), &view(&[], &["0.1.0"])).unwrap();
+        assert_eq!(docs, 1);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].contains("docs/INSTALL.md:3"), "{findings:?}");
+        assert!(
+            findings[0].contains("GitHub release v0.1.0 exists"),
+            "{findings:?}"
+        );
+        // And the same doc passes when neither a tag nor a release exists.
+        let (none, _) = check_doc_claims(s.path(), &view(&[], &[])).unwrap();
+        assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn control_cargo_below_a_published_release_fails_and_names_both() {
+        let s = scratch();
+        write(s.path(), "Cargo.toml", CARGO); // 0.2.0
+        let (findings, checked) = check_release_config(s.path(), &view(&[], &["0.3.0"])).unwrap();
+        assert!(checked);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(
+            findings[0].contains("Cargo.toml version 0.2.0")
+                && findings[0].contains("published GitHub release v0.3.0"),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn cargo_at_or_above_every_published_release_passes() {
+        let s = scratch();
+        write(s.path(), "Cargo.toml", CARGO); // 0.2.0
+        for releases in [&["0.2.0"][..], &["0.1.0"][..]] {
+            let (findings, checked) = check_release_config(s.path(), &view(&[], releases)).unwrap();
+            assert!(checked);
+            assert!(findings.is_empty(), "{releases:?}: {findings:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_gh_is_a_pass_with_a_note_not_a_failure() {
+        // The lookup itself fails (no `gh` on PATH): the note names the reason, nothing fails.
+        let s = scratch();
+        let (_o, w) = origin_and_work(s.path());
+        tgit(
+            &w,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/acme/widget.git",
+            ],
+        );
+        let missing = Canned(Err(
+            "cannot run `gh release list`: No such file or directory".to_owned()
+        ));
+        let (releases, note) = lookup_releases(&w, &missing).await;
+        assert!(releases.is_empty());
+        assert_eq!(
+            note.as_deref(),
+            Some("releases not checked: cannot run `gh release list`: No such file or directory")
+        );
+        let view = ReleaseView {
+            note,
+            ..ReleaseView::default()
+        };
+        write(&w, "Cargo.toml", CARGO);
+        let (findings, checked) = check_release_config(&w, &view).unwrap();
+        assert!(findings.is_empty(), "{findings:?}");
+        assert!(!checked, "no tag or release was seen, so nothing was checked");
+    }
+
+    #[tokio::test]
+    async fn drivers_pass_with_a_note_when_the_origin_is_not_github() {
+        // A local origin: no `gh` call is made, and the summary says why releases were not checked.
+        let (_s, w) = repo_with(&[("docs/INSTALL.md", "# Install\n\nNo release is published yet.\n")]);
+        let (st, msg) = status(&DocClaimDriver, &w).await;
+        assert_eq!(st, EvidenceStatus::Passed, "{msg}");
+        assert!(
+            msg.contains("releases not checked: origin is not a github.com repository"),
+            "{msg}"
+        );
+        let (st, msg) = status(&ReleaseConfigDriver, &w).await;
+        assert_eq!(st, EvidenceStatus::Passed, "{msg}");
+        assert!(msg.contains("releases not checked:"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn a_github_listing_that_is_not_json_is_a_note_not_a_failure() {
+        let s = scratch();
+        let (_o, w) = origin_and_work(s.path());
+        tgit(
+            &w,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/acme/widget.git",
+            ],
+        );
+        let junk = Canned(Ok("<html>rate limited</html>".to_owned()));
+        let (releases, note) = lookup_releases(&w, &junk).await;
+        assert!(releases.is_empty());
+        assert!(note
+            .unwrap()
+            .starts_with("releases not checked: gh printed no release JSON"));
+    }
 }
 
 /// Run the three gates against a real checkout: `RELEASE_GATE_DIR=/path cargo test -p
@@ -972,9 +1419,11 @@ mod real_checkout {
     async fn prints_the_verdicts() {
         let dir = std::env::var("RELEASE_GATE_DIR").expect("RELEASE_GATE_DIR");
         let dir = Path::new(&dir);
-        let (cfg, checked) = check_release_config(dir).await.expect("release config");
+        let view = release_view(dir, &GhCli).await.expect("tags");
+        println!("releases={:?} note={:?}", view.releases, view.note);
+        let (cfg, checked) = check_release_config(dir, &view).expect("release config");
         println!("ReleaseConfig checked={checked} findings={cfg:#?}");
-        let (docs, n) = check_doc_claims(dir).await.expect("doc claims");
+        let (docs, n) = check_doc_claims(dir, &view).expect("doc claims");
         println!("DocClaim docs={n} findings={docs:#?}");
     }
 }
