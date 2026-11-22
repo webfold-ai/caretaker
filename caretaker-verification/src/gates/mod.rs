@@ -9,6 +9,7 @@
 //! | [`ProfileCommand::Pins`](crate::ProfileCommand::Pins) | a git pin is stale, a remote is unreachable, or `Cargo.lock` holds two commits of one git source |
 //! | [`ProfileCommand::BaseFresh`](crate::ProfileCommand::BaseFresh) | the base branch's tip is not an ancestor of `HEAD` (or it cannot be fetched) |
 //! | [`ProfileCommand::NoRegression`](crate::ProfileCommand::NoRegression) | a test that passed at the base fails, is ignored or disappears at `HEAD`, or `HEAD` does not compile |
+//! | `ReleaseConfig`, `DocClaim`, `InstalledBinary` | opt-in release gates, see [`release`] |
 //!
 //! Every gate that cannot establish its answer (no `origin`, no network, a timeout, a git error)
 //! yields [`EvidenceStatus::Failed`], never a pass and never an error the caller might ignore.
@@ -21,6 +22,7 @@ pub mod base_fresh;
 pub mod gate_set;
 pub mod pins_gate;
 pub mod regression;
+pub mod release;
 #[cfg(test)]
 pub(crate) mod testkit;
 

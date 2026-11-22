@@ -153,6 +153,21 @@ impl VerificationProfile {
         }
     }
 
+    /// The release gates: the release config, the install docs and the installed binary agree with
+    /// the repository. Opt-in; run it where a release or an install is being claimed.
+    pub fn rust_release() -> Self {
+        Self {
+            id: ProfileId::new("rust-release".to_owned()),
+            description: "release config, install docs and installed binary agree with the repository"
+                .to_owned(),
+            commands: vec![
+                ProfileCommand::ReleaseConfig,
+                ProfileCommand::DocClaim,
+                ProfileCommand::InstalledBinary { bins: Vec::new() },
+            ],
+        }
+    }
+
     /// The build box compiles through sccache with a capped local disk cache.
     pub fn build_box() -> Self {
         Self {
@@ -195,6 +210,18 @@ pub enum ProfileCommand {
     NoRegression {
         #[serde(default)]
         command: Option<String>,
+    },
+    /// Gate: the release config agrees with `Cargo.toml` and the tags (no version below the highest
+    /// tag, a release body that names the package, versioned archive names, `SHA256SUMS`). A repo with
+    /// nothing to check passes and says `VACUOUS`. See [`gates::release`].
+    ReleaseConfig,
+    /// Gate: install and release docs do not say a release or tag is absent while a semver tag exists.
+    DocClaim,
+    /// Gate: each binary (`bins`, default the checkout's own) is on `PATH`, reports the version
+    /// `Cargo.toml` builds, and no older copy shadows it.
+    InstalledBinary {
+        #[serde(default)]
+        bins: Vec<String>,
     },
     /// Rust compiler pins (toolchain file, Dockerfile/compose image tags, flake, workflows, MSRV)
     /// are consistent and not below what the locked graph needs. Fails on any pending change;
@@ -582,6 +609,9 @@ fn kind_name(kind: EvidenceKind) -> &'static str {
         EvidenceKind::PinFreshness => "caretaker-pins",
         EvidenceKind::BaseFreshness => "caretaker-base-fresh",
         EvidenceKind::RegressionCheck => "caretaker-no-regression",
+        EvidenceKind::ReleaseConsistency => "caretaker-release-config",
+        EvidenceKind::DocClaim => "caretaker-doc-claim",
+        EvidenceKind::InstalledBinary => "caretaker-installed-binary",
     }
 }
 
@@ -644,6 +674,11 @@ impl Verifier {
                 ProfileCommand::CargoDeny(_) => Box::new(CargoDenyDriver),
                 ProfileCommand::Pins => Box::new(gates::pins_gate::PinsDriver::default()),
                 ProfileCommand::BaseFresh => Box::new(gates::base_fresh::BaseFreshDriver::from_env()),
+                ProfileCommand::ReleaseConfig => Box::new(gates::release::ReleaseConfigDriver),
+                ProfileCommand::DocClaim => Box::new(gates::release::DocClaimDriver),
+                ProfileCommand::InstalledBinary { bins } => {
+                    Box::new(gates::release::InstalledBinaryDriver::new(bins.clone(), None))
+                }
                 ProfileCommand::Toolchain => Box::new(ToolchainDriver),
                 ProfileCommand::ReviewLoop { input } => Box::new(gates::gate_set::GateSetDriver::new(
                     gates::gate_set::GateSet::ReviewLoop,

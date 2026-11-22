@@ -108,6 +108,8 @@ enum ProfileArg {
     SecurityAudit,
     /// Only the build-box sccache gate.
     BuildBox,
+    /// The release gates (`ReleaseConfig`, `DocClaim`, `InstalledBinary`).
+    Release,
 }
 
 impl ProfileArg {
@@ -120,6 +122,7 @@ impl ProfileArg {
             Self::ReviewLoop => VerificationProfile::review_loop(),
             Self::SecurityAudit => VerificationProfile::security_audit(),
             Self::BuildBox => VerificationProfile::build_box(),
+            Self::Release => VerificationProfile::rust_release(),
         }
     }
 }
