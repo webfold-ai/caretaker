@@ -51,7 +51,7 @@ The **evidence producers** are the rank-0 gates (`cargo check`,
 `cargo deny check`, `cargo audit`), the daemon's tracing spans, the
 authorizer's verdicts, the threat-intel layer's rejections, and the
 benchmark suite's measurements. The **evidence store** is a
-write-once JSONL sink — `StdoutJsonlSink` for live + `SangdbSink` for
+write-once JSONL sink — `StdoutJsonlSink` for live + `IotadbSink` for
 retention. The auditor's surface is **queryable**: `caretakerctl
 evidence ls --since 2025-01-01 --until 2025-03-31 --control PCI-DSS-10.5.1`.
 
@@ -295,7 +295,7 @@ the verdict so the auditor's stream shows the SLO check ran.
 
 Retention: 90 days for `BenchResult` events; the underlying spbench
 records in `~/.spbench/db/runs/` are retained 1 year (the
-sangdb store; cross-region replication per `infra/evidence-retention.tf`
+iotadb store; cross-region replication per `infra/evidence-retention.tf`
 applies if the bucket is wired up).
 
 #### Why spbench and not raw criterion
@@ -311,7 +311,7 @@ spbench's simulation mode is deterministic CPU simulation with
 <1% variance: yesterday's bench and today's bench compare
 cleanly. Combined with spbench's built-in regression detection
 (>10% drift = CI fail), the SLO contract is automated. The
-Ptyktos integration also stores results in sangdb (the same
+Ptyktos integration also stores results in iotadb (the same
 append-only store the evidence spec recommends), giving us "one
 store for compliance retention".
 
@@ -443,7 +443,7 @@ mapping. The proof is `caretaker-domain/src/authorize.rs::Principal`
 |---|---|---|---|
 | `POST /webhooks/{path}` | anonymous (signature-gated) | `forge-status-writer` (PR comments), `security-response-controller` (urgent PRs), `agent-proposer` (drafts) | `merge-queue-controller` (only on Tier-2/3) |
 | `POST /webhooks/{path}` for Tier-0 | anonymous | **no one** — Tier-0 refuses bot merges (deny-by-default) | **human-only** (out-of-band approval) |
-| evidence store (sangdb) | `policy-evaluator`, `security-response-controller` | `merge-queue-controller` | `security-response-controller` (with audit-log integrity check) |
+| evidence store (iotadb) | `policy-evaluator`, `security-response-controller` | `merge-queue-controller` | `security-response-controller` (with audit-log integrity check) |
 | policy bundle | `policy-evaluator` | `merge-queue-controller` (with `PersistedExceptionGrant`) | `merge-queue-controller` (with audit-log integrity check) |
 | daemon binary | `agent-proposer` (read), `policy-evaluator` (read) | `merge-queue-controller` (deployed via CI) | `merge-queue-controller` |
 
@@ -737,7 +737,7 @@ pub enum EvidenceEvent {
 Plus two implementations:
 
 - `StdoutJsonlSink` (Phase 1; writes to `tracing` so existing CI catches it)
-- `SangdbSink` (Phase 2; writes to `sangdb::Client::append_row`)
+- `IotadbSink` (Phase 2; writes to `iotadb::Client::append_row`)
 
 ### 11.2 File-level changes (Phase 1, ~150 LOC)
 
@@ -756,7 +756,7 @@ Plus two implementations:
 
 ### 11.3 Phase 2 (~200 LOC)
 
-- `caretaker-evidence/src/sink_sangdb.rs` — opens a `sangdb::Client`,
+- `caretaker-evidence/src/sink_iotadb.rs` — opens a `iotadb::Client`,
   writes each event as a row; uses `append-only` mode
 - `benchmarks/rotate_evidence.sh` — daily cron job: rotate stdout-JSONL
   to S3, then delete the local file

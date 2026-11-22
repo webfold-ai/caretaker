@@ -77,5 +77,5 @@ Not moved, because it belongs to the platform and not to the library: hosting-ru
   decision record forbids for builders.
 * **Known debt, in order:** (1) `lib/pipeline.nix` still carries the `slice` machinery that reads
   hosting-runtime's source tree; it is unused here and should be split out. (2) `scripts/*.sh` are shell; the plan
-  is Rust (`caretakerctl`), not more shell. (3) Consumers (hosting-runtime, webfold, memoryfold, sangdb and others)
+  is Rust (`caretakerctl`), not more shell. (3) Consumers (hosting-runtime, webfold, memoryfold, iotadb and others)
   still point at the old home and vendor copies; they move one at a time, and the copies are then deleted.

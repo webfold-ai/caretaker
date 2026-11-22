@@ -87,7 +87,7 @@ fn bench_state_transitions(c: &mut Criterion) {
         })
     });
 
-    // 3) Serialise round-trip — what we'd write into sangdb.
+    // 3) Serialise round-trip — what we'd write into iotadb.
     group.bench_function("serialise_roundtrip", |b| {
         let candidate = MergeCandidate {
             id: format!("cand_{change_id}"),

@@ -1695,8 +1695,8 @@ types, and no iroh type appears. FAIL: an iroh type appears in a new diff.
 
 **Class:** mandatory. **Profile:** L4. **Engine:** review.
 
-**Statement:** New storage code MUST live in `bedrock::sangdb` or
-`bedrock::lorelake`. A crate MUST NOT re-create a `sangdb` or `lorelake`
+**Statement:** New storage code MUST live in `bedrock::iotadb` or
+`bedrock::lorelake`. A crate MUST NOT re-create a `iotadb` or `lorelake`
 crate.
 
 **Discussion:** The consolidation directive moved the code into bedrock.
@@ -1710,7 +1710,7 @@ crate appears. FAIL: a new crate duplicates a bedrock module.
 A speed claim without a quality column is not a result. A change without a
 baseline is a guess. This family makes the regression layer normative on
 the sang-codspeed harness. The harness implements the Criterion.rs
-statistical engine, stores runs in sangdb, and fires regression alerts
+statistical engine, stores runs in iotadb, and fires regression alerts
 through the bedrock alert engine.
 
 ### REG-1: The benchmark contract
@@ -1719,7 +1719,7 @@ through the bedrock alert engine.
 
 **Statement:** A crate that ships a hot loop MUST register its benchmarks
 with sang-codspeed. Each benchmark MUST carry a name, a binary, and a
-quality column. The run MUST store the sample in sangdb.
+quality column. The run MUST store the sample in iotadb.
 
 **Discussion:** The benchmark is a contact between the change and the
 target. The name is the cell. The quality column is the law. A benchmark
@@ -1989,7 +1989,7 @@ family describes the positive shape. Outside the discipline, the work is to
 make applications: self-contained, sovereign, built on the one store at
 O(1), good Linux citizens, and convergent on one type set. The model is
 appfold and investfold. A binary embeds its ontology with `include_str!`,
-holds its state in an in-process `hashtrinity::Table` (or sangdb), and
+holds its state in an in-process `hashtrinity::Table` (or iotadb), and
 serves over the bedrock transport. No external database, no external
 message bus, and no external identity provider are mandatory. The binary is
 the application.
@@ -2005,7 +2005,7 @@ unit.
 
 **Statement:** An application MUST ship as one binary that owns its state.
 The state MUST live in an in-process `hashtrinity::Table` or in the local
-sangdb, never in a foreign database the binary cannot control.
+iotadb, never in a foreign database the binary cannot control.
 
 **Discussion:** A foreign database is a cross-coordinate wire. The
 application no longer owns its projection, and sovereignty fails. The
@@ -3000,7 +3000,7 @@ This table binds the control to the derivation.
 | cargo-deny | per `deny.toml` | MUST pass in CI |
 | stefold | fold workspace | MUST pass on all docs |
 | tree-sitter-rust | pinned tag in `scripts/policy/` | MUST match the fixture tag |
-| sang-codspeed | fold workspace | MUST store runs in sangdb |
+| sang-codspeed | fold workspace | MUST store runs in iotadb |
 | ISA floor | x86-64-v3 | MUST NOT assume above |
 
 ## Annex D: the structural query suite

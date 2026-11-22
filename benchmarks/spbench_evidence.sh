@@ -11,7 +11,7 @@
 #     simulation, <1% variance) which is the §12 SLO-monitoring
 #     contract the auditor wants — yesterday's bench and today's
 #     bench compare cleanly.
-#   - spbench stores results in sangdb (RESP + PG); the same store
+#   - spbench stores results in iotadb (RESP + PG); the same store
 #     we'd use for §11.3 S3 retention anyway. One less moving part.
 #   - spbench has built-in regression detection — a >10% drift
 #     fails the CI automatically, satisfying §12 SLO monitoring
