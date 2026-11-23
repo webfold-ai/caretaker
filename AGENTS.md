@@ -136,3 +136,14 @@ heuristic merge; no per-crate licence exemptions; no overlooking of the
 4. `docs/security-policy.md` (the floor on merge authority)
 5. Then check whether the function you need already exists in `caretaker-domain`,
    `caretaker-cargo`, `caretaker-datasource`, or `caretaker-verification`.
+
+## Practices (read before the matching work, not after)
+
+| practice | when |
+|---|---|
+| `docs/practices/github-repo-visibility-and-content-moves.md` | changing a public repository's description, topics, README or social preview; repairing a red CI caused by a stale lock file or a lint the local toolchain cannot see; moving content between repositories (`git subtree`, SHA-level verification, archive-not-delete) |
+| `docs/practices/orca-and-operately-workflow.md` | using the Orca CLI (worktrees, stale registry paths), working under the peregrine harness (bind the Operately task first), recording branch/sha/PR/worktree on the task, and reading pages that block a plain fetch |
+| `docs/practices/nix-gates-on-the-build-box.md` | running a repository's gates on the build box |
+| `docs/practices/testing-engine.md`, `docs/practices/testing-toolkit.md` | the test harness and its tools |
+| `docs/practices/build-box-sccache.md` | build-cache configuration on the box |
+| `docs/practices/goldfish-review-loop.md` | the review loop |
