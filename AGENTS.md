@@ -147,3 +147,4 @@ heuristic merge; no per-crate licence exemptions; no overlooking of the
 | `docs/practices/testing-engine.md`, `docs/practices/testing-toolkit.md` | the test harness and its tools |
 | `docs/practices/build-box-sccache.md` | build-cache configuration on the box |
 | `docs/practices/goldfish-review-loop.md` | the review loop |
+| `docs/practices/pi-agent-context-and-length-controls.md` | changing what a Pi agent is told about its own context, length, or output shape; editing a skill or extension that steers agent behaviour; measuring a steering change |
