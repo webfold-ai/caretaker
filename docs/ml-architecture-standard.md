@@ -77,6 +77,42 @@ is a solve, not a search. The solve has one answer, reached in one pass,
 and the answer is exact. The search has a landscape, a learning rate, and
 a convergence curve. The fold collapses the curve to a point.
 
+## 2.1 The question precedes the instrument
+
+The framework is a decision about *how to compute*, not a decision about
+*what to compute*. Before an instrument is chosen, the workload's question
+and the shape of its answer are written down, and the instrument is
+justified against that shape.
+
+The house pattern -- fold the statistic, measure the cone, solve the ridge
+-- is **one** instrument. It answers the question whose answer is "which of
+these candidates is most consistent with the folded statistic". It is the
+right instrument for that question and the wrong instrument for every
+other one, and applying it to another question is a substitution, not a
+translation.
+
+| the question's answer is | the instrument that answers it |
+|---|---|
+| a bound or an interval | the interval cell (`Apeiron.Trichotomy.Cell`, sigma = 1) with its `upper`, `lower`, `conj`, `normForm` and `meet`; the aggregation over records is licensed by `meet_ofBounds_iff` |
+| a count over a corpus | the count language model (Family COUNT) |
+| a ranking among candidates | the fold: the Gram, the cone, the ridge solve |
+| a label | the fold, read as a scored candidate set |
+| a sample from a distribution | the fold's read over a folded statistic; a generative claim needs a generative instrument, and saying so is part of the answer |
+
+Three consequences follow, and they are normative:
+
+1. **The question may not be replaced.** If the instrument answers a
+   different question than the one asked, the result is a statement about
+   the instrument, not about the workload, and MUST be reported as such.
+2. **The diagnostic must be of the object the question is about.** A
+   capacity diagnostic run on a design matrix says nothing about whether a
+   coupling carries signal, and MUST NOT be presented as if it did.
+3. **The aggregation must be licensed.** An aggregation over many records
+   MUST cite the law that licenses it -- from the algebra the question's
+   answer lives in -- or declare itself unlicensed.
+
+`VERF-9` and `VERF-10` carry these as controls.
+
 ## 3. Normative references
 
 | Reference | Title | Role |
@@ -169,10 +205,10 @@ properties an inference-only project cannot exercise.
 |---|---|---|
 | M1 inference | serving, quantization, tokenization | SEED-1, SEED-5, CARRY-1 to CARRY-3, SERVE-1 to SERVE-4 |
 | M2 training | countlm, foldtrain, foldnet, nullseed | M1 plus SEED-2 to SEED-4, TRAIN-1, TRAIN-2, TRAIN-4, COUNT-1, COUNT-2, COUNT-4, REG-2 |
-| M3 research | all new ML work | M2 plus FACE-1 to FACE-4, TRAIN-3, COUNT-3, ACCEL-1 to ACCEL-4, DOMAIN-1 to DOMAIN-4, REG-1, REG-3, REG-4, VERF-1 to VERF-8 |
+| M3 research | all new ML work | M2 plus FACE-1 to FACE-4, TRAIN-3, COUNT-3, ACCEL-1 to ACCEL-4, DOMAIN-1 to DOMAIN-4, REG-1, REG-3, REG-4, VERF-1 to VERF-10 |
 
-The three floors partition the standard. Every one of the 44 controls
-appears in exactly one row (M1 nine, M2 ten, M3 twenty-five), and each
+The three floors partition the standard. Every one of the 46 controls
+appears in exactly one row (M1 nine, M2 ten, M3 twenty-seven), and each
 control's `**Profile:**` line MUST agree with this table. A control that
 appears in no row is not enforceable against any project. A control that
 appears in two rows is ambiguous. Family VERF is enforced at M3 because
@@ -397,7 +433,12 @@ primary design.
 **Statement:** The lift MUST be a fixed type choice (the applicative
 alpha), not a trained layer. The lift encodes the input as a Term. A
 trained lift (a learned embedding, a trained encoder) MUST be justified as
-a named second lift (the boost face), not as the primary.
+a named second lift (the boost face), not as the primary. The lift MUST be
+adequate for the question it serves, and the argument for its adequacy MUST
+be written down: what the question needs of the representation, and why this
+representation carries it. A lift that cannot carry the question's answer
+is not a fixed type choice, it is a fixed way of asking a different
+question.
 
 **Discussion:** The path says the lift is alpha, a type choice. The
 random-feature map (the boost) is the one sanctioned second lift. Its
@@ -407,25 +448,39 @@ framework makes the lifts fixed (random, seed-regenerable) and the read
 the solve. This is why the depth-2 boost ridge beats the SGD MLP at zero
 epochs.
 
-**Verification:** PASS: the lift is a fixed type choice or a named boost.
-FAIL: the primary lift is a trained layer with a gradient.
+**Verification:** PASS: the lift is a fixed type choice or a named boost,
+and the adequacy argument is written down.
+FAIL: the primary lift is a trained layer with a gradient, or no adequacy
+argument is given.
 
-### FACE-3: The read is the solve
+### FACE-3: The read answers the question
 
 **Class:** mandatory. **Profile:** M3. **Engine:** review.
 
-**Statement:** The read MUST be the closed-form ridge solve over the
-lifted design. The read MUST NOT be a trained classifier, a softmax head,
-or a gradient-trained readout.
+**Statement:** The read MUST be a closed form that answers the question
+the workload asked, in the algebra that question's answer lives in. The
+read MUST NOT be a trained classifier, a softmax head, or a
+gradient-trained readout. Where the question is a ranking among candidates,
+the read is the closed-form ridge solve over the lifted design; where the
+question's answer is a bound, the read is the closed form of the algebra
+of bounds (the interval cell's `upper`, `lower`, `conj`, `normForm` and
+`meet`); where it is a count, the read is the count. The instrument
+follows the question, and a read that does not answer the question is not
+a read.
 
 **Discussion:** The solve is the B face. It returns the unique minimizer.
 A trained readout is a search for what the solve gives directly. The
 ridge head over the lifted design is the model. The classical stack trains
 the readout by SGD. The framework solves it by inversion. Same answer,
-one pass, no epochs.
+one pass, no epochs. What the framework does not do is answer a question
+nobody asked: a workload whose answer is an interval does not become a
+regression because the ridge is the instrument this standard is best at
+describing.
 
-**Verification:** PASS: the read is a ridge solve or a KN blend. FAIL: the
-read is a gradient-trained head.
+**Verification:** PASS: the read is a closed form that answers the stated
+question (a ridge solve or a KN blend where the question is a ranking).
+FAIL: the read is a gradient-trained head, or the read answers a question
+other than the one the workload stated.
 
 ### FACE-4: The three faces compose
 
@@ -969,7 +1024,11 @@ test, or the test does not name the reference.
 
 **Statement:** Before optimizing a model on a new dataset, a project MUST
 run the cone fraction diagnostic. The diagnostic MUST report whether the
-dataset has learnable structure.
+dataset has learnable structure. The cone is a diagnostic of **capacity**:
+it MUST be run on the object the question is about, and it MUST NOT be
+offered as evidence about a question it cannot decide. Where the question
+is whether one thing predicts another, the diagnostic is of the coupling
+between them, not of either one's own rank.
 
 **Discussion:** The cone fraction is the cheap diagnostic for whether a
 dataset has headroom. One whole plateau class turned out to be datasets
@@ -978,8 +1037,10 @@ after. The diagnostic is the `spectral::cone_fraction` function. A dense
 cone (fraction near 1) is fast and learnable. A flat spectrum (fraction
 near 0) is the dark fiber.
 
-**Verification:** PASS: the cone fraction is reported before optimization.
-FAIL: the optimization runs without the diagnostic.
+**Verification:** PASS: the cone fraction is reported before optimization,
+on the object the question is about.
+FAIL: the optimization runs without the diagnostic, or a capacity
+diagnostic is offered as evidence about a coupling.
 
 ### REG-4: The architecture sweep
 
@@ -988,6 +1049,14 @@ FAIL: the optimization runs without the diagnostic.
 **Statement:** A claim that a new architecture is needed MUST be backed by
 the architecture sweep. The sweep MUST fold the new architecture and
 compare it to the reservoir baseline (random Fourier features plus ridge).
+The floor MUST be in the same family as the instrument it floors: a ridge
+is floored by random features plus a ridge, a meet over interval cells is
+floored by the unconstrained meet, a count by the marginal count. A
+measurement MUST also carry a **shuffled negative control** -- the same
+pipeline over pairs whose correspondence has been destroyed -- because a
+comparator that shares the instrument's information can be beaten by an
+instrument that carries no signal at all, and only the shuffled control
+separates the two.
 
 **Discussion:** The 24-architecture sweep is the evidence that the zoo is
 drag. Every architecture was folded. The simplest (the reservoir) won.
@@ -996,7 +1065,8 @@ architecture is needed MUST pass the sweep. If the reservoir beats it, the
 new architecture is drag.
 
 **Verification:** PASS: the new architecture is folded and beats the
-reservoir. FAIL: no sweep, or the reservoir wins.
+reservoir, and the shuffled control is reported.
+FAIL: no sweep, the reservoir wins, or the shuffled control is missing.
 
 ## 16. Family VERF: verification and falsification
 
@@ -1182,6 +1252,57 @@ VERF-8, not RUNG-2, because the ML corpus has its own proof cluster
 
 **Verification:** PASS: the change record shows the hypothesis line and the
 corpus check. FAIL: no hypothesis, or no corpus check.
+
+### VERF-9: The question precedes the instrument
+
+**Class:** mandatory. **Profile:** M3. **Engine:** review.
+
+**Statement:** Before an instrument is chosen, the workload's question and
+the shape of its answer MUST be written down, and the instrument MUST be
+justified against that shape. If the question's answer is not of the shape
+the chosen instrument answers, that instrument MUST NOT carry the claim; if
+it is used anyway, the result MUST be reported as a statement about the
+instrument and not as a finding about the workload.
+
+**Discussion:** The framework's own vocabulary makes this easy to get
+wrong, because it is so fluent: a workload that asks for a molecule gets a
+regression over a folded statistic, the regression is measured against a
+baseline, and the receipt reads like a finding about molecules when it is
+a finding about the regression. Nothing in that pipeline is false. It
+simply answers a question nobody asked, and the substitution is invisible
+unless the question is written down first. The cone is the second half of
+the trap: a capacity diagnostic on the design matrix looks like evidence
+about the coupling and is not.
+
+**Verification:** PASS: the question and the shape of its answer are
+written down, and the instrument matches the shape.
+FAIL: the instrument was chosen first, the question is not stated, or a
+result about the instrument is reported as a finding about the workload.
+
+### VERF-10: The aggregation is licensed
+
+**Class:** mandatory. **Profile:** M3. **Engine:** review.
+
+**Statement:** An aggregation over many records MUST cite the law that
+licenses it -- the theorem of the algebra in which the question's answer
+lives -- or MUST declare itself unlicensed. An aggregation that cannot cite
+a law MUST NOT be presented as exact.
+
+**Discussion:** The interval cell is the exemplar, because it is where the
+law and the temptation meet. `Apeiron.Trichotomy.Cell` at sigma = 1 is an
+interval with a reversal (`conj`), a representative (`normForm`) and a
+meet, and `meet_ofBounds_iff` says the meet of two cells is exactly the
+set of values compatible with both. So "the dose range these protocols
+report" is the meet over the papers' cells, and the law is what makes
+that aggregation meaningful rather than decorative. Without the law the
+same computation is an average of intervals, which is not a range at all.
+The same discipline applies to every other algebra: cite the theorem, or
+say that the aggregation is unlicensed.
+
+**Verification:** PASS: the licensing law is cited, or the aggregation is
+declared unlicensed in the same receipt.
+FAIL: an unlicensed aggregation is presented as exact, or the receipt is
+silent on the licence.
 
 ## 17. Anti-pattern catalog
 
