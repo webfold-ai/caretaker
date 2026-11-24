@@ -1713,6 +1713,27 @@ the sang-codspeed harness. The harness implements the Criterion.rs
 statistical engine, stores runs in iotadb, and fires regression alerts
 through the bedrock alert engine.
 
+### DEP-1: Dependency sourcing
+
+**Class:** mandatory. **Profile:** L2. **Engine:** build.
+
+**Statement:** Every dependency MUST come from a published source - crates.io by semver, or a git
+source at a pinned rev. A `path` dependency MUST NOT leave the repository, MUST NOT be absolute,
+and MUST NOT be redirected to a local directory by a `[patch]` section.
+
+**Rationale (incident 2026-11-24).** webtrainer's `.cargo/config.toml` patched `guardfold` and
+`modelfold` to `/home/ctown/projects/...`. The workspace built on that laptop and could not build
+on the build box at all: `failed to read /home/ctown/projects/guardfold/Cargo.toml`, `exit 101`.
+The crate graph was a property of one machine, and nothing in the toolchain said so.
+
+**Enforcement:** `scripts/check-dep-sourcing.sh` (this repository's copy of the hook) - it fails on
+an absolute path, a path that leaves the repository, a dangling path, or a local `[patch]`. Repos
+carry the same script at `ci/check-dep-sourcing.sh` and run it as a CI job. A local override belongs
+in `.cargo/config.local.toml`, which is never committed.
+
+Sibling `path = "../other-crate"` dependencies inside one repository are ordinary Rust workspace
+practice and are permitted.
+
 ### REG-1: The benchmark contract
 
 **Class:** mandatory. **Profile:** L3. **Engine:** sang-codspeed.
@@ -2913,6 +2934,7 @@ criterion. A gate that does not exist is a control without enforcement.
 | MIG-2 | Tree-sitter | exemption query | real reasons |
 | MIG-3 | build | syndesi build | no iroh type |
 | MIG-4 | review | storage in bedrock | no new shell |
+| DEP-1 | build | dep-sourcing gate | no local path dependency |
 | REG-1 | sang-codspeed | `sang-codspeed run` | named run, column |
 | REG-2 | sang-codspeed | `sang-codspeed compare` | decision recorded |
 | REG-3 | sang-codspeed | alert engine | no firing alert |
