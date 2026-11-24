@@ -125,7 +125,8 @@ in several variables at once.
 * No before/after measurement of AGENT-CTX-1 or AGENT-CTX-2 on a probe with power: such a
   probe does not yet exist, and AGENT-CTX-4 forbids using a blind one.
 * The occurrence rate of the owner's own complaint ("low context", terse summary) in the
-  Pi transcript corpus is **2 messages in 116,024** for the strict pattern; the one
+  Pi transcript corpus is **2 messages among ~116,000** assistant messages (702 session
+  files) for the strict pattern; the one
   measurable instance was made at 85.13% of the 1,000,000-token window, i.e. it was
   correct. The pass did not establish a prevalence for the complaint; it established that
   the claim is unfalsifiable from inside a session.
