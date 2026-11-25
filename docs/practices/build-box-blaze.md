@@ -84,7 +84,7 @@ Every repository in the fleet that was checked, with the same command on both to
 | Repository | blaze | cargo | |
 |---|---|---|---|
 | `apeiron` | **passes** | 7.23 s cold, 1.53 s warm | no `wirefold` derive in its own sources |
-| `guardfold` | **passes** | — | 5.05 s |
+| `guardfold` | **passes** | not run | `blaze check` 5.05 s |
 | `webfold` — library | **passes** | — | `check -p webfold --lib`, 1:10.29 |
 | `webfold` — two binaries | **fails** | passes | one async coroutine layout blaze's front end cannot compute |
 | `modelfold` | **fails** | passes (19.0 s) | 7 × E0599: the impls `wirefold`'s derives generate |
@@ -191,9 +191,25 @@ passes). The gap is in blaze's coroutine layout computation for one async functi
 **Third boundary: the impls a derive generates.** `modelfold` and `iotadb` fail with 7 and 10 E0599, all of
 them on methods that `wirefold`'s derive macros generate (`Term` → `to_term`/`from_term`, `Error` →
 `Display`). The macro crate is compiled by blaze and the trait resolves; the generated impl does not
-register. The **named fix** is upstream's too: this is a front-end completeness gap of the same kind as
-`no-rustc.md` tracks. The repro is small and does not need our code: a crate that depends on a
-proc-macro crate and calls a method the macro generates.
+register, and nothing else is reported.
+
+This one is filed upstream with a repro that needs none of our code — one dependency and one type
+([indexable-inc/blaze#2449](https://github.com/indexable-inc/blaze/issues/2449)):
+
+```rust
+use wirefold::codec::syntax::SyntaxTerm;
+#[derive(wirefold::Term)]
+pub struct S { pub a: u32 }
+fn main() { let t: SyntaxTerm = S { a: 1 }.to_term(); }
+```
+
+`cargo` builds it, `blaze check` reports E0599. The issue also records what was ruled out, because each of
+these builds under the same blaze: a trait impl alone; an inherent impl whose body is a `let-else`; an
+inherent impl plus a delegating trait impl; a `Result` return with `#[must_use]`; the derive enabled
+through a `dep:` feature; the macro re-exported by the dependency; the derive used path-qualified; and the
+dependency as a `git` source rather than a `path` source. So it is not the shape of the generated impl and
+not the macro's geography, and the remaining question is upstream's to answer. The **named fix** is theirs;
+when #2449 closes, re-run `modelfold` and `iotadb` and `webfold`'s two binaries and this page moves.
 
 ## The exact invocation
 
