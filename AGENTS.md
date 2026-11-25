@@ -146,4 +146,5 @@ heuristic merge; no per-crate licence exemptions; no overlooking of the
 | `docs/practices/nix-gates-on-the-build-box.md` | running a repository's gates on the build box |
 | `docs/practices/testing-engine.md`, `docs/practices/testing-toolkit.md` | the test harness and its tools |
 | `docs/practices/build-box-sccache.md` | build-cache configuration on the box |
+| `docs/practices/build-box-blaze.md` | blaze as a build accelerator for the developer loop: what it is, what it measures, and why it is not in the gates |
 | `docs/practices/goldfish-review-loop.md` | the review loop |
