@@ -64,6 +64,20 @@ It prints the hit rate from `sccache --show-stats`, enforced only with `--min-hi
 Demonstrated on the real box: red before the provisioning script ran (three problems), green after;
 fixtures and a fake-box end-to-end test are in `caretaker-gates/tests/gates.rs`.
 
+## Not this: blaze
+
+[blaze](https://github.com/indexable-inc/blaze) is not a faster sccache. sccache sits below cargo and
+caches `rustc` outputs; blaze sits beside cargo and replaces it, with its own front end, resolver, fetcher
+and linker, building with its own pinned Rust nightly and ignoring the repository's `rust-toolchain.toml`.
+The two do not compose: there is no `rustc` for a compiler wrapper to cache.
+
+Measured on `webfold` and `apeiron` on 2026-11-25, blaze is 17.6× faster than cargo on a warm edit of
+`webfold`'s library (16.55 s to 0.94 s) and 3.4× on `apeiron` (1.53 s to 0.45 s), and cargo is faster cold
+on the small crate (7.23 s to 9.80 s). The stable release cannot build at all on a fresh install
+([#2432](https://github.com/indexable-inc/blaze/issues/2432)), and the pilot is scoped to the developer
+loop, not to the gates, because of the toolchain pin and the second lock file. The full record, the
+measurements and the named fixes are in [build-box-blaze.md](build-box-blaze.md).
+
 ## Not to break
 
 The Pins gate (one commit per git source in `Cargo.lock`) and `cargo --locked` read `Cargo.lock`; the
