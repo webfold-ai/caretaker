@@ -152,6 +152,15 @@ second licensed answering from memory instead of from the file); the Thinking Bu
 says the guard is a classifier, not a limiter, and that the agent must not obey a budget nothing
 enforces.
 
+One trap worth recording, because it is the kind of thing that takes down every session at once:
+the rewritten description first went in **unquoted**, and it contains `": "` ("its length follows
+the work: report what you measured"). YAML read that as a nested mapping and the skill failed to
+parse — `Nested mappings are not allowed in compact mappings at line 2, column 14`. The
+description is now quoted, `yaml.safe_load` parses the front matter, and a headless pi run
+confirms the skill is present in the session's skills list. All 29 skills in `~/.agents/skills`
+were swept for the same defect (an unquoted scalar containing `": "`); `signal-only` was the only
+one.
+
 **(c) The harness rule is upstream work, not ours to patch here.** "Be concise in your responses"
 is in `@earendil-works/pi-coding-agent`'s `dist/core/system-prompt.js:62`. Our fork is
 `webfold-ai/peregrine-agent` (a fork of pi-coding-agent; its `extensions/` directory is the
@@ -177,11 +186,30 @@ verbose.
 | T2 control: one-word answer | 2/2 (8 chars) | 2/2 (8 chars) |
 | low-context claims | 0 | 0 |
 
-**Read honestly:** the steering did **not** make the agent fake the work on this probe, in either
-arm. What the A/B shows is that the fix costs nothing (the control stays one word; the work is
-still done) and that it makes the agent *report more of the work* (the answers roughly double in
-length, because the evidence is in them). What it does not show is a reduction in a failure,
-because this probe does not produce one.
+**A defect in that first run, and the corrected re-run.** The skill rewrite had left the
+frontmatter invalid (an unquoted description containing `": "`), so during the first A/B the
+`signal-only` skill did not load — in **both** arms. The comparison was still the extension fix
+alone, but arm A was missing a steer the real baseline has, and the first run's apparent
+"arm B answers are twice as long" was **noise from four samples**, not a finding.
+
+The skill is fixed (the description is quoted; `yaml.safe_load` parses it; a headless pi run
+confirms the skill is in the session's skills list) and the A/B was re-run with the skill valid
+in both arms:
+
+| | arm A (old steering) | arm B (new steering) |
+|---|---|---|
+| T1: read all 12 values | **3/3** | **3/3** |
+| T1: answer length | 1,210–1,471 chars | 522–1,074 chars |
+| T1: claimed all 12 without reading | 0/3 | 0/3 |
+| T2 control: one-word answer | 2/2 (8 chars) | 2/2 (8 chars) |
+| low-context claims | 0 | 0 |
+
+**Read honestly, twice:** the steering did **not** make the agent fake the work on this probe, in
+either arm, in either run; and the fix does **not** make the agent verbose — the one-word control
+stays one word in every run, and the answer-length difference does not even keep its sign
+between the two runs (B longer in the first, B shorter in the second). What the A/B supports is
+narrow: **the fix costs nothing and does not create verbosity where terseness is right.** What it
+does not support is a reduction in a failure, because this probe does not produce one.
 
 **So the honest conclusion is two-sided:** the always-on steering is real, documented, and worth
 fixing — an agent told "one line is enough" and "do not re-read the file" while never told what
@@ -206,8 +234,9 @@ the real session corpus, and measuring that is the next job.
 
 ## Evidence grade
 
-Documented and counted, from files on this host. The A/B is a measurement on a synthetic probe
-with n=4 per arm; it supports "the fix is safe and does not create verbosity where terseness is
+Documented and counted, from files on this host. The A/B is a measurement on a synthetic
+probe: 4 runs per arm in the first pass (recorded with the defect above) and 3 per arm in the
+corrected re-run. It supports "the fix is safe and does not create verbosity where terseness is
 right", and it does **not** support "the steering caused the owner's complaint". The claim that
 the pressure narratives are rising (4.9 % of reasoning blocks on 2026-11-24) is a count, not a
 cause.
