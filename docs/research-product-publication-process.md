@@ -9,6 +9,7 @@ controls are mechanical, which are review controls, and what the first mechanica
 | Class | Meaning | WF-RD-001 controls |
 |---|---|---|
 | **Mechanical** | A gate reads a file and fails. No waiver. | claim-record fields, enumerated values, ICD 203 term sets, "cited is never VERIFIED", confidence/likelihood not combined in one sentence |
+| **Mechanical, exists** | A gate already enforces it | REVIEW-004: a paper review record must pass `caretaker-gate review-loop` (see `docs/practices/goldfish-review-loop.md`); WF-RD-001 §16.4 makes this process the `standard` input to that loop |
 | **Mechanical, later** | Needs a parser for prose blocks | LANG-005 to LANG-008 length limits, only inside blocks marked as controlled prose (LANG-016); narrative prose is exempt (LANG-014) |
 | **Review** | A person decides; the decision record is the evidence | gate PASS/REVISE/HOLD/STOP, ACH-001 to ACH-010, G2-006 sequestered data, REV-001 to REV-006 |
 | **Out of scope for caretaker** | Lives in the agent or the store | agent completion records (telos), memory records (memorybench), incident analysis (peregrine-sre) |
