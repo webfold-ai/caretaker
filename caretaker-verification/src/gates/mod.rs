@@ -10,6 +10,7 @@
 //! | [`ProfileCommand::BaseFresh`](crate::ProfileCommand::BaseFresh) | the base branch's tip is not an ancestor of `HEAD` (or it cannot be fetched) |
 //! | [`ProfileCommand::NoRegression`](crate::ProfileCommand::NoRegression) | a test that passed at the base fails, is ignored or disappears at `HEAD`, or `HEAD` does not compile |
 //! | `ReleaseConfig`, `DocClaim`, `InstalledBinary` | opt-in release gates, see [`release`] |
+//! | `ResearchClaims` | an opt-in gate: a published claim row lacks the fields WF-RD-001 requires, see [`research`] |
 //!
 //! Every gate that cannot establish its answer (no `origin`, no network, a timeout, a git error)
 //! yields [`EvidenceStatus::Failed`], never a pass and never an error the caller might ignore.
@@ -23,6 +24,7 @@ pub mod gate_set;
 pub mod pins_gate;
 pub mod regression;
 pub mod release;
+pub mod research;
 #[cfg(test)]
 pub(crate) mod testkit;
 

@@ -39,7 +39,7 @@ pub struct AttestationRef {
 }
 
 /// The kind of work that produced this evidence. The set is fixed — adding
-/// a new kind is a schema migration.
+/// a new kind is a Rust change here; the database column is plain TEXT, so it is not a migration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EvidenceKind {
@@ -100,6 +100,9 @@ pub enum EvidenceKind {
     DocClaim,
     /// The binary on `PATH` is the version the checkout builds, with no older copy shadowing it.
     InstalledBinary,
+    /// `paper/CLAIMS.yaml`: every published claim row carries confidence, recheck triggers and approved
+    /// wording (WF-RD-001). Stored as text (`kind TEXT`), so it needs no migration.
+    ResearchClaims,
 }
 
 /// The status of an evidence run. `Failed` ≠ `InfrastructureError`.
