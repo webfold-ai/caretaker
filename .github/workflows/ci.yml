@@ -21,6 +21,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - run: cargo check --workspace --all-targets
+      # docs/FEATURES.md is the map of what runs what. A binary, script or page it does not name is a
+      # part of the surface nobody can find, which is how the release pipeline stayed invisible.
+      - name: feature map is complete
+        run: scripts/check-features-map.sh .
 
   test:
     name: cargo test (workspace, no network)

@@ -1,0 +1,162 @@
+# What caretaker has, and what runs it
+
+The map of caretaker's surface: every entry point, every scheduled job, every gate, and the page that
+documents it. **If something is not on this page it is not wired** — and that is the reason the page
+exists. Three facts about this repository are counter-intuitive enough that their absence has already
+caused wrong conclusions:
+
+* the release pipeline is a **box script + CronJob**, not a workflow, so searching
+  `.github/workflows` finds no releaser;
+* `caretaker-pins` and `caretaker-toolchain` are binaries of **`caretaker-datasource`**, a package whose
+  name says "adapters";
+* `caretakerctl` and `caretakerd` are crates without the `caretaker-` prefix, and `faultbox` is a binary
+  of `caretaker-chaos`.
+
+`scripts/check-features-map.sh` fails when a binary, script or page exists that this page does not
+mention, so the map cannot drift silently again.
+
+## Entry points
+
+Twelve binaries in nine packages. "Runs it" is the only column that matters when deciding whether a
+change will take effect anywhere.
+
+| binary | package | what it does | runs it |
+|---|---|---|---|
+| `caretaker-pins` | `caretaker-datasource` | moves every stale `git` dependency pin to what its remote offers, aligns duplicates, refreshes the lock (`check`, `apply`, `sync`) | `fleet-update.sh` stage 1–2 (daily CronJob) |
+| `caretaker-toolchain` | `caretaker-datasource` | makes every compiler pin agree (`rust-toolchain.toml`, Dockerfile, `flake.nix`, workflows) and raises MSRV to what the graph needs | `fleet-update.sh` stage 3 |
+| `caretakers-bump` | `caretaker-bump` | conventional commits → semver bump + `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` + tag (`plan`, `apply`, `tag`) | `fleet-update.sh` stage 4; `semver.yml` gate; `release-on-main.yml` in the crates |
+| `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain` | a person, and `caretakerctl verify` in CI profiles |
+| `caretaker-gate` | `caretaker-gates` | one mechanical gate, run standalone (`build-box`, `profile`) | `caretakerctl verify`, the box |
+| `spbench` | `caretaker-spbench` | benchmark runner and statistics for wall-clock runs of external commands | a person / `caretaker-harness` |
+| `caretaker-bindings` | `caretaker-bindings` | classifies a repository's schema-bearing types and checks it against the bindings standard | a person; see `bindings-standard.md` |
+| `caretaker-drift` | `caretaker-drift` | fleet drift audit: retired names, README identity, vendored copies | `.github/workflows/drift.yml` |
+| `caretaker-reviewd` | `caretaker-reviewd` | isolated internal HTTP worker for code review | a service; see `CODE-REVIEW-SERVICE.md` |
+| `caretakerd` | `caretakerd` | the daemon: webhooks, merge candidates, the reconciliation loop | a deployment |
+| `faultbox`, `faultbox-seal-token` | `caretaker-chaos` | toxiproxy-shaped TCP chaos proxy with a REST control plane | a person / `caretaker-harness` |
+
+## The daily pipeline (`fleet-update`)
+
+The one thing that changes the fleet without a person: CronJob `fleet-update` in namespace `caretaker`,
+`17 4 * * *`, `concurrencyPolicy: Forbid`, image `Dockerfile.fleet-update`, entry point
+`scripts/fleet-update-job.sh`.
+
+| stage | writes | commits as |
+|---|---|---|
+| 1. `caretaker-pins apply --update-lock --commit` | pins in each manifest + the lockfile | `fix(deps): bump …` |
+| 2. `caretaker-pins sync --commit` | the locked commit of branch-tracking pins, and `flake.nix` inputs | `build(deps): …` |
+| 3. `caretaker-toolchain apply --commit` | every compiler pin | `chore(toolchain): …` |
+| 4. `caretakers-bump plan` → `apply` | version, changelog, tag **on the review branch** | `release(<pkg>): bump X → Y [caretakers-bump]` |
+| 5. `scripts/fleet-release.sh` | **a tag on the default branch**, and nothing else | — |
+
+Stages 1–4 land on one branch, `caretaker/fleet-update`, and the job opens (or leaves open) a pull
+request for it. **No stage writes a default branch.** Stage 5 is the exception that makes the loop
+close: once the bump is merged, the version on `main` is a version nobody has tagged, so the release
+pass tags the commit `main` declares. Without it the bump is merged and never released, `caretakers-bump
+plan` counts from a tag that does not exist, and every dependent is left pinning a `rev`.
+
+Two environment lists decide the scope:
+
+* `FLEET_REPOS` — repositories the bot proposes pull requests against.
+* `FLEET_RELEASE_REPOS` — repositories whose default branch should carry a tag. Tagging writes only the
+  tag, so this can be the whole fleet.
+
+Documentation: [`git-pins.md`](git-pins.md) (pins + bump), [`toolchain.md`](toolchain.md) (stage 3).
+
+### The same release, without the box
+
+Public repositories run `release-on-main.yml` instead: on push to `main`, `caretakers-bump plan` →
+`apply --auto-push` → start `release.yml` for the new tag. Private repositories cannot use it — hosted
+Actions is blocked for them org-wide — which is why the box carries the same logic as stages 4–5.
+
+## Verification gates
+
+`caretakerctl verify --profile <name>` runs mechanical gates; a gate that cannot establish its answer is
+**failed**, never skipped. The gates and their failure conditions are listed once, in
+[`AGENTS.md`](../AGENTS.md#mechanical-gates-caretakerctl-verify-caretaker-verificationgates) — read that
+table rather than a copy of it here. Profiles: `rust-fast`, `rust-standard`, `rust-release` (opt-in),
+`build-box`, `review-loop`, `security-audit`.
+
+[`docs/practices/security-audit.md`](practices/security-audit.md) is the practice for running the
+security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
+
+## Services
+
+| service | page | what it is |
+|---|---|---|
+| `caretakerd` | [`architecture.md`](architecture.md), [`PLAN.md`](PLAN.md) | webhooks, merge candidates, the reconciliation loop |
+| `caretaker-reviewd` | [`CODE-REVIEW-SERVICE.md`](CODE-REVIEW-SERVICE.md) | isolated code and security review worker |
+| `caretaker-dashboard` | [`PLAN.md`](PLAN.md) | axum pages over fleet inventory and dependencies |
+
+## Scripts
+
+| script | what | runs it |
+|---|---|---|
+| `fleet-update.sh` | stages 1–4 on one clone | `fleet-update-job.sh`, or a person |
+| `fleet-release.sh` | stage 5: tag what the default branch declares | `fleet-update-job.sh`, or a person |
+| `fleet-update-job.sh` | the CronJob entry point: clone, update, push the review branch, open the PR, release | the `fleet-update` CronJob |
+| `release.sh` | cut this repository's release | a person, `release.yml` |
+| `provision-build-box-sccache.sh` | wire the box to sccache | the box; see the sccache practice |
+| `provision-build-box-blaze.sh` | install the pinned blaze release into `$TOOLS/bin`, sha256-checked, `--remove` to undo | the box, a developer machine; see the blaze practice |
+| `check-features-map.sh` | fails when a binary, script or page is not named on this page | CI (`ci.yml`), a person |
+| `check-dep-sourcing.sh` | fail a manifest that depends on a path outside the repository (`DEP-1`) | CI, `caretakerctl verify` |
+| `assert_evidence_jsonl_valid.sh` | validate the evidence stream | CI |
+| `assert_policy_digest_stable.sh` | policy digests are unchanged | CI |
+| `check-qa-migration.sh`, `qa-migration-smoke.sql` | the QA store migration | CI |
+| `test-fleet-update.sh`, `test-fleet-update-job.sh`, `test-fleet-release.sh` | end-to-end checks of the pipeline on throwaway repositories | a person, CI |
+
+## Pages
+
+[`architecture.md`](architecture.md) is the model to read first. Then:
+
+| page | read it when |
+|---|---|
+| `architecture.md` — Architecture | first, always |
+| `capability-map.md` — Capability map | deciding what caretaker owns |
+| `PLAN.md` — plan + state | the roadmap behind the code |
+| `roadmap.md` — Roadmap | what is next |
+| `git-pins.md` — pins and versioning | a pin is stale, or a version needs releasing |
+| `toolchain.md` — toolchain consistency | a compiler pin disagrees with the graph |
+| `plan-format.md` — Plan format | emitting or consuming a planner plan |
+| `security-policy.md` — Security policy | merge authority, principals, the floor |
+| `COMPLIANCE.md` — compliance evidence | what an auditor is shown |
+| `ossf-scorecard.md` — OpenSSF Scorecard | fleet scorecard state |
+| `qa-checks.md` — QA checks | before a release |
+| `bindings-standard.md` / `bindings-fleet-report.md` | language bindings across the fleet |
+| `CODE-REVIEW-SERVICE.md` — review agent | the review worker |
+| `invokr.md` — Invokr scheduling | scheduling |
+| `forgemark-integration.md` / `forgemark-worker-report.md` | the Entire integration |
+| `negative-hmac-report.md` — Negative webhook HMAC coverage | webhook authentication |
+| `rust-implementation-spec.md` — Rust Implementation Standard | **normative** — writing Rust here |
+| `ml-architecture-standard.md` — ML Architecture Decision Standard | **normative** — any model work |
+| `spbench-web-gui-spec.md`, `spbench-third-party-notices.md` | the bench GUI and its notices |
+| `throw-apeiron-at-it.md` — the operating model | deciding how to solve a workload |
+| `why-our-agents-wrap-up.md` — agent steering | why an agent stopped early |
+| `autofa-and-the-failure-bank.md` — AutoFA | the failure bank |
+
+## Practices
+
+The rules to read *before* the matching work, not after.
+
+| page | read it when |
+|---|---|
+| `orca-and-operately-workflow.md` | using the Orca CLI or the Operately task record |
+| `goldfish-review-loop.md` | reviewing a design or a diff |
+| `testing-engine.md`, `testing-toolkit.md` | adding or running tests |
+| `security-audit.md` | running the security audit |
+| `nix-gates-on-the-build-box.md` | running the repository's gates on the box |
+| `build-box-sccache.md` | build-cache configuration on the box |
+| `build-box-blaze.md` | blaze: what it measures and why it is not in the gates |
+| `github-repo-visibility-and-content-moves.md` | changing a repository's description, topics, or moving content between repositories |
+| `pi-agent-context-and-length-controls.md` | steering an agent's output length |
+
+## Known gaps
+
+Recorded rather than hidden, because each one is a place the map would otherwise lie.
+
+* **`caretaker-drift` has no page.** It is documented only by `.github/workflows/drift.yml`.
+* **`caretaker-pins` and `caretaker-toolchain` live in `caretaker-datasource`.** They are the two stages
+  of the daily pipeline and nothing about that package's name says so. Moving them to their own packages
+  is the fix; until then this page is the only place it is written down.
+* **The release tag was promised in two places and produced by none** until `fleet-release.sh` (PR #46).
+  A job whose header describes a step is not a substitute for the step.
+* **The practices table in `AGENTS.md` listed seven of ten pages** before this page existed.
