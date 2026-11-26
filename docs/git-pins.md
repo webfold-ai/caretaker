@@ -8,6 +8,25 @@ a deleted branch, or a repository that had moved kept "working" until it stopped
 
 Two tools close that, and one script chains them.
 
+## What a pin should say
+
+A `rev` is the form that neither floats nor moves, so it is the one to reach for last:
+
+| pin | when | what moves it |
+|---|---|---|
+| `tag = "vX.Y.Z"` | the repository releases | `caretaker-pins`, to the newest stable semver tag in the same namespace; a stable pin is never downgraded |
+| `branch = "main"` | it does not release yet | nothing — it floats, and `Cargo.lock` holds the commit, so `--locked` builds are reproducible. `caretaker-pins` reports it `Floating`, not stale, and the Pins gate fails only on `Stale`, `Unreachable` or a duplicate source |
+| `rev = "<sha>"` | a deliberate, temporary exception, with the reason beside it | a person, or a fleet pass |
+
+Measured, 2026-11-25: ten of twelve fleet crates had never been tagged, every consumer held a
+`rev = "<sha>"`, and a one-line fix in `wirefold` became six hand-moves — `iotadb-server`, `modelfold`,
+`servelet-client`, `servelet-core`, `servelet-router` at `28d87579`, `sangsec` at `ba9a7128`. Neither a
+tag nor `branch = "main"` would have needed any of them.
+
+A change of pin kind is made across the fleet in one pass, never one repository at a time: a `rev`
+source and a `branch` source of the same repository are two sources to Cargo, which compiles the crate
+twice (see “One copy of every git source” below).
+
 ## `caretaker-pins`
 
 ```text
