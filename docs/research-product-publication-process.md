@@ -1,6 +1,6 @@
 # WF-RD-001 in caretaker: what is enforced, and the gate still to build
 
-**Status:** proposed. **Process text:** [WF-RD-001](https://github.com/webfold-ai/monoid-train-benchmarks/blob/1a5e5f9/docs/PROCESS-WF-RD-001.md) (one home for the text; this file does not copy it).
+**Status:** the gate in section 2 is implemented; the rest is proposed. **Process text:** [WF-RD-001](https://github.com/webfold-ai/monoid-train-benchmarks/blob/1a5e5f9/docs/PROCESS-WF-RD-001.md) (one home for the text; this file does not copy it).
 caretaker owns normative standards and their enforcement (`AGENTS.md`), so it records here which
 controls are mechanical, which are review controls, and what the first mechanical gate needs.
 
@@ -8,16 +8,19 @@ controls are mechanical, which are review controls, and what the first mechanica
 
 | Class | Meaning | WF-RD-001 controls |
 |---|---|---|
-| **Mechanical** | A gate reads a file and fails. No waiver. | claim-record fields, enumerated values, ICD 203 term sets, "cited is never VERIFIED", confidence/likelihood not combined in one sentence |
+| **Mechanical** | A gate reads a file and fails. No waiver. | claim-record fields, enumerated values, ICD 203 term sets, confidence and likelihood not combined in one sentence (`ResearchClaims`, section 2) |
 | **Mechanical, exists** | A gate already enforces it | REVIEW-004: a paper review record must pass `caretaker-gate review-loop` (see `docs/practices/goldfish-review-loop.md`); WF-RD-001 §16.4 makes this process the `standard` input to that loop |
 | **Mechanical, later** | Needs a parser for prose blocks | LANG-005 to LANG-008 length limits, only inside blocks marked as controlled prose (LANG-016); narrative prose is exempt (LANG-014) |
 | **Review** | A person decides; the decision record is the evidence | gate PASS/REVISE/HOLD/STOP, ACH-001 to ACH-010, G2-006 sequestered data, REV-001 to REV-006 |
 | **Out of scope for caretaker** | Lives in the agent or the store | agent completion records (telos), memory records (memorybench), incident analysis (peregrine-sre) |
 
-## 2. The gate: `ResearchClaims` (not implemented)
+## 2. The gate: `ResearchClaims`
 
-Profile `rust-research`, opt-in like `rust-release`. A repository with no `paper/CLAIMS.yaml` passes and says
-`VACUOUS`. A file that cannot be read or parsed is **Failed**, never skipped.
+**Status: implemented** in this PR (`caretaker-verification/src/gates/research.rs`), opt-in as profile
+`rust-research` (`caretakerctl verify --profile research`).
+
+A repository with no `paper/CLAIMS.yaml` passes and says `VACUOUS`. A file that cannot be read or parsed is
+**Failed**, never skipped.
 
 A row is **published** when it carries any of `confidence`, `likelihood`, `recheck_triggers` or
 `approved_wording`. A published row MUST carry all of:
@@ -28,30 +31,37 @@ A row is **published** when it carries any of `confidence`, `likelihood`, `reche
 
 Further failures:
 
-- `likelihood` present and not an ICD 203 term; or terms from two rows of the scale mixed in one claim.
+- `likelihood` present and not exactly one ICD 203 term; or terms from both rows of the scale in one row.
 - An `approved_wording` sentence containing both a confidence expression and a likelihood term.
-- A row whose baseline is `cited` with status VERIFIED.
 
-Required evidence: a clean fixture that passes, and one mutant per rule that fails (missing field,
-empty list, `VERY_HIGH`, `probably`, combined sentence, cited-VERIFIED, unparseable YAML). A test that
-survives the removal of its check is rejected (Pillar 4 style).
+The rules mirror `iotadb::memory::claims_published` (webfold-ai/iotadb PR #54), which applies the same
+checks to claims in the durable store. A change to one needs the same change in the other.
 
-### What blocks it today (found by reading the workspace)
+**Dropped from the first draft of this spec:** "a row whose baseline is `cited` with status VERIFIED". The
+register has no VERIFIED field (its status words are `measured` and `cited`), so the rule had nothing to
+check.
 
-1. **No YAML parser.** No crate in this workspace depends on one (`toml` and `toml_edit` only). The gate
-   needs one. `webfold` uses `serde_norway` (the maintained fork; `serde_yaml` is unmaintained,
-   RUSTSEC-2024-0449). Adding it is a dependency change that must pass `cargo deny` and `cargo audit`.
-2. **A new evidence kind.** `caretaker-domain/src/evidence.rs` declares `EvidenceKind`. A new variant
-   (`ResearchClaims`) is a persistence shape, so it needs a `caretaker-evidence` migration
-   (`AGENTS.md`: all persistence shapes are declared in `caretaker-domain`).
-3. **Wiring.** `ProfileCommand` in `caretaker-verification/src/lib.rs`, a driver in `gates/`
-   (pattern: `gates/release.rs`), and `caretakerctl`.
+### Evidence
 
-Files: `caretaker-domain/src/evidence.rs`, a migration, `caretaker-verification/src/lib.rs`,
-`gates/mod.rs`, `gates/research.rs` (new), `Cargo.toml`. That is more than one slice; split it as:
-(a) domain variant + migration, (b) the driver and its mutants, (c) profile and docs.
+Tested on the build box: 15 new tests, and the whole `caretaker-verification` (61) and `caretaker-domain`
+(148) test sets still pass. Negative controls, each on the clean tree and restored after: removing the
+combined-sentence check, the mixed-rows check or the recheck-trigger check, widening the confidence word set,
+and letting an unparseable file fall through to an empty register each turn at least one test red.
+
+### Two earlier claims in this document were wrong
+
+1. "A new `EvidenceKind` needs a migration." It does not. The `kind` column is `TEXT NOT NULL` with no
+   constraint, and the enum is stored by its `snake_case` name. The comment in `evidence.rs` that said so was
+   stale and is corrected.
+2. "No YAML parser." True, and now fixed: `serde_norway = "0.9"` (the maintained fork; `serde_yaml` is
+   unmaintained, RUSTSEC-2024-0449) is added as a workspace dependency, the same crate `webfold` uses.
 
 ## 3. Not done
 
-The gate is not written. Two worker attempts to build it on 2026-11-25 failed before starting, because
-the Pi and opencode providers were rate-limited. Nothing in this file is a measured result.
+- **`cargo deny check` is red, and not because of this change.** Advisories fail on a `url` stack overflow
+  (`Url::origin()` on nested `blob:` URLs) and licenses fail on `transcode` being unlicensed. Neither
+  finding names `serde_norway` or `unsafe-libyaml-norway`. I did not check the base commit for the same two
+  findings.
+- The length check for controlled prose (LANG-005) is not a gate here. The paper compiler in iotaDB
+  (PR #55) applies it where it can tell controlled prose from narrative.
+- No repository runs the `rust-research` profile in a pipeline yet.

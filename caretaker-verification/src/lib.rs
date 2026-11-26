@@ -168,6 +168,17 @@ impl VerificationProfile {
         }
     }
 
+    /// The research-claim gate: a published claim carries the fields WF-RD-001 requires. Opt-in; run it
+    /// where a paper or a public claim is being released.
+    pub fn rust_research() -> Self {
+        Self {
+            id: ProfileId::new("rust-research".to_owned()),
+            description: "published claims carry confidence, recheck triggers and approved wording"
+                .to_owned(),
+            commands: vec![ProfileCommand::ResearchClaims],
+        }
+    }
+
     /// The build box compiles through sccache with a capped local disk cache.
     pub fn build_box() -> Self {
         Self {
@@ -217,6 +228,10 @@ pub enum ProfileCommand {
     ReleaseConfig,
     /// Gate: install and release docs do not say a release or tag is absent while a semver tag exists.
     DocClaim,
+    /// Gate: every published row of `paper/CLAIMS.yaml` carries a valid confidence, recheck triggers and
+    /// approved wording, and no wording states a confidence level and a likelihood in one sentence
+    /// (WF-RD-001). No register passes and says `VACUOUS`. See [`gates::research`].
+    ResearchClaims,
     /// Gate: each binary (`bins`, default the checkout's own) is on `PATH`, reports the version
     /// `Cargo.toml` builds, and no older copy shadows it.
     InstalledBinary {
@@ -612,6 +627,7 @@ fn kind_name(kind: EvidenceKind) -> &'static str {
         EvidenceKind::ReleaseConsistency => "caretaker-release-config",
         EvidenceKind::DocClaim => "caretaker-doc-claim",
         EvidenceKind::InstalledBinary => "caretaker-installed-binary",
+        EvidenceKind::ResearchClaims => "caretaker-research-claims",
     }
 }
 
@@ -676,6 +692,7 @@ impl Verifier {
                 ProfileCommand::BaseFresh => Box::new(gates::base_fresh::BaseFreshDriver::from_env()),
                 ProfileCommand::ReleaseConfig => Box::new(gates::release::ReleaseConfigDriver),
                 ProfileCommand::DocClaim => Box::new(gates::release::DocClaimDriver),
+                ProfileCommand::ResearchClaims => Box::new(gates::research::ResearchClaimsDriver),
                 ProfileCommand::InstalledBinary { bins } => {
                     Box::new(gates::release::InstalledBinaryDriver::new(bins.clone(), None))
                 }
