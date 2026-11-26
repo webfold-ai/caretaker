@@ -130,6 +130,8 @@ heuristic merge; no per-crate licence exemptions; no overlooking of the
 
 ## Read order for any task
 
+0. `docs/FEATURES.md` (the map: every entry point, what runs it, and where its page is — read this
+   before concluding that something is not wired, because three of its facts are counter-intuitive)
 1. `docs/architecture.md` (the model)
 2. `docs/capability-map.md` (what you own)
 3. `docs/plan-format.md` (the contract a planner emits)
@@ -145,6 +147,8 @@ heuristic merge; no per-crate licence exemptions; no overlooking of the
 | `docs/practices/orca-and-operately-workflow.md` | using the Orca CLI (worktrees, stale registry paths), working under the peregrine harness (bind the Operately task first), recording branch/sha/PR/worktree on the task, and reading pages that block a plain fetch |
 | `docs/practices/nix-gates-on-the-build-box.md` | running a repository's gates on the build box |
 | `docs/practices/testing-engine.md`, `docs/practices/testing-toolkit.md` | the test harness and its tools |
+| `docs/practices/security-audit.md` | running the security audit |
+| `docs/practices/pi-agent-context-and-length-controls.md` | steering an agent's output length |
 | `docs/practices/build-box-sccache.md` | build-cache configuration on the box |
 | `docs/practices/build-box-blaze.md` | blaze as a build accelerator for the developer loop: what it is, what it measures, and why it is not in the gates |
 | `docs/practices/goldfish-review-loop.md` | the review loop |
