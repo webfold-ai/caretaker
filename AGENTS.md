@@ -31,10 +31,29 @@ over-ride convention everywhere else.
 - **Edition 2021, MSRV 1.89.** All members pin `version.workspace = true`,
   `edition.workspace = true`, `rust-version.workspace = true`.
 - **webfold-ai dependency style.** `sangsec` (the `talon` repo), `telos-policy` and the rest come from
-  `git = https://github.com/webfold-ai/…` (pin a full-sha `rev`). Do **not** mix git and path
-  sources for the same crate — Cargo would compile two copies. (A `rev` source and a `branch`
-  source of the same repository are also two sources; `Cargo.lock` shows which crates still
-  compile a second copy of a shared crate because an upstream pins a different rev.)
+  `git = https://github.com/webfold-ai/…`. What the pin says, in this order of preference:
+
+  1. **`tag = "vX.Y.Z"`** once the repository releases. `caretaker-pins` moves it to the newest stable
+     semver tag in the same namespace and never downgrades a stable pin.
+  2. **`branch = "main"`** while it does not. It floats; `Cargo.lock` holds the commit, so `--locked`
+     builds stay reproducible, and `caretaker-pins` leaves it alone because there is nothing stale
+     about it (`caretaker-datasource/src/pins.rs`: a `branch` pin that is not a work branch and still
+     exists is `Verdict::Floating`). The Pins gate fails only on `Stale`, `Unreachable` or a duplicate
+     source, so it passes.
+  3. **`rev`** only as a deliberate, temporary exception, with the reason written in the manifest next
+     to it. A `rev` is the one form that neither floats nor moves: it is what turns a one-line fix in a
+     dependency into a hand-edit in every consumer.
+
+  Do **not** mix git and path sources for the same crate — Cargo would compile two copies. (A `rev`
+  source and a `branch` source of the same repository are also two sources; `Cargo.lock` shows which
+  crates still compile a second copy of a shared crate because an upstream pins a different rev.) That
+  is why a change of pin kind is made across the fleet in one pass, not one repository at a time.
+
+  Measured, 2026-11-25: ten of twelve fleet crates had never been tagged, so every consumer held a
+  `rev = "<sha>"`, and a one-line fix in `wirefold` became six hand-moves — `iotadb-server`, `modelfold`,
+  `servelet-client`, `servelet-core`, `servelet-router` at `28d87579`, `sangsec` at `ba9a7128`. None of
+  that was necessary: `branch = "main"` would have floated on its own, and a tag would have moved with
+  `caretaker-pins`.
 - **No `unsafe`.** Anywhere. Every safe alternative is acceptable.
 - **No `unwrap`/`expect` in production code.** Library code returns `Result<T, …>`;
   binary code may `expect`. Tests may `unwrap`. Library code may `unwrap` in
