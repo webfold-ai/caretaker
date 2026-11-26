@@ -17,10 +17,26 @@ Rust nightly** and ignores the repository's `rust-toolchain.toml`, which is the 
 `caretaker-toolchain` exists to keep. The measured numbers are below; the boundaries are named, and each
 has a fix that is either upstream-tracked or in our hands.
 
-The scope of the pilot is what the measurements leave: the crates that do not use a `wirefold` derive in
-their own sources — `apeiron`, `guardfold`, and the `webfold` library. `modelfold` and `iotadb` cannot be
-built by blaze at all today (third boundary below), and `webfold`'s binaries cannot either (second
-boundary). A pilot is therefore *per repository*, and the repository is the unit of the decision.
+The scope of the pilot is what the measurements leave: a repository whose graph is consistent at or above
+`wirefold` `76b7a985` (the derive fix, below). `apeiron`, `guardfold` and the `webfold` library build there.
+`modelfold` does once its pins agree; `iotadb` still carries six crates on the old macro, and `webfold`'s
+two binaries cannot be built at all (second boundary). A pilot is therefore *per repository*, and the
+repository is the unit of the decision.
+
+### Installing it
+
+`scripts/provision-build-box-blaze.sh` is the install: idempotent, `--remove` to undo, the four programs of
+the pinned release into `$TOOLS/bin` after a sha256 check, and nothing else — no manifest, no `Cargo.lock`,
+no `--locked`, no git pin. It refuses any version it does not have a digest for.
+
+```sh
+scripts/provision-build-box-blaze.sh            # install the pinned release into $TOOLS/bin
+scripts/provision-build-box-blaze.sh --remove   # take it out again
+```
+
+The toolchain is blaze's own and is fetched on first build (150–500 MB under `~/.blaze`), not by the
+script. Nothing in the fleet invokes blaze today: this script is what makes it installable, the practice
+is what makes it safe, and neither puts it in a gate.
 
 ### Pinning the pilot
 
@@ -188,28 +204,23 @@ and the same for `src/bin/webfold_mcp.rs`. The library itself checks clean (`bla
 passes). The gap is in blaze's coroutine layout computation for one async function's signature, not in
 `webfold`.
 
-**Third boundary: the impls a derive generates.** `modelfold` and `iotadb` fail with 7 and 10 E0599, all of
-them on methods that `wirefold`'s derive macros generate (`Term` → `to_term`/`from_term`, `Error` →
-`Display`). The macro crate is compiled by blaze and the trait resolves; the generated impl does not
-register, and nothing else is reported.
+**Third boundary: the impls a derive generates — fixed on our side.** `modelfold` and `iotadb` failed with 7
+and 10 E0599, every one of them on a method that `wirefold`'s derive macros generate (`Term` →
+`to_term`/`from_term`, `Error` → `Display`). The cause was not the derive: blaze compiles a proc-macro crate
+to WebAssembly, and `wirefold_derive`'s `codegen::derive_struct` compiled to a function with more locals
+than the translator accepts — one function took the whole module down, so none of the crate's macros ran,
+and the only visible symptom was the missing method.
 
-This one is filed upstream with a repro that needs none of our code — one dependency and one type
-([indexable-inc/blaze#2449](https://github.com/indexable-inc/blaze/issues/2449)):
+Fixed in [webfold-ai/wirefold#17](https://github.com/webfold-ai/wirefold/pull/17) by emitting the expansion
+from three functions instead of one, token-for-token identical (`cargo expand` diff empty). Measured after:
+`modelfold check` **299 crates clean in 57.8 s**; `iotadb` from 10 errors to **2**, the rest coming from six
+crates in its graph still pinned to the old macro. Upstream report, with a reproducer that needs none of our
+code: [indexable-inc/blaze#2449](https://github.com/indexable-inc/blaze/issues/2449) — the module that fails
+to load should be an error naming the crate, not a note on a downstream E0599.
 
-```rust
-use wirefold::codec::syntax::SyntaxTerm;
-#[derive(wirefold::Term)]
-pub struct S { pub a: u32 }
-fn main() { let t: SyntaxTerm = S { a: 1 }.to_term(); }
-```
-
-`cargo` builds it, `blaze check` reports E0599. The issue also records what was ruled out, because each of
-these builds under the same blaze: a trait impl alone; an inherent impl whose body is a `let-else`; an
-inherent impl plus a delegating trait impl; a `Result` return with `#[must_use]`; the derive enabled
-through a `dep:` feature; the macro re-exported by the dependency; the derive used path-qualified; and the
-dependency as a `git` source rather than a `path` source. So it is not the shape of the generated impl and
-not the macro's geography, and the remaining question is upstream's to answer. The **named fix** is theirs;
-when #2449 closes, re-run `modelfold` and `iotadb` and `webfold`'s two binaries and this page moves.
+The remaining work is therefore pin discipline, not code: every `wirefold` revision in a graph must be at or
+above the fix, which is what [`git-pins.md`](../git-pins.md) and `caretaker-pins apply --prefer-tags` exist
+to do — and they can only do it once these crates carry tags.
 
 ## The exact invocation
 
