@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # The container entrypoint: clone each repository in FLEET_REPOS, run scripts/fleet-update.sh on a
 # working branch, push that branch, and open a pull request for it (or leave the one that is already
-# open). It never pushes the default branch; a person (or a policy) merges the PR, and the release tag
-# is made by the next run on the merged commit.
+# open). It never pushes the default branch; a person (or a policy) merges the PR, and then
+# scripts/fleet-release.sh tags the commit the default branch now declares, so the next plan has a tag
+# to count from. Without that last step the bump is merged and never released, `caretakers-bump plan`
+# keeps planning from a tag that does not exist, and every dependent is left pinning a `rev`.
 #
 #   FLEET_REPOS    space-separated `owner/name` (or full clone URLs)
+#   FLEET_RELEASE_REPOS  optional, same form: repositories the *release* pass covers without the update
+#                  pass proposing changes for. Tagging is safe — it only names a version the default
+#                  branch already declares — so this can list the whole fleet, while FLEET_REPOS stays the
+#                  set the bot proposes pull requests against.
 #   FLEET_BRANCH   branch to push (default caretaker/fleet-update)
 #   GIT_TOKEN      token for https clone/push and the pull-request API (mounted from a Secret); used via
 #                  a credential helper
@@ -77,5 +83,18 @@ for repo in $FLEET_REPOS; do
   else
     echo "   nothing to push"
   fi
+  # The pull request only proposes the bump. The release itself is the tag the default branch now
+  # declares: made on the merged commit, pushed, and visible to the next plan as the last release.
+  fleet-release.sh "$dir" || failed=1
+done
+
+# Repositories the update pass does not propose changes for still get their release tag: the tag names a
+# version their default branch already declares, so this writes nothing but the tag.
+for repo in ${FLEET_RELEASE_REPOS:-}; do
+  case "$repo" in *://*) url="$repo" ;; *) url="$base/$repo.git" ;; esac
+  dir="$work/$(basename "${repo%.git}")-release"
+  echo "== $repo (release)"
+  git clone --quiet "$url" "$dir" || { echo "   clone failed"; failed=1; continue; }
+  fleet-release.sh "$dir" || failed=1
 done
 exit "$failed"
