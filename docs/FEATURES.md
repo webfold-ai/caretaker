@@ -96,12 +96,13 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 | `fleet-update-job.sh` | the CronJob entry point: clone, update, push the review branch, open the PR, release | the `fleet-update` CronJob |
 | `release.sh` | cut this repository's release | a person, `release.yml` |
 | `provision-build-box-sccache.sh` | wire the box to sccache | the box; see the sccache practice |
+| `provision-build-box-blaze.sh` | install the pinned blaze release into `$TOOLS/bin`, sha256-checked, `--remove` to undo | the box, a developer machine; see the blaze practice |
+| `check-features-map.sh` | fails when a binary, script or page is not named on this page | CI (`ci.yml`), a person |
 | `check-dep-sourcing.sh` | fail a manifest that depends on a path outside the repository (`DEP-1`) | CI, `caretakerctl verify` |
 | `assert_evidence_jsonl_valid.sh` | validate the evidence stream | CI |
 | `assert_policy_digest_stable.sh` | policy digests are unchanged | CI |
 | `check-qa-migration.sh`, `qa-migration-smoke.sql` | the QA store migration | CI |
 | `test-fleet-update.sh`, `test-fleet-update-job.sh`, `test-fleet-release.sh` | end-to-end checks of the pipeline on throwaway repositories | a person, CI |
-| `check-features-map.sh` | fails when a binary, script or page is not named on this page | CI (`ci.yml`), a person |
 
 ## Pages
 
