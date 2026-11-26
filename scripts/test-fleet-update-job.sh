@@ -37,6 +37,13 @@ case "$*" in
 esac
 STUB
 chmod +x "$tmp/bin/fleet-update.sh" "$tmp/bin/curl"
+# stub fleet-release.sh: record that the release pass ran, and on which clone. It is the step that turns
+# a merged bump into a tag, so the job must call it on every run, including a run that pushed nothing.
+cat > "$tmp/bin/fleet-release.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "RELEASE: $1" >> "$STUB_LOG"
+STUB
+chmod +x "$tmp/bin/fleet-release.sh"
 export PATH="$tmp/bin:$PATH" STUB_LOG="$tmp/curl.log" STUB_OPEN="$tmp/pr-open"
 printf 'tok-secret-123' > "$tmp/token"; chmod 600 "$tmp/token"
 export FLEET_REPOS="fx/app" FLEET_GIT_BASE="file://$tmp/git" GIT_TOKEN_FILE="$tmp/token" FLEET_API_BASE="http://api.invalid"
@@ -48,6 +55,7 @@ grep -q "^POST$" "$tmp/curl.log" || { cat "$tmp/curl.log"; fail "no pull request
 grep -q "api.invalid/repos/fx/app/pulls" "$tmp/curl.log" || fail "wrong API path"
 grep -q "tok-secret-123" "$tmp/curl.log" && fail "token appeared in a curl argument"
 grep -q "AUTH: yes" "$tmp/curl.log" || fail "token not sent through curl's config"
+grep -q "^RELEASE: " "$tmp/curl.log" || { cat "$tmp/curl.log"; fail "fleet-release.sh was not run"; }
 echo "ok  branch pushed, default untouched, PR opened, token only on stdin"
 
 touch "$tmp/pr-open"; : > "$tmp/curl.log"

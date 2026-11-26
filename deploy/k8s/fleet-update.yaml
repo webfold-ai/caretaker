@@ -1,6 +1,7 @@
 # The scheduled fleet update. Every run, for each repository in FLEET_REPOS: refresh stale git pins,
-# make every Rust compiler pin agree (and clear the graph's MSRV), and push the result to the
-# `caretaker/fleet-update` branch for review. It never touches a default branch.
+# make every Rust compiler pin agree (and clear the graph's MSRV), propose the version bump on the
+# `caretaker/fleet-update` branch for review, and then tag the version the default branch declares, so a
+# merged bump becomes a release without anyone remembering to tag it. It never writes a default branch.
 #
 #   kubectl create namespace caretaker
 #   kubectl -n caretaker create secret generic fleet-update-git --from-literal=token=<github token>
@@ -14,6 +15,10 @@ metadata:
   namespace: caretaker
 data:
   FLEET_REPOS: "Ptyktos/transport Ptyktos/fleet-daemon Ptyktos/fleet-health Ptyktos/sre-alerting Ptyktos/ai-gateway"
+  # The release pass: every repository whose default branch should carry a tag for the version it
+  # declares. A tag writes nothing but the tag, so this set can be the whole fleet. The token must be
+  # able to read each repository listed here.
+  FLEET_RELEASE_REPOS: "webfold-ai/wirefold webfold-ai/relayfold webfold-ai/superdocuments webfold-ai/transport webfold-ai/guardfold webfold-ai/modelfold webfold-ai/iotadb webfold-ai/glossa webfold-ai/transcode webfold-ai/ruler webfold-ai/autofold webfold-ai/verdict"
   FLEET_BRANCH: "caretaker/fleet-update"
   # CARETAKER_RUST_CHANNEL: "latest"   # move the fleet to the newest stable; unset keeps each pin
 ---
