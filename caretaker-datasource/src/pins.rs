@@ -18,6 +18,7 @@
 //! | `tag` (a semver) | the newest stable semver tag, when newer (a pre-release pin may move to a newer pre-release) |
 //! | `branch` that looks like a work branch (`claude/…`, `ccr-…`, …) or no longer exists | the default branch |
 //! | any other `branch`, or no ref at all | unchanged: it floats, and `Cargo.lock` holds the commit |
+//! | any other `branch`, or no ref at all, under `prefer_tags` | the newest stable semver tag that names **the same commit**, when there is one |
 //!
 //! A `rev` is compared by prefix, so a short or full SHA both match the tip. A `rev` that is not
 //! at the tip is reported stale without checking whether it is an ancestor of it: that needs a
@@ -33,6 +34,7 @@ use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 use tracing::instrument;
 
+use caretaker_cargo::SemVer;
 use crate::gitref::{parse_tag, tag_prefix, GitRefDatasource, RemoteRefs};
 
 /// What went wrong reading or writing a manifest.
@@ -307,6 +309,52 @@ fn is_excluded(pin: &GitPin, policy: &Policy) -> bool {
     policy.exclude.iter().any(|x| x == &pin.dep || x == &pin.package)
 }
 
+/// The release a `branch` (or ref-less) pin can be replaced by: the newest stable semver tag that
+/// names **the same commit** the pin resolves to now.
+///
+/// Only that commit is offered, and the restriction is the point. A tag *behind* the branch would move
+/// a consumer onto an older tree — a silent downgrade that no build would complain about — and a tag
+/// *ahead* of it names a commit this pin does not build, so adopting it would be a different change
+/// pretending to be a tidy-up. A release cut from the branch's tip satisfies the test, which is what
+/// `fleet-release.sh` and `release-on-main.yml` do; anything else leaves the pin floating until the two
+/// agree.
+///
+/// The namespace is the package's own when the repository versions packages separately
+/// (`foo-v1.2.3`), else the plain `v1.2.3`. Pre-releases are never offered: promoting onto an `-rc` is
+/// not what a fleet wants by default.
+fn promote_to_release(pin: &GitPin, refs: &RemoteRefs, at: Option<&str>) -> Option<(Update, String)> {
+    let at = at?;
+    // The package's own line of releases wins; the plain `v…` line is the fallback for a repository
+    // that versions one package or uses unscoped tags.
+    let mut chosen: Option<String> = None;
+    for namespace in [format!("{}-v", pin.package), "v".to_owned()] {
+        let mut best: Option<(SemVer, String)> = None;
+        for (version, tag) in refs.semver_tags_in(&namespace, false) {
+            if refs.tags.get(&tag).is_none_or(|commit| commit != at) {
+                continue;
+            }
+            let higher = match &best {
+                None => true,
+                Some((seen, _)) => version > *seen,
+            };
+            if higher {
+                best = Some((version, tag));
+            }
+        }
+        if let Some((_, tag)) = best {
+            chosen = Some(tag);
+            break;
+        }
+    }
+    let tag = chosen?;
+    let to = Update {
+        commit: refs.tags.get(&tag).cloned(),
+        kind: RefKind::Tag,
+        value: tag.clone(),
+    };
+    Some((to, format!("the tip is released as `{tag}`")))
+}
+
 /// What `pin` should become given what its remote offers. Pure.
 #[must_use]
 pub fn decide(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
@@ -317,7 +365,16 @@ pub fn decide(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
     }
     let value = pin.value.as_deref().unwrap_or("");
     match pin.kind {
-        RefKind::Floating => Verdict::Floating,
+        RefKind::Floating => {
+            // No ref: the pin tracks the default branch. With `--prefer-tags`, a release cut from that
+            // branch's tip replaces the floating ref with a name.
+            if policy.prefer_tags {
+                if let Some((to, why)) = promote_to_release(pin, refs, refs.head.as_deref()) {
+                    return Verdict::Stale { to, why };
+                }
+            }
+            Verdict::Floating
+        }
         RefKind::Branch => {
             let work = policy
                 .work_branch_prefixes
@@ -337,7 +394,20 @@ pub fn decide(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
                         format!("branch `{value}` no longer exists")
                     },
                 },
-                _ => Verdict::Floating,
+                _ => {
+                    // A live branch is left to float, unless `--prefer-tags` and its tip is released:
+                    // then the pin stops tracking a branch and names a version.
+                    if policy.prefer_tags {
+                        if let Some((to, why)) = promote_to_release(
+                            pin,
+                            refs,
+                            refs.branches.get(value).map(String::as_str),
+                        ) {
+                            return Verdict::Stale { to, why };
+                        }
+                    }
+                    Verdict::Floating
+                }
             }
         }
         RefKind::Tag => {
@@ -1152,6 +1222,102 @@ mod tests {
     }
 
     #[test]
+    fn prefer_tags_promotes_a_branch_whose_tip_is_released() {
+        let policy = Policy {
+            prefer_tags: true,
+            ..Policy::default()
+        };
+        // The fixture has v0.2.0 on main's tip (1111…) and v0.1.0 on an older commit (aaaa…).
+        match decide(&pin(RefKind::Branch, Some("main")), &refs(), &policy) {
+            Verdict::Stale { to, why } => {
+                assert_eq!((to.kind, to.value.as_str()), (RefKind::Tag, "v0.2.0"));
+                assert!(to.commit.is_some(), "the tag's commit is what --update-lock needs");
+                assert!(why.contains("v0.2.0"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Without the flag it floats, exactly as before.
+        assert_eq!(
+            decide(
+                &pin(RefKind::Branch, Some("main")),
+                &refs(),
+                &Policy::default()
+            ),
+            Verdict::Floating
+        );
+    }
+
+    #[test]
+    fn a_tag_behind_the_branch_tip_is_never_a_promotion() {
+        let policy = Policy {
+            prefer_tags: true,
+            ..Policy::default()
+        };
+        // `release` points at 3333…, which no tag names: adopting any tag here would move the consumer
+        // onto a different tree than the branch it pins.
+        assert_eq!(
+            decide(&pin(RefKind::Branch, Some("release")), &refs(), &policy),
+            Verdict::Floating
+        );
+        // main's tip released, then that release removed: it stays floating rather than going backwards
+        // onto v0.1.0.
+        let mut r = refs();
+        r.tags.remove("v0.2.0");
+        assert_eq!(
+            decide(&pin(RefKind::Branch, Some("main")), &r, &policy),
+            Verdict::Floating
+        );
+    }
+
+    #[test]
+    fn a_prerelease_is_never_a_promotion_target() {
+        let policy = Policy {
+            prefer_tags: true,
+            ..Policy::default()
+        };
+        let mut r = refs();
+        let tip = r.head.clone().unwrap();
+        r.tags.clear();
+        r.tags.insert("v1.0.0-rc.1".into(), tip);
+        assert_eq!(
+            decide(&pin(RefKind::Branch, Some("main")), &r, &policy),
+            Verdict::Floating
+        );
+    }
+
+    #[test]
+    fn prefer_tags_promotes_a_ref_less_pin_on_the_default_branch_tip() {
+        let policy = Policy {
+            prefer_tags: true,
+            ..Policy::default()
+        };
+        match decide(&pin(RefKind::Floating, None), &refs(), &policy) {
+            Verdict::Stale { to, .. } => {
+                assert_eq!((to.kind, to.value.as_str()), (RefKind::Tag, "v0.2.0"))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_package_scoped_tag_namespace_is_preferred_over_the_plain_one() {
+        let policy = Policy {
+            prefer_tags: true,
+            ..Policy::default()
+        };
+        let mut r = refs();
+        let tip = r.head.clone().unwrap();
+        r.tags.insert("dep-v0.5.0".into(), tip.clone());
+        r.tags.insert("other-v9.9.9".into(), tip);
+        let mut p = pin(RefKind::Branch, Some("main"));
+        p.package = "dep".into();
+        match decide(&p, &r, &policy) {
+            Verdict::Stale { to, .. } => assert_eq!(to.value, "dep-v0.5.0"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn exclude_matches_the_key_or_the_package_name() {
         let mut p = pin(RefKind::Rev, Some("92a8863"));
         p.package = "real-name".into();
@@ -1596,6 +1762,44 @@ patched = { git = "URL", rev = "1234567" }
             remote.display()
         );
         assert_eq!(by_rev, want);
+    }
+
+    #[tokio::test]
+    async fn prefer_tags_rewrites_a_branch_pin_into_a_tag() {
+        let (_t, remote, _manifest, _c1, _c2) = setup();
+        // A manifest of its own: `main`'s tip (c2) carries v0.2.0, so the branch names exactly the commit
+        // the release names and the pin can stop tracking a branch.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Cargo.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\n\n[dependencies]\nbranchy = {{ git = \"{}\", branch = \"main\" }} # keep me\n",
+                remote.display()
+            ),
+        )
+        .unwrap();
+        let policy = Policy {
+            prefer_tags: true,
+            ..Policy::default()
+        };
+        let plan = resolve(
+            scan_manifest(&path).unwrap(),
+            &GitRefDatasource::new(),
+            &policy,
+        )
+        .await;
+        apply(&plan).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        let line = after.lines().find(|l| l.starts_with("branchy")).unwrap();
+        // The branch key is gone, the tag is in its place, and the trailing comment survived.
+        assert_eq!(
+            line,
+            format!(
+                "branchy = {{ git = \"{}\", tag = \"v0.2.0\" }} # keep me",
+                remote.display()
+            )
+        );
     }
 
     #[test]

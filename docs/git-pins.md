@@ -15,7 +15,7 @@ A `rev` is the form that neither floats nor moves, so it is the one to reach for
 | pin | when | what moves it |
 |---|---|---|
 | `tag = "vX.Y.Z"` | the repository releases | `caretaker-pins`, to the newest stable semver tag in the same namespace; a stable pin is never downgraded |
-| `branch = "main"` | it does not release yet | nothing — it floats, and `Cargo.lock` holds the commit, so `--locked` builds are reproducible. `caretaker-pins` reports it `Floating`, not stale, and the Pins gate fails only on `Stale`, `Unreachable` or a duplicate source |
+| `branch = "main"` | it does not release yet | nothing, by default — it floats, and `Cargo.lock` holds the commit, so `--locked` builds are reproducible. `caretaker-pins` reports it `Floating`, and the Pins gate fails only on `Stale`, `Unreachable` or a duplicate source. **With `--prefer-tags`** it is promoted to the newest stable tag that names the *same commit*, which is how a fleet leaves branch pins behind once releases start landing |
 | `rev = "<sha>"` | a deliberate, temporary exception, with the reason beside it | a person, or a fleet pass |
 
 Measured, 2026-11-25: ten of twelve fleet crates had never been tagged, every consumer held a
