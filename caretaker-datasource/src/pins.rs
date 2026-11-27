@@ -14,7 +14,8 @@
 //!
 //! | Pin | Becomes |
 //! |---|---|
-//! | `rev` | the tip of the remote's default branch, or its newest semver tag when `prefer_tags` and a tag sits on that tip |
+//! | `rev` | the tip of the remote's default branch, or its newest semver tag when `prefer_tags` and a tag
+//! sits on that tip; with `prefer_tags` and no tag there, a `branch` pin on the default branch |
 //! | `tag` (a semver) | the newest stable semver tag, when newer (a pre-release pin may move to a newer pre-release) |
 //! | `branch` that looks like a work branch (`claude/…`, `ccr-…`, …) or no longer exists | the default branch |
 //! | any other `branch`, or no ref at all | unchanged: it floats, and `Cargo.lock` holds the commit |
@@ -454,6 +455,19 @@ pub fn decide(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
                             value: tag,
                         },
                         why: format!("pinned by commit; release {v} is at the tip"),
+                    };
+                }
+                // No release on the tip. A rev is the one pin that neither floats nor moves, and
+                // `--prefer-tags` is the request to stop pinning by commit: track the branch the commits
+                // come from instead, so a later release is picked up without a hand-edit.
+                if let Some(default) = refs.head_branch.as_deref() {
+                    return Verdict::Stale {
+                        to: Update {
+                            commit: Some(head.to_owned()),
+                            kind: RefKind::Branch,
+                            value: default.to_owned(),
+                        },
+                        why: format!("pinned by commit; no release at the tip, so it tracks `{default}`"),
                     };
                 }
             }
@@ -1141,10 +1155,20 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
-        // No release at the tip: stays a rev at the tip.
+        // No release at the tip: it stops pinning by commit and tracks the default branch.
         let mut r = refs();
         r.tags.remove("v0.2.0");
         match decide(&pin(RefKind::Rev, Some("92a8863")), &r, &policy) {
+            Verdict::Stale { to, why } => {
+                assert_eq!((to.kind, to.value.as_str()), (RefKind::Branch, "main"), "{why}");
+                assert!(to.commit.is_some(), "the tip commit feeds --update-lock");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Without a reported default branch there is nothing to track: it still moves to the tip.
+        let mut r2 = r.clone();
+        r2.head_branch = None;
+        match decide(&pin(RefKind::Rev, Some("92a8863")), &r2, &policy) {
             Verdict::Stale { to, .. } => assert_eq!(to.kind, RefKind::Rev),
             other => panic!("{other:?}"),
         }
@@ -1372,8 +1396,12 @@ mod tests {
             prefer_tags: true,
             ..Policy::default()
         };
+        // No unscoped release at the tip, so the rev must not become `foo-v1.0.0`; with `--prefer-tags` it
+        // stops pinning by commit and tracks the default branch instead.
         match decide(&pin(RefKind::Rev, Some("92a8863")), &r, &policy) {
-            Verdict::Stale { to, .. } => assert_eq!(to.kind, RefKind::Rev),
+            Verdict::Stale { to, .. } => {
+                assert_eq!((to.kind, to.value.as_str()), (RefKind::Branch, "main"))
+            }
             other => panic!("{other:?}"),
         }
     }
