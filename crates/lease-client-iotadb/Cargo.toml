@@ -18,7 +18,7 @@ async-trait = { workspace = true }
 tokio = { workspace = true }
 thiserror = { workspace = true }
 serde_json = { workspace = true }
-iotadb = { git = "https://github.com/webfold-ai/iotadb", rev = "d3b8214895e55d2e802be27a9a1aabf293271fb7" }
+iotadb = { git = "https://github.com/webfold-ai/iotadb", branch = "main" }
 chrono = { workspace = true }
 
 [dev-dependencies]
