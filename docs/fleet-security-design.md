@@ -139,9 +139,69 @@ Reproduce: `cargo test -p caretaker-fleetsec --test slices -- --nocapture`, or `
 ## 7. Not done
 
 * The Operately copy of this page (no Operately tool in this session).
-* Enforcement consumers: `box-run`, the push broker or pre-push hook, the gh wrapper, egress rules do not call `fleetsec gate` (other lane / host config).
+* Enforcement consumers: wired in section 8 but not enabled on any host; the owner applies the box-run patch and the hooks path.
 * Real iotaDB: tests use a minimal RESP2 stand-in, not iotaDB itself; durability is iotaDB's claim, not tested here. iotaDB is currently unauthenticated on the LAN (gap #1), so these records are only as trustworthy as that fix; the code has no `AUTH` step yet.
 * Canary placement on real hosts, the callback listener deployment, and an authoritative DNS zone whose query log feeds `scan`. AWS/GitHub-side detection of a fake key is impossible without a real account; log-scan is the substitute.
 * Owner authentication (kleis token) for the kill switch; a tested kill-switch drill (the owner's call; it was not tripped).
 * Real labelled data, and anything beyond the synthetic evaluation; no live scoring.
 * Per-tenant (webfold platform) wiring through `webfold-saas-api` audit streams.
+
+## 8. Wiring the consumers (follow-up to caretaker#57)
+
+Everything below is **owner-enabled by hand**; nothing was enabled on any machine, no git config was set, no
+session was touched, and the switch was never engaged outside a test double. All policy is in
+`caretaker-fleetsec::consumer`; the scripts only call `fleetsec`.
+
+### 8.1 What happens when the check itself fails
+
+`fleetsec gate <cap> --on-error allow|deny` reads the switch from iotaDB (`FLEETSEC_IOTADB=host:port`; no default,
+so the tool never guesses a database) and refreshes a last-known-state cache (`$FLEETSEC_STATE_DIR`, default
+`~/.local/state/fleetsec/last-state.json`; a read cache, not durable state). Exit 0 allow, 1 deny. If the read
+fails: **(1)** cache says engaged → deny for every consumer, so an outage never releases a switch the owner pulled;
+**(2)** otherwise the consumer's policy applies.
+
+| Consumer | On error (nothing cached engaged) | Why |
+|---|---|---|
+| `git push` hook | **closed** (deny) | outward, public, hard to undo; a blocked push is a retry, a wrong push is an incident |
+| `gh` shim (mutations only) | **closed** | same; read-only `gh` verbs never consult the switch, so an outage does not blind the agents |
+| `box-run` | **open**, loud warning on stderr | internal build host; an iotaDB outage would otherwise stop every build fleet-wide, and the owner cannot engage the switch during that outage anyway; the push/egress controls still hold the exfil paths |
+| egress (not built) | closed, but keep iotaDB and the Orca control path exempt | see 8.3 |
+
+Missing `fleetsec` binary: hook and shim fail closed (they say so); `box-run` fails open with a warning. Unset
+`FLEETSEC_IOTADB` is a store error and follows the same table.
+
+### 8.2 box-run, git push, gh
+
+* **box-run**: `caretaker-fleetsec/integrations/box-run.fleetsec.patch` (verified against the live script with a
+  stub: engaged → `REFUSED`, exit 5, before any sync or ssh; allowed and binary-missing both proceed). **Not
+  applied**: this repository's Floor forbids editing paths under `.claude/`, so the owner applies it:
+  `cp ~/.claude/bin/box-run ~/.claude/bin/box-run.bak && patch ~/.claude/bin/box-run < caretaker-fleetsec/integrations/box-run.fleetsec.patch`.
+* **git push / gh**: `fleetsec hooks install --dir ~/.config/fleetsec/hooks` writes `pre-push` and `bin/gh` (it never
+  overwrites, never touches git config). To enable fleet-wide **without editing any checkout or worktree**:
+  `git config --global core.hooksPath ~/.config/fleetsec/hooks` (the global value was empty on 2026-11-29) and put
+  `~/.config/fleetsec/hooks/bin` first on `PATH`. A global `core.hooksPath` replaces each repo's `.git/hooks`; the
+  generated `pre-push` therefore chains to the repository's own `pre-push`, but other hook types (pre-commit, …) in
+  `.git/hooks` stop running while the global path is set. Undo: `git config --global --unset core.hooksPath`.
+* **Limits, stated plainly**: both are client-side. `git push --no-verify`, calling the real `gh` by path, or
+  another HTTP client all bypass them. They stop confused or careless agents; they do not stop an adversary who has the
+  token. The hard controls are server-side (remove the shared identity's write access / branch protection at GitHub)
+  and egress, and are an owner action outside this slice. Where the `gh` shim cannot classify (flags before the
+  subcommand such as `gh -R o/r pr view`), the command is treated as mutating: it fails safe.
+
+### 8.3 Egress (documented, not stubbed)
+
+The hook point is roadrunner `crates/executor-oci/src/docker_cli.rs`, `create_args`, the `match &spec.network` block:
+`Unrestricted` adds no flag, `None` and `Allowlist` already map to `--network none` (enforcement of the allowlist
+does not exist yet). An egress block belongs there as one rule: when the switch is engaged, treat every `NetworkPolicy`
+as `None`. A stub was **not** added: it would make roadrunner depend on `caretaker-fleetsec` or shell out to
+`fleetsec`, which is a design choice for roadrunner's owner (and the planned item 22 egress proxy, which should call
+`fleetsec gate egress` once per connection decision). Host-level egress (nftables on agent hosts) needs the same call
+from whatever installs the rules.
+
+### 8.4 Canary alert sink
+
+Unchanged on purpose: canary alerts still go to the **stand-in** (the tests' RESP2 double); no process writes them to
+the real iotaDB at `10.0.103.12`. They move there only after item 28 (iotaDB authentication, another worker) lands,
+because today anyone on the LAN can read, forge or delete alerts and release the switch. The kill-switch **read** path
+is the same exposure: until item 28, the switch is only as trustworthy as an unauthenticated database, which is a
+reason to enable the consumers after it, not before. The client has no `AUTH` step yet.

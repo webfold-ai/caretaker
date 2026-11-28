@@ -1,0 +1,20 @@
+--- a/.claude/bin/box-run
++++ b/.claude/bin/box-run
+@@ -27,6 +27,17 @@
+ [ "$1" = "--" ] || { echo "expected -- after <local_dir>" >&2; exit 2; }
+ shift
+ [ -d "$DIR" ] || { echo "no such dir: $DIR" >&2; exit 2; }
++
++# Fleet kill switch (owner-triggered; see caretaker docs/fleet-security-design.md "Wiring"). No policy here:
++# `fleetsec gate` decides. Exit 1 = engaged (or last seen engaged): refuse. If the check cannot run, FAIL OPEN
++# with a loud warning: an iotaDB outage must not stop every build, and the owner cannot engage the switch
++# during that outage anyway (a last-known-engaged cache still denies). Needs FLEETSEC_IOTADB=host:port set.
++FLEETSEC="${FLEETSEC_BIN:-fleetsec}"
++if command -v "$FLEETSEC" >/dev/null 2>&1; then
++  "$FLEETSEC" gate box-run --on-error allow || { echo "[box-run] REFUSED: fleet kill switch is engaged (owner-triggered; nothing was synced or run)" >&2; exit 5; }
++else
++  echo "[box-run] WARNING: fleetsec not found; kill switch NOT checked (failing open)" >&2
++fi
+ NAME=$(basename "$DIR" | sed 's/[^A-Za-z0-9._-]/_/g')
+ [ -n "$NAME" ] && [ "$NAME" != "." ] && [ "$NAME" != "/" ] || { echo "bad name" >&2; exit 2; }
+ REMOTE="$FACTORY/$NAME"
