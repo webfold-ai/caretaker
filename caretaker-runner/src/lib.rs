@@ -20,8 +20,13 @@
 
 pub use runner_protocol;
 
+mod registry;
 mod transport;
-pub use transport::{IotadbPort, ENV_ADDR, ENV_IMAGE, ENV_KEY_FILE, ENV_QUEUE, ENV_REPO_URL, ENV_SWITCH};
+pub use registry::Registry;
+pub use transport::{
+    IotadbPort, ENV_ADDR, ENV_IMAGE, ENV_KEY_FILE, ENV_QUEUE, ENV_REGISTRY, ENV_REGISTRY_INDEX,
+    ENV_REGISTRY_PROVIDER, ENV_REPO_URL, ENV_SWITCH,
+};
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -92,6 +97,7 @@ pub struct RemoteRunner {
     image: String,
     repo_url: String,
     network: NetworkPolicy,
+    env: Vec<(String, String)>,
     wait: Duration,
 }
 
@@ -116,6 +122,7 @@ impl RemoteRunner {
             image: image.into(),
             repo_url: repo_url.into(),
             network: NetworkPolicy::None,
+            env: vec![("CARGO_TERM_COLOR".to_owned(), "never".to_owned())],
             wait: Duration::from_secs(900),
         }
     }
@@ -128,6 +135,15 @@ impl RemoteRunner {
     }
 
     #[must_use]
+    /// Resolve crates from a private registry: its index URL goes into the job env and egress is
+    /// allowlisted to its host. A token is never put in the job (see [`Registry`]).
+    #[must_use]
+    pub fn with_registry(mut self, registry: &Registry) -> Self {
+        self.env.extend(registry.env());
+        self.network = registry.network();
+        self
+    }
+
     pub fn with_wait(mut self, wait: Duration) -> Self {
         self.wait = wait;
         self
@@ -147,7 +163,7 @@ impl RemoteRunner {
             executor: "oci".to_owned(),
             image: self.image.clone(),
             command,
-            env: vec![("CARGO_TERM_COLOR".to_owned(), "never".to_owned())],
+            env: self.env.clone(),
             workdir: None,
             trust_class: TrustClass::Trusted,
             network: self.network.clone(),
@@ -252,6 +268,28 @@ mod tests {
             assert!(!out.passed);
             assert_eq!(out.exit_code, code);
         }
+    }
+
+    #[test]
+    fn a_registry_adds_its_index_and_an_allowlist_but_no_token() {
+        let (r, _) = runner(JobOutcome::Succeeded);
+        let reg = Registry::new("freighter", "sparse+https://crates.example/index/").unwrap();
+        let job = r
+            .with_registry(&reg)
+            .job_for_cargo("check", &GitSha::new(SHA.to_owned()))
+            .unwrap();
+        assert_eq!(
+            job.network,
+            NetworkPolicy::Allowlist {
+                hosts: vec!["crates.example".to_owned()]
+            }
+        );
+        assert!(job
+            .env
+            .iter()
+            .any(|(k, _)| k == "CARGO_REGISTRIES_FREIGHTER_INDEX"));
+        assert!(job.env.iter().all(|(k, _)| !k.ends_with("_TOKEN")));
+        assert!(job.env.iter().any(|(k, _)| k == "CARGO_TERM_COLOR"));
     }
 
     #[test]

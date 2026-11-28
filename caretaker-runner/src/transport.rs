@@ -22,6 +22,9 @@ pub const ENV_KEY_FILE: &str = "CARETAKER_RUNNER_SIGNING_KEY_FILE";
 pub const ENV_IMAGE: &str = "CARETAKER_RUNNER_IMAGE";
 pub const ENV_REPO_URL: &str = "CARETAKER_RUNNER_REPO_URL";
 pub const ENV_QUEUE: &str = "CARETAKER_RUNNER_QUEUE";
+pub const ENV_REGISTRY: &str = "CARETAKER_RUNNER_REGISTRY";
+pub const ENV_REGISTRY_INDEX: &str = "CARETAKER_RUNNER_REGISTRY_INDEX";
+pub const ENV_REGISTRY_PROVIDER: &str = "CARETAKER_RUNNER_REGISTRY_CREDENTIAL_PROVIDER";
 const DEFAULT_QUEUE: &str = "tq";
 
 /// Submits to and awaits results from an iotadb queue that `lore-runner` workers serve.
@@ -92,7 +95,16 @@ impl RemoteRunner {
             .unwrap_or_else(|| DEFAULT_QUEUE.to_owned());
         let key = read_key(Path::new(&key_file))?;
         let port = Arc::new(IotadbPort::new(addr, queue, key));
-        Ok(Some(Self::new(port, image, repo_url)))
+        let mut runner = Self::new(port, image, repo_url);
+        if let Some(name) = get(ENV_REGISTRY).filter(|v| !v.is_empty()) {
+            let index = need(ENV_REGISTRY_INDEX)?;
+            let mut registry = crate::Registry::new(&name, &index)?;
+            if let Some(p) = get(ENV_REGISTRY_PROVIDER).filter(|v| !v.is_empty()) {
+                registry = registry.with_credential_provider(p);
+            }
+            runner = runner.with_registry(&registry);
+        }
+        Ok(Some(runner))
     }
 }
 
@@ -182,6 +194,23 @@ mod tests {
             (ENV_KEY_FILE, empty.to_str().unwrap()),
         ]);
         assert!(RemoteRunner::from_vars(v).is_err());
+    }
+
+    #[test]
+    fn a_registry_without_an_index_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("k");
+        std::fs::write(&key, "k\n").unwrap();
+        let v = vars(&[
+            (ENV_SWITCH, "roadrunner"),
+            (ENV_ADDR, "a"),
+            (ENV_IMAGE, "i"),
+            (ENV_REPO_URL, "https://x/y"),
+            (ENV_KEY_FILE, key.to_str().unwrap()),
+            (ENV_REGISTRY, "freighter"),
+        ]);
+        let e = RemoteRunner::from_vars(v).unwrap_err().to_string();
+        assert!(e.contains(ENV_REGISTRY_INDEX));
     }
 
     #[test]
