@@ -2032,7 +2032,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 [[package]]
 name = "saga-pipeline"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/saga?branch=main#126f52e25d04375cc74664e11f31c4397259a3c2"
+source = "git+https://github.com/webfold-ai/saga?rev=42890a089030e47e0bee4ea497fec6740ce15173#42890a089030e47e0bee4ea497fec6740ce15173"
 dependencies = [
  "chrono",
  "hex",
@@ -2419,7 +2419,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
