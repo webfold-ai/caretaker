@@ -587,6 +587,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "egress-proxy"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "either"
 version = "1.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -652,6 +662,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "egress-proxy",
  "runner-core",
  "runner-protocol",
  "tempfile",

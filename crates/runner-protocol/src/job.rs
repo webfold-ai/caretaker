@@ -50,8 +50,9 @@ pub enum TrustClass {
 pub enum NetworkPolicy {
     /// No network access at all — Docker's `--network none`.
     None,
-    /// Egress permitted only to these hosts. What "enforce" means is an executor concern (an
-    /// egress proxy, firewall rules, DNS allow-list); this crate only carries the declared list.
+    /// Egress permitted only to these destinations: `host` (port 443) or `host:port`, exact match, no
+    /// wildcards. `executor-oci` enforces it with `egress-proxy` (a CONNECT-only, deny-by-default proxy);
+    /// this crate only carries the declared list.
     ///
     /// A struct variant, not a newtype: serde cannot serialise an internally tagged newtype
     /// variant that wraps a sequence, so `Allowlist(Vec<String>)` could never be put on the wire.

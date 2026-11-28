@@ -11,9 +11,12 @@
 //!   further by a direct test (`docker_cli::tests::no_argument_anywhere_ever_mounts_the_docker_socket`)
 //!   so a future change that adds mounts can't silently regress it.
 //! - **No egress by default**: [`runner_protocol::NetworkPolicy::None`] → `--network none`.
-//!   [`runner_protocol::NetworkPolicy::Allowlist`] is not enforced yet (no egress proxy exists) —
-//!   treated as `--network none` too, which is strictly *more* restrictive than requested, never
-//!   less. [`runner_protocol::NetworkPolicy::Unrestricted`] is only reachable for
+//!   [`runner_protocol::NetworkPolicy::Allowlist`] is enforced by `egress-proxy`: the container joins a
+//!   per-job `--internal` Docker network (no route out) whose only reachable peer is a CONNECT proxy on
+//!   the host side, which allows exactly the listed `host[:port]` (default 443), denies everything
+//!   else, refuses names that resolve to private addresses unless the operator set
+//!   [`EgressConfig::allow_private`], and logs every decision. `HTTPS_PROXY` points at it. An empty
+//!   list is `--network none`. [`runner_protocol::NetworkPolicy::Unrestricted`] is only reachable for
 //!   [`runner_protocol::TrustClass::Trusted`] jobs — `runner_protocol::JobSpec::validate` already
 //!   refuses it on an untrusted job before this crate ever sees the spec.
 //!
@@ -37,11 +40,14 @@
 //!
 //! ## What's not here yet
 //!
-//! No `Allowlist` network enforcement (no egress proxy exists — see
-//! above). No cgroup memory/OOM telemetry (rustwide has this; not adapted here, a real gap for
+//! No plain-HTTP proxying (the proxy is CONNECT-only, so an `http://` URL is refused; use
+//! https). Proxy decisions go to `tracing`, not yet to iotaDB. No cgroup memory/OOM telemetry (rustwide has this; not adapted here, a real gap for
 //! `log-stream`/observability work to pick up later).
 
 mod docker_cli;
+mod egress;
+
+pub use egress::EgressConfig;
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -50,6 +56,8 @@ use runner_protocol::{JobLease, JobOutcome, JobResult};
 
 struct ContainerHandle {
     container_id: String,
+    /// The job's egress proxy and network, torn down after the container. `None` unless `Allowlist`.
+    egress: std::sync::Mutex<Option<egress::EgressGuard>>,
     timeout: Option<std::time::Duration>,
     command: Vec<String>,
     /// The checked-out source. Held so the directory lives exactly as long as the container and
@@ -67,12 +75,21 @@ async fn checkout_workspace(job: &runner_protocol::JobSpec) -> Result<Option<tem
 }
 
 #[derive(Default)]
-pub struct OciExecutor;
+pub struct OciExecutor {
+    egress: EgressConfig,
+}
 
 impl OciExecutor {
     #[must_use]
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// Operator egress settings for `NetworkPolicy::Allowlist` jobs.
+    #[must_use]
+    pub fn with_egress(mut self, egress: EgressConfig) -> Self {
+        self.egress = egress;
+        self
     }
 }
 
@@ -90,11 +107,26 @@ impl Executor for OciExecutor {
 
         let workspace = checkout_workspace(&lease.job).await?;
 
-        let container_id = docker_cli::create_and_start(&lease.job, workspace.as_ref().map(tempfile::TempDir::path))
-            .await
-            .map_err(|e| ExecutorError::PrepareFailed(e.to_string()))?;
+        let guard = match &lease.job.network {
+            runner_protocol::NetworkPolicy::Allowlist { hosts } if !hosts.is_empty() => {
+                Some(egress::EgressGuard::start(lease.job.job_id, hosts, &self.egress).await?)
+            }
+            _ => None,
+        };
+        let attach = guard.as_ref().map(egress::EgressGuard::attach);
+
+        let container_id = match docker_cli::create_and_start(&lease.job, workspace.as_ref().map(tempfile::TempDir::path), attach.as_ref()).await {
+            Ok(id) => id,
+            Err(e) => {
+                if let Some(g) = guard {
+                    let _ = g.stop().await;
+                }
+                return Err(ExecutorError::PrepareFailed(e.to_string()));
+            }
+        };
 
         let handle = ContainerHandle {
+            egress: std::sync::Mutex::new(guard),
             container_id,
             timeout: lease.job.timeout_secs.map(std::time::Duration::from_secs),
             command: lease.job.command.clone(),
@@ -129,9 +161,12 @@ impl Executor for OciExecutor {
 
     async fn cleanup(&self, prepared: PreparedJob) -> Result<(), ExecutorError> {
         let handle = prepared.state::<ContainerHandle>();
-        docker_cli::remove(&handle.container_id)
-            .await
-            .map_err(|e| ExecutorError::CleanupFailed(e.to_string()))
+        let removed = docker_cli::remove(&handle.container_id).await.map_err(|e| ExecutorError::CleanupFailed(e.to_string()));
+        let guard = handle.egress.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(g) = guard {
+            g.stop().await?;
+        }
+        removed
     }
 }
 
@@ -279,5 +314,131 @@ mod tests {
     #[test]
     fn kind_is_oci() {
         assert_eq!(OciExecutor::new().kind(), "oci");
+    }
+
+    // ---- Allowlist egress, against the live Docker daemon: a real internal network and a real proxy ----
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// A TCP echo server on the host; `hits` counts accepted connections so a denial can be proven
+    /// to have never reached it.
+    async fn echo() -> (u16, Arc<AtomicUsize>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h = hits.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let Ok((mut s, _)) = l.accept().await else { return };
+                h.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut b = [0u8; 256];
+                    while let Ok(n) = s.read(&mut b).await {
+                        if n == 0 || s.write_all(&b[..n]).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, hits)
+    }
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<egress_proxy::ConnectionEvent>>);
+    impl egress_proxy::ConnectionLog for Recorder {
+        fn record(&self, e: &egress_proxy::ConnectionEvent) {
+            self.0.lock().unwrap().push(e.clone());
+        }
+    }
+
+    /// Run `script` in an Alpine container whose network is `Allowlist{hosts}`; returns (stdout, exit code).
+    async fn run_allowlisted(hosts: &[String], log: Arc<Recorder>, script: &str) -> (String, i32) {
+        let executor = OciExecutor::new().with_egress(EgressConfig { allow_private: true, log: Some(log) });
+        let mut lease = lease_running(vec!["sh", "-c", script]);
+        lease.job.network = NetworkPolicy::Allowlist { hosts: hosts.to_vec() };
+        let sink = CollectingSink::new();
+        let prepared = executor.prepare(&lease).await.expect("prepare");
+        let result = executor.run(&prepared, &sink).await.expect("run");
+        executor.cleanup(prepared).await.expect("cleanup");
+        let code = match result.outcome {
+            JobOutcome::Succeeded => 0,
+            JobOutcome::Failed { exit_code } => exit_code,
+            other => panic!("{other:?}"),
+        };
+        (sink.stdout_text(), code)
+    }
+
+    /// `CONNECT <target>` through the job's own HTTPS_PROXY, then send `ping`.
+    fn via_proxy(target: &str) -> String {
+        format!(
+            "p=${{HTTPS_PROXY#http://}}; h=${{p%:*}}; q=${{p#*:}}; printf 'CONNECT {target} HTTP/1.1\\r\\n\\r\\nping' | nc -w 3 $h $q"
+        )
+    }
+
+    #[tokio::test]
+    async fn an_allowlisted_host_is_reachable_through_the_proxy_and_the_decision_is_logged() {
+        let (port, hits) = echo().await;
+        let target = format!("127.0.0.1:{port}");
+        let log = Arc::new(Recorder::default());
+        let (out, _) = run_allowlisted(std::slice::from_ref(&target), log.clone(), &via_proxy(&target)).await;
+        assert!(out.contains("200"), "got: {out}");
+        assert!(out.contains("ping"), "the tunnel carried the bytes: {out}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let ev = log.0.lock().unwrap();
+        assert!(ev.iter().any(|e| e.decision == egress_proxy::Decision::Allowed && e.target == target));
+    }
+
+    // Negative controls for the case above: same container, same proxy, a destination not listed.
+    #[tokio::test]
+    async fn a_host_not_on_the_allowlist_is_refused_and_never_dialled() {
+        let (port, hits) = echo().await;
+        let target = format!("127.0.0.1:{port}");
+        let log = Arc::new(Recorder::default());
+        let (out, _) = run_allowlisted(&["only.example:443".to_string()], log.clone(), &via_proxy(&target)).await;
+        assert!(out.contains("403"), "got: {out}");
+        assert!(!out.contains("ping"));
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "the denied target must never be dialled");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let ev = log.0.lock().unwrap();
+        assert!(ev.iter().any(|e| e.decision == egress_proxy::Decision::Denied(egress_proxy::DenyReason::NotAllowlisted)));
+    }
+
+    #[tokio::test]
+    async fn bypassing_the_proxy_has_no_route() {
+        // An allowlist job still has no direct route: a raw connect to a public address fails.
+        let log = Arc::new(Recorder::default());
+        let (out, code) = run_allowlisted(&["only.example:443".to_string()], log, "nc -w 3 1.1.1.1 443 && echo CONNECTED || echo BLOCKED").await;
+        assert!(out.contains("BLOCKED") && !out.contains("CONNECTED"), "code {code}, got: {out}");
+    }
+
+    #[tokio::test]
+    async fn cleanup_removes_the_network_and_stops_the_proxy() {
+        let executor = OciExecutor::new();
+        let mut lease = lease_running(vec!["true"]);
+        let name = format!("lore-job-{}", lease.job.job_id);
+        lease.job.network = NetworkPolicy::Allowlist { hosts: vec!["only.example".to_string()] };
+        let prepared = executor.prepare(&lease).await.expect("prepare");
+        let listed = |n: &str| {
+            let out = std::process::Command::new("docker").args(["network", "ls", "--filter", &format!("name={n}"), "-q"]).output().unwrap();
+            !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+        };
+        assert!(listed(&name), "the per-job network exists while the job lives");
+        executor.cleanup(prepared).await.expect("cleanup");
+        assert!(!listed(&name), "and is gone after cleanup");
+    }
+
+    #[tokio::test]
+    async fn an_invalid_allowlist_entry_fails_the_job_before_any_network_is_made() {
+        let executor = OciExecutor::new();
+        let mut lease = lease_running(vec!["true"]);
+        lease.job.network = NetworkPolicy::Allowlist { hosts: vec!["*.example.com".to_string()] };
+        match executor.prepare(&lease).await {
+            Err(e) => assert!(matches!(e, ExecutorError::InvalidSpec(_)), "{e:?}"),
+            Ok(_) => panic!("a wildcard entry must be refused"),
+        }
     }
 }
