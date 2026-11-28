@@ -20,6 +20,9 @@
 
 pub use runner_protocol;
 
+mod transport;
+pub use transport::{IotadbPort, ENV_ADDR, ENV_IMAGE, ENV_KEY_FILE, ENV_QUEUE, ENV_REPO_URL, ENV_SWITCH};
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,6 +44,8 @@ pub enum RunnerError {
     InvalidJob(#[from] runner_protocol::JobSpecError),
     #[error("transport: {0}")]
     Transport(String),
+    #[error("remote runner configuration: {0}")]
+    Config(String),
 }
 
 /// How a job reaches a runner and how its result comes back. roadrunner's queue client implements it.

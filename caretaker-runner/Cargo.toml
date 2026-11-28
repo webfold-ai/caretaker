@@ -9,14 +9,19 @@ publish = false
 
 [dependencies]
 caretaker-domain = { path = "../caretaker-domain" }
-# roadrunner is a service plus client libraries (webfold-ai/roadrunner README). runner-protocol is the
-# typed wire format and has no git dependencies of its own. branch, not rev: it floats and Cargo.lock
-# holds the commit (AGENTS.md, pin order 2; roadrunner has no tags yet).
-runner-protocol = { git = "https://github.com/webfold-ai/roadrunner", branch = "master" }
+# roadrunner is a service plus client libraries (webfold-ai/roadrunner README). Both crates MUST name the
+# identical source so Cargo resolves one copy of `JobSpec`.
+# TEMPORARY: the branch below is the open roadrunner PR that makes lease-client-iotadb build (#7 then
+# the lease-client PR). Re-pin both lines to `branch = "master"` once those merge: a work branch reads
+# as stale to the Pins gate. Cargo.lock holds the commit.
+runner-protocol = { git = "https://github.com/webfold-ai/roadrunner", branch = "yokoszn/lease-client-resp-queue" }
+runner-core = { git = "https://github.com/webfold-ai/roadrunner", branch = "yokoszn/lease-client-resp-queue" }
+lease-client-iotadb = { git = "https://github.com/webfold-ai/roadrunner", branch = "yokoszn/lease-client-resp-queue" }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
+tempfile = "3"
 chrono = { workspace = true }
