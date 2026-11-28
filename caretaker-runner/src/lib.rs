@@ -134,7 +134,6 @@ impl RemoteRunner {
         self
     }
 
-    #[must_use]
     /// Resolve crates from a private registry: its index URL goes into the job env and egress is
     /// allowlisted to its host. A token is never put in the job (see [`Registry`]).
     #[must_use]
@@ -144,6 +143,7 @@ impl RemoteRunner {
         self
     }
 
+    #[must_use]
     pub fn with_wait(mut self, wait: Duration) -> Self {
         self.wait = wait;
         self
