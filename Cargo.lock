@@ -1059,6 +1059,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "caretaker-runner"
+version = "0.4.0"
+dependencies = [
+ "async-trait",
+ "caretaker-domain",
+ "chrono",
+ "runner-protocol",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "caretaker-spbench"
 version = "0.1.0"
 dependencies = [
@@ -1082,6 +1095,7 @@ dependencies = [
  "caretaker-datasource",
  "caretaker-domain",
  "caretaker-gates",
+ "caretaker-runner",
  "chrono",
  "hex",
  "once_cell",
@@ -4531,6 +4545,22 @@ dependencies = [
  "spki",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "runner-protocol"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/roadrunner?branch=master#cf00c10e4a377c7f8bb3be79c4f417ab9e86088f"
+dependencies = [
+ "chrono",
+ "hex",
+ "hmac 0.12.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
