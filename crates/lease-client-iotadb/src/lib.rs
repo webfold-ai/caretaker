@@ -1,100 +1,84 @@
-//! `lease-client-iotadb` — a [`runner_core::LeaseClient`] backed by iotadb's real, tested
-//! Temporal-equivalent workflow engine (`iotadb::workflow`), exposed over `iotadb`'s existing
-//! RESP2 wire via the `WF*` commands (`WFSTART`/`WFSIGNAL`/`WFPOLLWFTASK`/`WFCOMPLETEWFTASK`/
-//! `WFPOLLACTIVITY`/`WFCOMPLETEACTIVITY`/`WFFAILACTIVITY`/`WFQUERY`/`WFDESCRIBE`).
+//! `lease-client-iotadb`: a [`runner_core::LeaseClient`] over the commands iotadb's RESP2 face
+//! actually serves (`SET`/`GET`/`DEL`/`RPUSH`/`BLPOP`). It does **not** link the iotadb crate.
 //!
-//! ## Why this replaced the original BRPOP + SET-NX-EX protocol
+//! ## Why this is not the `WF*` workflow protocol
 //!
-//! The first version of this crate hand-rolled a lease protocol on top of iotadb's plain list/
-//! string commands: `BRPOP` as a hint, `SET <key> <runner_id> NX EX <ttl>` as the atomic claim
-//! arbiter. `iotadb::workflow::api::Service::poll_activity_task`/`respond_activity_task_completed`
-//! already give exactly-once dispatch via the engine's own `VecDeque` pop, guarded by the
-//! engine's own mutex — there is no separate claim step, TTL, or renewal loop to get right.
+//! An earlier version of this crate spoke `WFSTART`/`WFPOLLWFTASK`/... to iotadb and
+//! serialised `iotadb::workflow` types. iotadb's RESP face has never served those commands (not at
+//! the pinned rev and not on `main`: `src/resp.rs` has no `WF*`; the workflow engine is an
+//! in-process `Service` only), so that client could not compile and, if it had, had no server to
+//! talk to. This is the plain list-and-string protocol instead.
 //!
-//! ## The model: one pipeline run is one Workflow, one step is one Activity
+//! ## Protocol
 //!
-//! A "job" and a "pipeline run" are the same thing here: an ordered `Vec<JobSpec>` of one or more
-//! steps, executed strictly in sequence — the next step is only scheduled once the previous one's
-//! `ActivityTaskCompleted` appears in history, and a step that fails (`ActivityTaskFailed`) stops
-//! the run rather than continuing (real CI semantics: don't run step 3 if step 2 failed).
-//! [`IotadbLeaseClient::submit_job`] is the single-step case; [`IotadbLeaseClient::submit_pipeline`]
-//! is the general one — `submit_job` is defined in terms of it, not the other way around.
+//! - **submit** ([`IotadbLeaseClient::submit_job`]): `SET {job_key_prefix}{job_id} <signed JobSpec> PX ttl`,
+//!   then `RPUSH {queue_key_prefix}{task_queue} <job_id>`. The spec is written first, so a worker
+//!   never pops an id whose spec is missing.
+//! - **claim** ([`LeaseClient::poll_lease`]): `BLPOP queue <poll_block_secs>`. iotadb pops and
+//!   journals under its list lock, so exactly one worker receives an id. The worker then `GET`s the
+//!   spec, verifies the HMAC, and returns a [`JobLease`].
+//! - **result** ([`LeaseClient::report_result`]): `SET {result_key_prefix}{job_id} <signed JobResult> PX ttl`,
+//!   then `DEL` of the job key.
+//! - **await** ([`IotadbLeaseClient::await_result`]): the producer polls `GET` of its own run's result
+//!   key, verifies the HMAC, and returns it.
 //!
-//! `iotadb::workflow`'s `Event`/`Command` types are a faithful re-derivation of Temporal's *state
-//! machine* shapes — they carry no arbitrary payload (an `Event` is `{event_id, kind, ref_id,
-//! timer_id}`; `Command::ScheduleActivity` carries no fields at all). A step's `JobSpec` doesn't
-//! fit inside that state machine, so it rides alongside it as ordinary signed iotadb keys:
-//! - `{pipeline_key_prefix}{wf_id}` → the signed, full `Vec<JobSpec>` for the run, written once at
-//!   submission.
-//! - `{step_key_prefix}{wf_id}` → the signed `JobSpec` for whichever step is *currently* scheduled,
-//!   overwritten by [`Self::drive_one_workflow_task`] each time it decides to schedule the next
-//!   step. Safe to overwrite rather than key per-step: this model never has more than one activity
-//!   in flight per workflow, so there is exactly one live value at any time.
+//! ## Delivery guarantee (read this)
 //!
-//! This is the same "large payload sidecar, small reference in the durable log" pattern real
-//! Temporal uses via its data converters/remote codecs — not a workaround, the standard shape.
+//! **At most once.** A worker that pops an id and then dies loses that job: there is no claim TTL,
+//! no re-offer and no reaper. The producer's [`IotadbLeaseClient::await_result`] then times out,
+//! which a caller must treat as a failure (never a pass) and may resubmit. The job key expires after
+//! `job_ttl`, so a lost job leaves no permanent garbage. A reaper that re-offers expired claims is a
+//! named follow-up, not built here.
 //!
-//! Because the workflow logic here (schedule the next step, or fail, or finish) is trivial and
-//! deterministic — a pure function of history plus the step list, see [`decide_next`] — this crate
-//! plays *both* Temporal roles in one process rather than needing a separate workflow-worker:
-//! [`IotadbLeaseClient::poll_lease`] first drives at most one pending workflow decision before
-//! polling for an activity task to hand back to [`runner_core::Daemon`] as a [`JobLease`].
-//!
-//! ## What's v1 here, named plainly
-//!
-//! - **One shared task queue, not capability-routed** — a real per-executor-kind or per-tenant
-//!   queue scheme is a deliberate follow-up.
-//! - **A fresh TCP connection per operation**, not pooled — a real, valid future optimization, not
-//!   a correctness requirement right now.
-//! - **`in_flight`'s job-id → `(wf_id, scheduled_id)` map is in-memory, not durable.** A crash
-//!   mid-job loses that mapping — but so does `Daemon`'s own `JoinSet` of running tasks; a crash
-//!   already loses in-flight work regardless of this map, so it adds no new failure mode.
-//! - **No signal/cancel/timeout support** — `iotadb::workflow`'s `Command`/`EventType` already
-//!   model timers and cancellation; wiring them up (e.g. a per-step timeout as a workflow timer)
-//!   is a real, named follow-up, not built here.
-//! - **No branching/parallel steps** — strictly sequential, matching a `PipelineSpec.steps`
-//!   ordered list. Fan-out/fan-in is a different, harder decision function, not attempted here.
+//! ## Other v1 limits
+//! - One queue per `task_queue` name; routing by executor kind is the caller's choice of queue.
+//! - A fresh TCP connection per operation (no pooling).
+//! - No cancel and no multi-step pipelines (the old `submit_pipeline` was never runnable).
+//! - `BLPOP`'s timeout must be a whole number of seconds `>= 1`: iotadb reads it as an integer and
+//!   treats `0` (or an unparseable value) as "wait forever".
 
 mod resp_client;
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use resp_client::{RespConnection, RespReply, RespScalar};
 use runner_core::{LeaseClient, LeaseClientError};
-use runner_protocol::{envelope, JobId, JobLease, JobOutcome, JobResult, JobSpec, LeaseId, RunnerCapabilities};
-use iotadb::workflow::replay::{Event, EventType};
-use iotadb::workflow::Command;
+use runner_protocol::{envelope, JobId, JobLease, JobResult, JobSpec, LeaseId, RunnerCapabilities};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct IotadbConfig {
     /// `host:port` iotadb's RESP face is listening on.
     pub addr: String,
-    /// The Temporal task queue this daemon serves — both the workflow decisions it drives and
-    /// the activity (step) tasks it executes come from this one queue.
+    /// The queue this client serves (worker) or submits to (producer).
     pub task_queue: String,
-    /// Prefix for the full step-list sidecar key: the real key is `{pipeline_key_prefix}{wf_id}`.
-    pub pipeline_key_prefix: String,
-    /// Prefix for the currently-scheduled-step sidecar key: `{step_key_prefix}{wf_id}`.
-    pub step_key_prefix: String,
-    /// A plain list every completed [`JobResult`] is also `RPUSH`ed onto, purely for manual
-    /// visibility (`examples/peek_results.rs`) — `iotadb::workflow`'s durable log, queryable via
-    /// `WFQUERY`/`WFDESCRIBE`, is the actual source of truth, not this list.
-    pub results_key: String,
-    /// Prefix for the keyed-by-run result sidecar: `{result_key_prefix}{wf_id}` holds the signed
-    /// [`JobResult`] for a specific run, overwritten each time [`Self::report_result`] resolves
-    /// one — unlike `results_key`'s shared list, this is safe for a producer to poll for *its own*
-    /// run's result without racing other concurrent consumers. See [`Self::await_result`].
+    /// Prefix of the list key holding queued job ids: `{queue_key_prefix}{task_queue}`.
+    pub queue_key_prefix: String,
+    /// Prefix of the key holding a queued job's signed spec: `{job_key_prefix}{job_id}`.
+    pub job_key_prefix: String,
+    /// Prefix of the key holding a run's signed result: `{result_key_prefix}{job_id}`.
     pub result_key_prefix: String,
-    /// HMAC-SHA256 key used to sign the sidecar keys and outgoing results, and verify incoming
-    /// step specs.
+    /// HMAC-SHA256 key that signs specs and results and verifies them on the way back.
     pub signing_key: Vec<u8>,
-    /// Per-RESP-round-trip network timeout. `WF*` commands never block server-side (unlike the
-    /// old `BRPOP`-based protocol) — this is a safety net against a hung connection, not a
-    /// polling-cadence parameter; `Daemon`'s own tick interval provides the polling cadence.
+    /// Network timeout per RESP round trip, excluding the `BLPOP` block.
     pub request_timeout: Duration,
+    /// How long `poll_lease` blocks in `BLPOP`. Whole seconds, at least 1 (see the crate doc).
+    pub poll_block_secs: u64,
+    /// How long a spec or a result stays in iotadb before it expires.
+    pub job_ttl: Duration,
+}
+
+// The key never appears in `Debug` output, so a `{:?}` of a config in a log or a span is safe.
+impl std::fmt::Debug for IotadbConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IotadbConfig")
+            .field("addr", &self.addr)
+            .field("task_queue", &self.task_queue)
+            .field("signing_key", &"<redacted>")
+            .finish_non_exhaustive()
+    }
 }
 
 impl IotadbConfig {
@@ -103,275 +87,134 @@ impl IotadbConfig {
         Self {
             addr: addr.into(),
             task_queue: task_queue.into(),
-            pipeline_key_prefix: "lore:pipeline:".to_string(),
-            step_key_prefix: "lore:step:".to_string(),
-            results_key: "lore:results".to_string(),
+            queue_key_prefix: "lore:queue:".to_string(),
+            job_key_prefix: "lore:job:".to_string(),
             result_key_prefix: "lore:result:".to_string(),
             signing_key,
             request_timeout: Duration::from_secs(5),
+            poll_block_secs: 1,
+            job_ttl: Duration::from_secs(24 * 3600),
         }
     }
-}
 
-/// What a pending pipeline run's execution history says to do next — a pure function of the
-/// history plus how many steps the run has in total. See [`decide_next`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Decision {
-    /// Schedule step `index` (0-based) — nothing has scheduled it yet.
-    ScheduleStep(usize),
-    /// The most recently scheduled step hasn't resolved (completed or failed) yet — nothing to
-    /// decide this wake; wait for the next one (an activity completion/failure).
-    WaitForActivity,
-    /// Every step has completed in order — close the run successfully.
-    CompleteWorkflow,
-    /// The most recently scheduled step failed — stop, do not schedule the next step.
-    FailWorkflow,
-}
-
-/// The whole "workflow" for a pipeline run, decided purely from its history and step count:
-/// schedule the next unscheduled step; wait if the current one is still pending; fail the run the
-/// moment a step fails; complete once every step has succeeded. Pure and deterministic —
-/// Temporal's own replay-safety requirement — which is exactly why running it inline in the same
-/// process that also executes activities is safe here.
-fn decide_next(history: &[Event], step_count: usize) -> Decision {
-    let scheduled: Vec<&Event> = history.iter().filter(|e| e.kind == EventType::ActivityTaskScheduled).collect();
-    let Some(last_scheduled) = scheduled.last() else {
-        return if step_count > 0 { Decision::ScheduleStep(0) } else { Decision::CompleteWorkflow };
-    };
-    let resolution = history
-        .iter()
-        .find(|e| e.ref_id == last_scheduled.event_id && matches!(e.kind, EventType::ActivityTaskCompleted | EventType::ActivityTaskFailed));
-    match resolution {
-        None => Decision::WaitForActivity,
-        Some(e) if e.kind == EventType::ActivityTaskFailed => Decision::FailWorkflow,
-        Some(_) => {
-            let n_scheduled = scheduled.len();
-            if n_scheduled < step_count {
-                Decision::ScheduleStep(n_scheduled)
-            } else {
-                Decision::CompleteWorkflow
-            }
-        }
+    fn queue_key(&self) -> String {
+        format!("{}{}", self.queue_key_prefix, self.task_queue)
     }
 }
 
 pub struct IotadbLeaseClient {
     cfg: IotadbConfig,
-    /// `job_id` (a step's own id, not the workflow/run id) → `(wf_id, scheduled_id)`, so
-    /// [`Self::report_result`] knows which run and which activity within it to resolve. See the
-    /// crate doc's "what's v1" section for why in-memory-only is fine here.
-    in_flight: StdMutex<HashMap<JobId, (String, i64)>>,
+    /// Jobs this worker has claimed and not yet reported. In memory only: see the delivery guarantee.
+    in_flight: StdMutex<HashSet<JobId>>,
 }
 
 impl IotadbLeaseClient {
     #[must_use]
     pub fn new(cfg: IotadbConfig) -> Self {
-        Self { cfg, in_flight: StdMutex::new(HashMap::new()) }
+        Self { cfg, in_flight: StdMutex::new(HashSet::new()) }
     }
 
-    async fn connect(&self) -> Result<RespConnection, LeaseClientError> {
-        RespConnection::connect(&self.cfg.addr).await.map_err(|e| LeaseClientError::Request(format!("iotadb connect: {e}")))
+    async fn call(&self, args: &[&[u8]], timeout: Duration, what: &str) -> Result<RespReply, LeaseClientError> {
+        let mut conn = RespConnection::connect(&self.cfg.addr)
+            .await
+            .map_err(|e| LeaseClientError::Request(format!("iotadb connect: {e}")))?;
+        conn.command(args, timeout).await.map_err(|e| LeaseClientError::Request(format!("iotadb {what}: {e}")))
     }
 
-    /// Start a single-step run: exactly [`Self::submit_pipeline`] with one step, but keeping the
-    /// step's own `job_id` as the workflow id too — a convenient, natural identity for the common
-    /// case where a "job" and a "run" are the same thing.
+    fn ttl_ms(&self) -> String {
+        self.cfg.job_ttl.as_millis().max(1).to_string()
+    }
+
+    fn sign<T: serde::Serialize>(&self, payload: T, what: &str) -> Result<Vec<u8>, LeaseClientError> {
+        let signed = envelope::sign(payload, &self.cfg.signing_key)
+            .map_err(|e| LeaseClientError::Request(format!("failed to sign {what}: {e}")))?;
+        serde_json::to_vec(&signed).map_err(|e| LeaseClientError::Request(format!("failed to serialize {what}: {e}")))
+    }
+
+    /// Queue one job. The run id is the job id; pass it to [`Self::await_result`].
     pub async fn submit_job(&self, spec: &JobSpec) -> Result<(), LeaseClientError> {
-        self.submit_pipeline_with_id(&spec.job_id.to_string(), &[spec.clone()]).await
+        spec.validate().map_err(|e| LeaseClientError::Request(format!("invalid job: {e}")))?;
+        let id = spec.job_id.to_string();
+        let bytes = self.sign(spec.clone(), "job spec")?;
+        let job_key = format!("{}{}", self.cfg.job_key_prefix, id);
+        self.call(&[b"SET", job_key.as_bytes(), &bytes, b"PX", self.ttl_ms().as_bytes()], self.cfg.request_timeout, "set job").await?;
+        self.call(&[b"RPUSH", self.cfg.queue_key().as_bytes(), id.as_bytes()], self.cfg.request_timeout, "rpush queue").await?;
+        Ok(())
     }
 
-    /// Start a multi-step pipeline run: sign and store the full step list, then `WFSTART` a fresh
-    /// workflow on this client's task queue. Returns the new run's workflow id. Steps execute
-    /// strictly in order; a failed step stops the run — see [`decide_next`].
-    pub async fn submit_pipeline(&self, steps: &[JobSpec]) -> Result<String, LeaseClientError> {
-        if steps.is_empty() {
-            return Err(LeaseClientError::Request("submit_pipeline requires at least one step".to_string()));
+    /// Poll for one run's result (the job id string), verified, until it appears or `timeout` passes.
+    pub async fn await_result(&self, run_id: &str, poll_interval: Duration, timeout: Duration) -> Result<JobResult, AwaitResultError> {
+        let result_key = format!("{}{}", self.cfg.result_key_prefix, run_id);
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let RespReply::Bulk(Some(bytes)) = self.call(&[b"GET", result_key.as_bytes()], self.cfg.request_timeout, "get result").await? {
+                let signed: envelope::SignedEnvelope<JobResult> = serde_json::from_slice(&bytes)
+                    .map_err(|e| LeaseClientError::MalformedResponse(format!("result parse: {e}")))?;
+                envelope::verify(&signed, &self.cfg.signing_key)
+                    .map_err(|_| LeaseClientError::MalformedResponse(format!("result signature invalid for run {run_id}")))?;
+                return Ok(signed.payload);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(AwaitResultError::TimedOut(run_id.to_string()));
+            }
+            tokio::time::sleep(poll_interval).await;
         }
-        let wf_id = JobId::new().to_string();
-        self.submit_pipeline_with_id(&wf_id, steps).await?;
-        Ok(wf_id)
-    }
-
-    async fn submit_pipeline_with_id(&self, wf_id: &str, steps: &[JobSpec]) -> Result<(), LeaseClientError> {
-        let signed = envelope::sign(steps.to_vec(), &self.cfg.signing_key)
-            .map_err(|e| LeaseClientError::Request(format!("failed to sign pipeline steps: {e}")))?;
-        let bytes = serde_json::to_vec(&signed).map_err(|e| LeaseClientError::Request(format!("failed to serialize pipeline steps: {e}")))?;
-        let pipeline_key = format!("{}{}", self.cfg.pipeline_key_prefix, wf_id);
-
-        let mut conn = self.connect().await?;
-        conn.command(&[b"SET", pipeline_key.as_bytes(), &bytes], self.cfg.request_timeout)
-            .await
-            .map_err(|e| LeaseClientError::Request(format!("iotadb set pipeline steps: {e}")))?;
-
-        let mut conn = self.connect().await?;
-        conn.command(&[b"WFSTART", wf_id.as_bytes(), self.cfg.task_queue.as_bytes()], self.cfg.request_timeout)
-            .await
-            .map_err(|e| LeaseClientError::Request(format!("iotadb wfstart: {e}")))?;
-        Ok(())
-    }
-
-    async fn fetch_pipeline_steps(&self, wf_id: &str) -> Result<Vec<JobSpec>, LeaseClientError> {
-        let pipeline_key = format!("{}{}", self.cfg.pipeline_key_prefix, wf_id);
-        let mut conn = self.connect().await?;
-        let reply = conn
-            .command(&[b"GET", pipeline_key.as_bytes()], self.cfg.request_timeout)
-            .await
-            .map_err(|e| LeaseClientError::Request(format!("iotadb get pipeline steps: {e}")))?;
-        let RespReply::Bulk(Some(bytes)) = reply else {
-            return Err(LeaseClientError::MalformedResponse(format!("pipeline step-list sidecar missing for workflow {wf_id}")));
-        };
-        let signed: envelope::SignedEnvelope<Vec<JobSpec>> = serde_json::from_slice(&bytes)
-            .map_err(|e| LeaseClientError::MalformedResponse(format!("pipeline steps parse: {e}")))?;
-        envelope::verify(&signed, &self.cfg.signing_key)
-            .map_err(|_| LeaseClientError::MalformedResponse(format!("pipeline steps signature invalid for workflow {wf_id}")))?;
-        Ok(signed.payload)
-    }
-
-    /// Drive at most one pending workflow decision on this client's task queue — the trivial
-    /// "workflow worker" half described in the crate doc. Non-blocking: `WFPOLLWFTASK` returns
-    /// immediately whether or not anything is due, so this is safe to call on every
-    /// [`Self::poll_lease`] without adding latency when there's nothing to decide.
-    async fn drive_one_workflow_task(&self) -> Result<(), LeaseClientError> {
-        let mut conn = self.connect().await?;
-        let reply = conn
-            .command(&[b"WFPOLLWFTASK", self.cfg.task_queue.as_bytes()], self.cfg.request_timeout)
-            .await
-            .map_err(|e| LeaseClientError::Request(format!("iotadb wfpollwftask: {e}")))?;
-
-        let (wf_id, history_bytes) = match reply {
-            RespReply::Bulk(None) => return Ok(()),
-            RespReply::Array(Some(items)) => {
-                let mut it = items.into_iter();
-                let (Some(RespScalar::Bulk(Some(wf_id))), Some(RespScalar::Bulk(Some(history)))) = (it.next(), it.next()) else {
-                    return Err(LeaseClientError::MalformedResponse("WFPOLLWFTASK reply missing wf_id/history".to_string()));
-                };
-                (wf_id, history)
-            }
-            other => return Err(LeaseClientError::MalformedResponse(format!("unexpected WFPOLLWFTASK reply: {other:?}"))),
-        };
-        let wf_id_str = String::from_utf8(wf_id.clone()).map_err(|e| LeaseClientError::MalformedResponse(format!("wf_id not utf8: {e}")))?;
-
-        let history: Vec<Event> = serde_json::from_slice(&history_bytes)
-            .map_err(|e| LeaseClientError::MalformedResponse(format!("workflow history parse: {e}")))?;
-        let steps = self.fetch_pipeline_steps(&wf_id_str).await?;
-
-        let commands = match decide_next(&history, steps.len()) {
-            Decision::WaitForActivity => return Ok(()),
-            Decision::FailWorkflow => vec![Command::FailWorkflow],
-            Decision::CompleteWorkflow => vec![Command::CompleteWorkflow],
-            Decision::ScheduleStep(index) => {
-                let step_key = format!("{}{}", self.cfg.step_key_prefix, wf_id_str);
-                let signed = envelope::sign(steps[index].clone(), &self.cfg.signing_key)
-                    .map_err(|e| LeaseClientError::Request(format!("failed to sign current step: {e}")))?;
-                let bytes = serde_json::to_vec(&signed).map_err(|e| LeaseClientError::Request(format!("failed to serialize current step: {e}")))?;
-                let mut conn = self.connect().await?;
-                conn.command(&[b"SET", step_key.as_bytes(), &bytes], self.cfg.request_timeout)
-                    .await
-                    .map_err(|e| LeaseClientError::Request(format!("iotadb set current step: {e}")))?;
-                vec![Command::ScheduleActivity]
-            }
-        };
-        let commands_json = serde_json::to_vec(&commands).map_err(|e| LeaseClientError::Request(format!("commands serialize: {e}")))?;
-
-        let mut conn = self.connect().await?;
-        conn.command(&[b"WFCOMPLETEWFTASK", &wf_id, &commands_json], self.cfg.request_timeout)
-            .await
-            .map_err(|e| LeaseClientError::Request(format!("iotadb wfcompletewftask: {e}")))?;
-        Ok(())
     }
 }
 
 #[async_trait]
 impl LeaseClient for IotadbLeaseClient {
     async fn poll_lease(&self, capabilities: &RunnerCapabilities) -> Result<Option<JobLease>, LeaseClientError> {
-        self.drive_one_workflow_task().await?;
-
-        let mut conn = self.connect().await?;
-        let reply = conn
-            .command(&[b"WFPOLLACTIVITY", self.cfg.task_queue.as_bytes()], self.cfg.request_timeout)
-            .await
-            .map_err(|e| LeaseClientError::Request(format!("iotadb wfpollactivity: {e}")))?;
-
-        let (wf_id, scheduled_id) = match reply {
-            RespReply::Bulk(None) => return Ok(None),
-            RespReply::Array(Some(items)) => {
-                let mut it = items.into_iter();
-                let (Some(RespScalar::Bulk(Some(wf_id))), Some(RespScalar::Integer(scheduled_id))) = (it.next(), it.next()) else {
-                    return Err(LeaseClientError::MalformedResponse("WFPOLLACTIVITY reply missing wf_id/scheduled_id".to_string()));
-                };
-                let wf_id = String::from_utf8(wf_id).map_err(|e| LeaseClientError::MalformedResponse(format!("wf_id not utf8: {e}")))?;
-                (wf_id, scheduled_id)
-            }
-            other => return Err(LeaseClientError::MalformedResponse(format!("unexpected WFPOLLACTIVITY reply: {other:?}"))),
+        let block = self.cfg.poll_block_secs.max(1).to_string();
+        let reply = self
+            .call(&[b"BLPOP", self.cfg.queue_key().as_bytes(), block.as_bytes()], self.cfg.request_timeout + Duration::from_secs(self.cfg.poll_block_secs.max(1)), "blpop queue")
+            .await?;
+        let id = match reply {
+            RespReply::Bulk(None) | RespReply::Array(None) => return Ok(None),
+            RespReply::Array(Some(items)) => match items.into_iter().nth(1) {
+                Some(RespScalar::Bulk(Some(id))) => String::from_utf8(id).map_err(|e| LeaseClientError::MalformedResponse(format!("job id not utf8: {e}")))?,
+                other => return Err(LeaseClientError::MalformedResponse(format!("BLPOP reply has no job id: {other:?}"))),
+            },
+            other => return Err(LeaseClientError::MalformedResponse(format!("unexpected BLPOP reply: {other:?}"))),
         };
-
-        let step_key = format!("{}{}", self.cfg.step_key_prefix, wf_id);
-        let mut conn = self.connect().await?;
-        let reply = conn
-            .command(&[b"GET", step_key.as_bytes()], self.cfg.request_timeout)
-            .await
-            .map_err(|e| LeaseClientError::Request(format!("iotadb get current step: {e}")))?;
-        let RespReply::Bulk(Some(bytes)) = reply else {
-            return Err(LeaseClientError::MalformedResponse(format!("current-step sidecar missing for workflow {wf_id}")));
+        let job_key = format!("{}{}", self.cfg.job_key_prefix, id);
+        let RespReply::Bulk(Some(bytes)) = self.call(&[b"GET", job_key.as_bytes()], self.cfg.request_timeout, "get job").await? else {
+            return Err(LeaseClientError::MalformedResponse(format!("job spec missing or expired for {id}")));
         };
-        let signed: envelope::SignedEnvelope<JobSpec> = serde_json::from_slice(&bytes)
-            .map_err(|e| LeaseClientError::MalformedResponse(format!("current step parse: {e}")))?;
-        envelope::verify(&signed, &self.cfg.signing_key)
-            .map_err(|_| LeaseClientError::MalformedResponse(format!("current step signature invalid for workflow {wf_id}")))?;
+        let signed: envelope::SignedEnvelope<JobSpec> =
+            serde_json::from_slice(&bytes).map_err(|e| LeaseClientError::MalformedResponse(format!("job spec parse: {e}")))?;
+        envelope::verify(&signed, &self.cfg.signing_key).map_err(|_| LeaseClientError::MalformedResponse(format!("job spec signature invalid for {id}")))?;
         let job = signed.payload;
-
-        self.in_flight.lock().unwrap().insert(job.job_id, (wf_id, scheduled_id));
-
+        if job.job_id.to_string() != id {
+            return Err(LeaseClientError::MalformedResponse(format!("job spec id mismatch for {id}")));
+        }
+        self.in_flight.lock().unwrap_or_else(|e| e.into_inner()).insert(job.job_id);
         let now = chrono::Utc::now();
         Ok(Some(JobLease {
             lease_id: LeaseId::new(),
             job,
             runner_id: capabilities.runner_id.clone(),
             granted_at: now,
-            // Vestigial under this model: the engine's own activity dispatch, not a client-side
-            // TTL, is what guarantees exactly-once delivery now. Populated because `JobLease`'s
-            // shape is shared with `executor-oci` and the rest of `runner-core`.
+            // The pop is the claim; there is no renewal. Populated because `JobLease` is shared.
             expires_at: now + chrono::Duration::hours(1),
         }))
     }
 
     async fn report_result(&self, result: &JobResult) -> Result<(), LeaseClientError> {
-        let Some((wf_id, scheduled_id)) = self.in_flight.lock().unwrap().remove(&result.job_id) else {
-            return Err(LeaseClientError::Request(format!(
-                "report_result for job {} has no tracked activity in this process -- poll_lease was never called for it here",
-                result.job_id
-            )));
-        };
-
-        let signed = envelope::sign(result.clone(), &self.cfg.signing_key)
-            .map_err(|e| LeaseClientError::Request(format!("failed to sign job result: {e}")))?;
-        let bytes = serde_json::to_vec(&signed).map_err(|e| LeaseClientError::Request(format!("failed to serialize signed result: {e}")))?;
-
-        // The shared visibility list (best-effort, any consumer may drain it)...
-        let mut conn = self.connect().await?;
-        conn.command(&[b"RPUSH", self.cfg.results_key.as_bytes(), &bytes], self.cfg.request_timeout)
-            .await
-            .map_err(|e| LeaseClientError::Request(format!("iotadb rpush results: {e}")))?;
-        // ...and the keyed-by-run sidecar a producer can safely poll for *this run's* result
-        // specifically without racing other concurrent consumers of the shared list above.
-        let result_key = format!("{}{}", self.cfg.result_key_prefix, wf_id);
-        let mut conn = self.connect().await?;
-        conn.command(&[b"SET", result_key.as_bytes(), &bytes], self.cfg.request_timeout)
-            .await
-            .map_err(|e| LeaseClientError::Request(format!("iotadb set keyed result: {e}")))?;
-
-        let resp_cmd: &[u8] = if matches!(result.outcome, JobOutcome::Succeeded) { b"WFCOMPLETEACTIVITY" } else { b"WFFAILACTIVITY" };
-        let mut conn = self.connect().await?;
-        conn.command(&[resp_cmd, wf_id.as_bytes(), scheduled_id.to_string().as_bytes()], self.cfg.request_timeout)
-            .await
-            .map_err(|e| LeaseClientError::Request(format!("iotadb {}: {e}", String::from_utf8_lossy(resp_cmd))))?;
+        if !self.in_flight.lock().unwrap_or_else(|e| e.into_inner()).remove(&result.job_id) {
+            return Err(LeaseClientError::Request(format!("report_result for job {} which this worker never claimed", result.job_id)));
+        }
+        let id = result.job_id.to_string();
+        let bytes = self.sign(result.clone(), "job result")?;
+        let result_key = format!("{}{}", self.cfg.result_key_prefix, id);
+        self.call(&[b"SET", result_key.as_bytes(), &bytes, b"PX", self.ttl_ms().as_bytes()], self.cfg.request_timeout, "set result").await?;
+        let job_key = format!("{}{}", self.cfg.job_key_prefix, id);
+        self.call(&[b"DEL", job_key.as_bytes()], self.cfg.request_timeout, "del job").await?;
         Ok(())
     }
 }
 
-/// What went wrong waiting for a run's result — distinct from [`LeaseClientError`] because
-/// "nobody claimed/finished this run before the deadline" is a normal, expected outcome for a
-/// caller to branch on, not a malformed-response or request failure.
+/// Waiting for a result ended without one. A timeout is a normal outcome a caller branches on.
 #[derive(Debug, thiserror::Error)]
 pub enum AwaitResultError {
     #[error(transparent)]
@@ -380,68 +223,37 @@ pub enum AwaitResultError {
     TimedOut(String),
 }
 
-impl IotadbLeaseClient {
-    /// Poll for a specific run's result (by workflow/run id), signed and verified, until it
-    /// appears or `timeout` elapses. The producer-side counterpart to [`Self::submit_job`]/
-    /// [`Self::submit_pipeline`] — a caller that started a run and wants to actually wait for its
-    /// outcome (e.g. a CI pipeline step) calls this rather than draining the shared results list,
-    /// which is not safe to do when other concurrent runs may also be reporting into it.
-    pub async fn await_result(&self, wf_id: &str, poll_interval: Duration, timeout: Duration) -> Result<JobResult, AwaitResultError> {
-        let result_key = format!("{}{}", self.cfg.result_key_prefix, wf_id);
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let mut conn = self.connect().await?;
-            let reply = conn
-                .command(&[b"GET", result_key.as_bytes()], self.cfg.request_timeout)
-                .await
-                .map_err(|e| LeaseClientError::Request(format!("iotadb get keyed result: {e}")))?;
-            if let RespReply::Bulk(Some(bytes)) = reply {
-                let signed: envelope::SignedEnvelope<JobResult> = serde_json::from_slice(&bytes)
-                    .map_err(|e| LeaseClientError::MalformedResponse(format!("result parse: {e}")))?;
-                envelope::verify(&signed, &self.cfg.signing_key)
-                    .map_err(|_| LeaseClientError::MalformedResponse(format!("result signature invalid for run {wf_id}")))?;
-                return Ok(signed.payload);
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(AwaitResultError::TimedOut(wf_id.to_string()));
-            }
-            tokio::time::sleep(poll_interval).await;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use runner_protocol::{NetworkPolicy, ResourceLimits, TrustClass};
-    use iotadb::resp::new_state_with_workflow;
-    use iotadb::resp::serve;
+    use runner_protocol::{JobOutcome, NetworkPolicy, ResourceLimits, TrustClass};
 
     use super::*;
 
-    const SIGNING_KEY: &[u8] = b"lease-client-iotadb-test-key";
+    const KEY: &[u8] = b"lease-client-iotadb-test-key";
 
-    async fn spawn_iotadb() -> (String, std::path::PathBuf) {
+    async fn spawn_iotadb() -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("local_addr");
-        let path = std::env::temp_dir().join(format!("lease-client-iotadb-test-{}-{}.kvlog", std::process::id(), addr.port()));
-        let _ = std::fs::remove_file(&path);
-        let state = std::sync::Arc::new(new_state_with_workflow(&path).expect("open workflow store"));
-        drop(listener); // serve() binds its own listener; free the port first
-        let addr_str = addr.to_string();
-        let serve_addr = addr_str.clone();
+        let addr = listener.local_addr().expect("addr").to_string();
+        drop(listener);
+        let state = std::sync::Arc::new(iotadb::resp::new_ephemeral_state());
+        let serve_addr = addr.clone();
         tokio::spawn(async move {
-            serve(serve_addr, state).await.expect("iotadb serve");
+            let _ = iotadb::resp::serve(serve_addr, state).await;
         });
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        (addr_str, path)
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        addr
     }
 
-    fn test_spec(command: &str) -> JobSpec {
+    fn client(addr: &str, queue: &str, key: &[u8]) -> IotadbLeaseClient {
+        IotadbLeaseClient::new(IotadbConfig::new(addr, queue, key.to_vec()))
+    }
+
+    fn spec() -> JobSpec {
         JobSpec {
             job_id: JobId::new(),
             executor: "oci".to_string(),
             image: "alpine:3.20".to_string(),
-            command: vec!["sh".to_string(), "-c".to_string(), command.to_string()],
+            command: vec!["true".to_string()],
             env: Vec::new(),
             workdir: None,
             trust_class: TrustClass::Trusted,
@@ -452,241 +264,76 @@ mod tests {
         }
     }
 
-    fn test_capabilities() -> RunnerCapabilities {
+    fn caps() -> RunnerCapabilities {
         runner_core::host_capabilities::probe("r1".to_string(), vec!["oci".to_string()])
     }
 
-    fn succeeded(job_id: JobId, lease_id: LeaseId) -> JobResult {
-        JobResult { job_id, lease_id, outcome: JobOutcome::Succeeded, started_at: chrono::Utc::now(), finished_at: chrono::Utc::now(), output: None }
-    }
-
-    fn failed(job_id: JobId, lease_id: LeaseId) -> JobResult {
-        JobResult {
-            job_id,
-            lease_id,
-            outcome: JobOutcome::Failed { exit_code: 1 },
-            started_at: chrono::Utc::now(),
-            finished_at: chrono::Utc::now(),
-            output: None,
-        }
+    fn result(job_id: JobId, lease_id: LeaseId, outcome: JobOutcome) -> JobResult {
+        JobResult { job_id, lease_id, outcome, started_at: chrono::Utc::now(), finished_at: chrono::Utc::now(), output: None }
     }
 
     #[tokio::test]
-    async fn a_submitted_job_is_discovered_verified_and_claimed_as_a_lease() {
-        let (addr, path) = spawn_iotadb().await;
-        let cfg = IotadbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
-        let client = IotadbLeaseClient::new(cfg);
-        let spec = test_spec("echo hi");
+    async fn submit_claim_report_await_round_trip() {
+        let addr = spawn_iotadb().await;
+        let producer = client(&addr, "q", KEY);
+        let worker = client(&addr, "q", KEY);
+        let s = spec();
+        producer.submit_job(&s).await.unwrap();
 
-        client.submit_job(&spec).await.expect("submit_job");
-        let lease = client.poll_lease(&test_capabilities()).await.expect("poll_lease").expect("must find the job");
-        assert_eq!(lease.job, spec);
-        assert_eq!(lease.runner_id, "r1");
+        let lease = worker.poll_lease(&caps()).await.unwrap().expect("a job is queued");
+        assert_eq!(lease.job, s);
+        // The pop is the claim: a second poll finds nothing.
+        assert!(worker.poll_lease(&caps()).await.unwrap().is_none());
 
-        std::fs::remove_file(&path).ok();
+        let r = result(s.job_id, lease.lease_id, JobOutcome::Failed { exit_code: 7 });
+        worker.report_result(&r).await.unwrap();
+        let got = producer.await_result(&s.job_id.to_string(), Duration::from_millis(50), Duration::from_secs(5)).await.unwrap();
+        assert_eq!(got.outcome, JobOutcome::Failed { exit_code: 7 });
     }
 
     #[tokio::test]
-    async fn polling_with_nothing_submitted_returns_none_not_an_error() {
-        let (addr, path) = spawn_iotadb().await;
-        let cfg = IotadbConfig::new(addr, "empty-tq", SIGNING_KEY.to_vec());
-        let client = IotadbLeaseClient::new(cfg);
-        assert_eq!(client.poll_lease(&test_capabilities()).await.expect("must not error"), None);
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn a_pipeline_step_sidecar_tampered_after_signing_is_rejected_not_claimed() {
-        let (addr, path) = spawn_iotadb().await;
-        let cfg = IotadbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
-        let client = IotadbLeaseClient::new(cfg.clone());
-        let spec = test_spec("echo hi");
-        client.submit_job(&spec).await.expect("submit_job");
-
-        // Tamper the step-list sidecar directly, bypassing submit_job's signing.
-        let pipeline_key = format!("{}{}", cfg.pipeline_key_prefix, spec.job_id);
-        let mut conn = RespConnection::connect(&addr).await.expect("connect");
-        conn.command(&[b"SET", pipeline_key.as_bytes(), b"not even json"], Duration::from_secs(2))
-            .await
-            .expect("set");
-
-        let err = client.poll_lease(&test_capabilities()).await.expect_err("tampered sidecar must be rejected");
-        assert!(matches!(err, LeaseClientError::MalformedResponse(_)));
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn a_full_job_lifecycle_completes_the_underlying_workflow() {
-        let (addr, path) = spawn_iotadb().await;
-        let cfg = IotadbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
-        let client = IotadbLeaseClient::new(cfg);
-        let spec = test_spec("echo hi");
-        client.submit_job(&spec).await.expect("submit_job");
-
-        let lease = client.poll_lease(&test_capabilities()).await.expect("poll_lease").expect("must find the job");
-        let result = succeeded(lease.job.job_id, lease.lease_id);
-        client.report_result(&result).await.expect("report_result");
-
-        // One more poll drives the workflow's final decision (CompleteWorkflow) and finds no more
-        // activity work.
-        assert_eq!(client.poll_lease(&test_capabilities()).await.expect("poll_lease"), None);
-
-        let mut conn = RespConnection::connect(&addr).await.expect("connect");
-        let reply = conn.command(&[b"WFQUERY", spec.job_id.to_string().as_bytes()], Duration::from_secs(2)).await.expect("wfquery");
-        let RespReply::Bulk(Some(bytes)) = reply else { panic!("expected a bulk reply") };
-        let state: iotadb::workflow::replay::MutableState = serde_json::from_slice(&bytes).expect("parse state");
-        assert_eq!(state.status, iotadb::workflow::replay::WfStatus::Completed);
-
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn a_multi_step_pipeline_runs_every_step_in_order_and_completes() {
-        let (addr, path) = spawn_iotadb().await;
-        let cfg = IotadbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
-        let client = IotadbLeaseClient::new(cfg);
-        let steps = vec![test_spec("echo one"), test_spec("echo two"), test_spec("echo three")];
-        let wf_id = client.submit_pipeline(&steps).await.expect("submit_pipeline");
-
-        for (i, expected) in steps.iter().enumerate() {
-            let lease = client.poll_lease(&test_capabilities()).await.expect("poll_lease").unwrap_or_else(|| panic!("must find step {i}"));
-            assert_eq!(lease.job, *expected, "step {i} must be the {i}-th spec, in order");
-            let result = succeeded(lease.job.job_id, lease.lease_id);
-            client.report_result(&result).await.expect("report_result");
-        }
-
-        // one more poll drives the final CompleteWorkflow decision
-        assert_eq!(client.poll_lease(&test_capabilities()).await.expect("poll_lease"), None);
-
-        let mut conn = RespConnection::connect(&addr).await.expect("connect");
-        let reply = conn.command(&[b"WFQUERY", wf_id.as_bytes()], Duration::from_secs(2)).await.expect("wfquery");
-        let RespReply::Bulk(Some(bytes)) = reply else { panic!("expected a bulk reply") };
-        let state: iotadb::workflow::replay::MutableState = serde_json::from_slice(&bytes).expect("parse state");
-        assert_eq!(state.status, iotadb::workflow::replay::WfStatus::Completed);
-
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn a_failed_step_stops_the_pipeline_before_the_next_step() {
-        let (addr, path) = spawn_iotadb().await;
-        let cfg = IotadbConfig::new(addr.clone(), "tq", SIGNING_KEY.to_vec());
-        let client = IotadbLeaseClient::new(cfg);
-        let steps = vec![test_spec("echo one"), test_spec("false"), test_spec("echo never runs")];
-        let wf_id = client.submit_pipeline(&steps).await.expect("submit_pipeline");
-
-        // step 0 succeeds
-        let lease = client.poll_lease(&test_capabilities()).await.expect("poll_lease").expect("step 0");
-        assert_eq!(lease.job, steps[0]);
-        client.report_result(&succeeded(lease.job.job_id, lease.lease_id)).await.expect("report_result");
-
-        // step 1 fails
-        let lease = client.poll_lease(&test_capabilities()).await.expect("poll_lease").expect("step 1");
-        assert_eq!(lease.job, steps[1]);
-        client.report_result(&failed(lease.job.job_id, lease.lease_id)).await.expect("report_result");
-
-        // step 2 must never be offered
-        assert_eq!(client.poll_lease(&test_capabilities()).await.expect("poll_lease"), None, "a failed step must stop the pipeline");
-
-        let mut conn = RespConnection::connect(&addr).await.expect("connect");
-        let reply = conn.command(&[b"WFQUERY", wf_id.as_bytes()], Duration::from_secs(2)).await.expect("wfquery");
-        let RespReply::Bulk(Some(bytes)) = reply else { panic!("expected a bulk reply") };
-        let state: iotadb::workflow::replay::MutableState = serde_json::from_slice(&bytes).expect("parse state");
-        assert_eq!(state.status, iotadb::workflow::replay::WfStatus::Failed);
-
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn submit_pipeline_rejects_an_empty_step_list() {
-        let (addr, path) = spawn_iotadb().await;
-        let cfg = IotadbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
-        let client = IotadbLeaseClient::new(cfg);
-        let err = client.submit_pipeline(&[]).await.expect_err("must reject an empty pipeline");
-        assert!(matches!(err, LeaseClientError::Request(_)));
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn reporting_a_result_for_an_untracked_job_is_a_clean_error_not_a_panic() {
-        let (addr, path) = spawn_iotadb().await;
-        let cfg = IotadbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
-        let client = IotadbLeaseClient::new(cfg);
-        let result = succeeded(JobId::new(), LeaseId::new());
-        let err = client.report_result(&result).await.expect_err("must fail cleanly");
-        assert!(matches!(err, LeaseClientError::Request(_)));
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn a_producer_can_await_its_own_runs_result() {
-        let (addr, path) = spawn_iotadb().await;
-        let cfg = IotadbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
-        let producer = IotadbLeaseClient::new(cfg.clone());
-        let runner = IotadbLeaseClient::new(cfg);
-        let spec = test_spec("echo hi");
-        producer.submit_job(&spec).await.expect("submit_job");
-
-        // race the wait against the runner actually doing the work, like a real deployment would
-        let wf_id = spec.job_id.to_string();
-        let wait = producer.await_result(&wf_id, Duration::from_millis(20), Duration::from_secs(5));
-        let run = async {
-            let lease = runner.poll_lease(&test_capabilities()).await.expect("poll_lease").expect("must find the job");
-            runner.report_result(&succeeded(lease.job.job_id, lease.lease_id)).await.expect("report_result");
-        };
-        let (result, ()) = tokio::join!(wait, run);
-        assert_eq!(result.expect("await_result").outcome, JobOutcome::Succeeded);
-
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn awaiting_a_result_that_never_comes_times_out_cleanly() {
-        let (addr, path) = spawn_iotadb().await;
-        let cfg = IotadbConfig::new(addr, "tq", SIGNING_KEY.to_vec());
-        let client = IotadbLeaseClient::new(cfg);
-        let err = client
-            .await_result("no-such-run", Duration::from_millis(20), Duration::from_millis(100))
-            .await
-            .expect_err("must time out, not hang");
+    async fn an_empty_queue_returns_none_and_a_missing_result_times_out() {
+        let addr = spawn_iotadb().await;
+        let c = client(&addr, "q", KEY);
+        assert!(c.poll_lease(&caps()).await.unwrap().is_none());
+        let err = c.await_result("nope", Duration::from_millis(20), Duration::from_millis(100)).await.unwrap_err();
         assert!(matches!(err, AwaitResultError::TimedOut(_)));
-        std::fs::remove_file(&path).ok();
     }
 
-    mod decide_next_tests {
-        use super::*;
+    #[tokio::test]
+    async fn a_worker_with_the_wrong_key_refuses_the_spec() {
+        let addr = spawn_iotadb().await;
+        client(&addr, "q", KEY).submit_job(&spec()).await.unwrap();
+        let err = client(&addr, "q", b"another-key").poll_lease(&caps()).await.unwrap_err();
+        assert!(matches!(err, LeaseClientError::MalformedResponse(_)));
+    }
 
-        fn ev(event_id: i64, kind: EventType, ref_id: i64) -> Event {
-            Event { event_id, kind, ref_id, timer_id: String::new() }
-        }
+    #[tokio::test]
+    async fn a_result_signed_with_another_key_is_refused_by_the_producer() {
+        let addr = spawn_iotadb().await;
+        let s = spec();
+        client(&addr, "q", KEY).submit_job(&s).await.unwrap();
+        let worker = client(&addr, "q", KEY);
+        let lease = worker.poll_lease(&caps()).await.unwrap().unwrap();
+        worker.report_result(&result(s.job_id, lease.lease_id, JobOutcome::Succeeded)).await.unwrap();
+        let err = client(&addr, "q", b"another-key")
+            .await_result(&s.job_id.to_string(), Duration::from_millis(20), Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AwaitResultError::Lease(LeaseClientError::MalformedResponse(_))));
+    }
 
-        #[test]
-        fn schedules_the_first_step_of_a_fresh_run() {
-            assert_eq!(decide_next(&[], 3), Decision::ScheduleStep(0));
-        }
+    #[tokio::test]
+    async fn reporting_an_unclaimed_job_is_an_error() {
+        let addr = spawn_iotadb().await;
+        let c = client(&addr, "q", KEY);
+        let s = spec();
+        assert!(c.report_result(&result(s.job_id, LeaseId::new(), JobOutcome::Succeeded)).await.is_err());
+    }
 
-        #[test]
-        fn waits_while_the_current_step_is_still_pending() {
-            let h = vec![ev(1, EventType::ActivityTaskScheduled, 0)];
-            assert_eq!(decide_next(&h, 3), Decision::WaitForActivity);
-        }
-
-        #[test]
-        fn schedules_the_next_step_once_the_current_one_completes() {
-            let h = vec![ev(1, EventType::ActivityTaskScheduled, 0), ev(2, EventType::ActivityTaskCompleted, 1)];
-            assert_eq!(decide_next(&h, 3), Decision::ScheduleStep(1));
-        }
-
-        #[test]
-        fn completes_once_every_step_has_succeeded() {
-            let h = vec![ev(1, EventType::ActivityTaskScheduled, 0), ev(2, EventType::ActivityTaskCompleted, 1)];
-            assert_eq!(decide_next(&h, 1), Decision::CompleteWorkflow);
-        }
-
-        #[test]
-        fn fails_the_run_the_moment_a_step_fails_without_scheduling_the_next_one() {
-            let h = vec![ev(1, EventType::ActivityTaskScheduled, 0), ev(2, EventType::ActivityTaskFailed, 1)];
-            assert_eq!(decide_next(&h, 5), Decision::FailWorkflow);
-        }
+    #[test]
+    fn the_config_debug_never_prints_the_key() {
+        let c = IotadbConfig::new("a:1", "q", b"super-secret".to_vec());
+        assert!(!format!("{c:?}").contains("super-secret"));
     }
 }

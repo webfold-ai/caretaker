@@ -2,19 +2,14 @@
 //!
 //! Wires the real, tested pieces: persistent identity ([`runner_core::load_or_create_runner_id`]),
 //! host capability probe ([`runner_core::host_capabilities`]), the [`executor_oci::OciExecutor`]
-//! registered under `"oci"`, and a [`lease_client_iotadb::IotadbLeaseClient`] acting as a
-//! Temporal-style worker against iotadb's real workflow engine (`WF*` RESP commands — see
-//! `lease-client-iotadb`'s crate doc for the full model: one job is one Workflow scheduling one
-//! Activity, and the engine's own task-queue dispatch is the claim arbiter, not a client-side
-//! lease TTL).
+//! registered under `"oci"`, and a [`lease_client_iotadb::IotadbLeaseClient`] polling a queue kept in
+//! iotadb with plain RESP commands (`BLPOP` claim, signed spec and result keys; see that crate's doc
+//! for the at-most-once delivery guarantee).
 //!
 //! Configuration is environment-variable only for now — no config file format has been chosen
 //! yet, and inventing one wasn't in scope for wiring the daemon loop up for the first time.
 //!
-//! This binary only runs the worker side. Starting the iotadb server itself needs
-//! `iotadb::resp::new_state_with_workflow(path)` (not plain `new_state()`) for `WF*` commands to
-//! be enabled at all — see `examples/local_iotadb.rs` in `lease-client-iotadb` for a real,
-//! runnable instance.
+//! This binary only runs the worker side. Point it at any iotadb RESP server.
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -23,6 +23,5 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-iotadb = { git = "https://github.com/webfold-ai/iotadb", branch = "main" }
 serde_json = { workspace = true }
 chrono = { workspace = true }

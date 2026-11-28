@@ -11,12 +11,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use runner_protocol::{JobLease, JobOutcome, JobResult, RunnerCapabilities};
+use runner_protocol::{JobLease, JobOutcome, JobOutput, JobResult, RunnerCapabilities, STDOUT_TAIL_MAX_BYTES};
 use tokio::task::JoinSet;
 
-use crate::executor::{Executor, NullEventSink};
+use crate::executor::Executor;
 use crate::lease_client::{LeaseClient, LeaseClientError};
 use crate::registry::{ExecutorNotFound, ExecutorRegistry};
+use crate::stdout_tail::StdoutTail;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
@@ -141,14 +142,20 @@ async fn run_one_job(executor: Arc<dyn Executor>, lease: JobLease) -> JobResult 
         }
     };
 
-    let run_result = executor.run(&prepared, &NullEventSink).await;
+    let tail = StdoutTail::new(STDOUT_TAIL_MAX_BYTES);
+    let run_result = executor.run(&prepared, &tail).await;
 
     if let Err(e) = executor.cleanup(prepared).await {
         tracing::error!(error = %e, %job_id, "executor cleanup failed");
     }
 
     match run_result {
-        Ok(result) => result,
+        Ok(mut result) => {
+            if let Some(text) = tail.take() {
+                result.output.get_or_insert_with(JobOutput::default).stdout_tail = Some(text);
+            }
+            result
+        }
         Err(e) => JobResult {
             job_id,
             lease_id,
@@ -194,6 +201,47 @@ mod tests {
         async fn cleanup(&self, _prepared: PreparedJob) -> Result<(), ExecutorError> {
             Ok(())
         }
+    }
+
+    struct PrintsExecutor;
+
+    #[async_trait]
+    impl Executor for PrintsExecutor {
+        fn kind(&self) -> &'static str {
+            "oci"
+        }
+        async fn prepare(&self, lease: &JobLease) -> Result<PreparedJob, ExecutorError> {
+            Ok(PreparedJob::new(lease.clone(), ()))
+        }
+        async fn run(&self, prepared: &PreparedJob, events: &dyn EventSink) -> Result<JobResult, ExecutorError> {
+            events.emit_line(crate::executor::OutputStream::Stdout, "{\"records\":[]}");
+            events.emit_line(crate::executor::OutputStream::Stderr, "log noise");
+            Ok(JobResult {
+                job_id: prepared.lease.job.job_id,
+                lease_id: prepared.lease.lease_id,
+                outcome: JobOutcome::Succeeded,
+                started_at: Utc::now(),
+                finished_at: Utc::now(),
+                output: None,
+            })
+        }
+        async fn cleanup(&self, _prepared: PreparedJob) -> Result<(), ExecutorError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_jobs_stdout_lands_in_the_result_and_stderr_does_not() {
+        let lease = crate::testing::test_lease("oci");
+        let r = run_one_job(Arc::new(PrintsExecutor), lease).await;
+        assert_eq!(r.output.unwrap().stdout_tail.as_deref(), Some("{\"records\":[]}"));
+    }
+
+    #[tokio::test]
+    async fn a_silent_job_has_no_output() {
+        let lease = crate::testing::test_lease("oci");
+        let r = run_one_job(Arc::new(AlwaysSucceedsExecutor), lease).await;
+        assert!(r.output.is_none());
     }
 
     struct AlwaysFailsToPrepareExecutor;

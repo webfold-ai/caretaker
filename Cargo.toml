@@ -9,12 +9,9 @@
 # runner-protocol's crate doc for why emulating every runner-protocol behavior was rejected in
 # favor of a smaller native protocol plus an importer.
 #
-# Control-plane migration in progress: the original bespoke BRPOP-hint + SET-NX-EX lease
-# protocol (`lease-client-iotadb`) is being replaced by iotadb's own durable workflow engine
-# (`iotadb::workflow` — a real, tested Temporal-equivalent: event-sourced `WorkflowExecution`,
-# `Service`'s poll/respond RPCs, task-queue-scoped activity dispatch). CI jobs become Activities
-# scheduled by a pipeline-run Workflow; `lore-runner` daemons become Temporal-style Workers. See
-# this workspace's crates for exactly how far that migration has gotten.
+# Control plane: jobs travel over plain iotadb RESP commands (`lease-client-iotadb`: a `BLPOP` queue
+# plus signed spec and result keys). iotadb's workflow engine is in-process only and its RESP face
+# serves no `WF*` commands, so an earlier client written against them could not build or run.
 [workspace]
 resolver = "2"
 members = [

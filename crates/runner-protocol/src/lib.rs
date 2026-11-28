@@ -39,4 +39,4 @@ pub use capabilities::RunnerCapabilities;
 pub use envelope::{sign, verify, EnvelopeError, SignedEnvelope};
 pub use job::{JobId, JobSpec, JobSpecError, NetworkPolicy, ResourceLimits, SourceSpec, TrustClass};
 pub use lease::{JobLease, LeaseId};
-pub use result::{JobOutcome, JobOutput, JobResult, OutputArtifact};
+pub use result::{JobOutcome, JobOutput, JobResult, OutputArtifact, STDOUT_TAIL_MAX_BYTES};

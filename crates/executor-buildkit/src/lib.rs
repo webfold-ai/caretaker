@@ -236,6 +236,7 @@ pub fn artifacts_for(plan: &BuildPlan, meta: &BuildMetadata) -> Result<JobOutput
                 uri: format!("{}@{digest}", repo_without_tag(&plan.destination)),
                 digest: digest.to_string(),
             }],
+            ..JobOutput::default()
         })
     } else {
         let digest = meta
@@ -249,6 +250,7 @@ pub fn artifacts_for(plan: &BuildPlan, meta: &BuildMetadata) -> Result<JobOutput
                 uri: plan.destination.clone(),
                 digest: digest.to_string(),
             }],
+            ..JobOutput::default()
         })
     }
 }
