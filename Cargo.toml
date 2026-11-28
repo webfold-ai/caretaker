@@ -19,6 +19,7 @@ members = [
     "crates/runner-core",
     "crates/lease-client-iotadb",
     "crates/executor-oci",
+    "crates/egress-proxy",
     "crates/executor-microvm",
     "crates/executor-buildkit",
     "crates/executor-agent",
@@ -63,6 +64,7 @@ runner-protocol = { path = "crates/runner-protocol" }
 runner-core = { path = "crates/runner-core" }
 lease-client-iotadb = { path = "crates/lease-client-iotadb" }
 executor-oci = { path = "crates/executor-oci" }
+egress-proxy = { path = "crates/egress-proxy" }
 pipeline-intake = { path = "crates/pipeline-intake" }
 executor-microvm = { path = "crates/executor-microvm" }
 executor-buildkit = { path = "crates/executor-buildkit" }

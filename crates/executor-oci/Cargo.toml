@@ -12,6 +12,7 @@ publish.workspace = true
 name = "executor_oci"
 
 [dependencies]
+egress-proxy = { workspace = true }
 runner-core = { workspace = true }
 runner-protocol = { workspace = true }
 async-trait = { workspace = true }

@@ -33,7 +33,12 @@ async fn main() {
     tracing::info!(runner_id = %runner_id, "runner identity loaded");
 
     let mut registry = ExecutorRegistry::new();
-    registry.register(Arc::new(executor_oci::OciExecutor::new()));
+    // Egress for `NetworkPolicy::Allowlist` jobs: public destinations only unless the operator opts in
+    // (a registry on the LAN), via LORE_EGRESS_ALLOW_PRIVATE=1.
+    let allow_private = std::env::var("LORE_EGRESS_ALLOW_PRIVATE").is_ok_and(|v| v == "1");
+    registry.register(Arc::new(
+        executor_oci::OciExecutor::new().with_egress(executor_oci::EgressConfig { allow_private, log: None }),
+    ));
     // Advertise `buildkit` only where `docker buildx` actually works, so the control plane never
     // leases a build to a runner that cannot run it.
     if buildx_available() {

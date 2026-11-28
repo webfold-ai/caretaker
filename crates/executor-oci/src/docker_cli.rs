@@ -73,7 +73,19 @@ async fn run_capture(args: &[String]) -> Result<String, DockerCliError> {
 /// yet — see the crate doc's "what's not here" section) plus the rootless `--user` default
 /// rustwide doesn't need (it uses the *host* user, not a fixed non-root one, since it trusts the
 /// sandboxed Rust build; this crate's jobs are less trusted by default).
+/// Where an `Allowlist` job attaches: the per-job `--internal` network and the proxy on its gateway.
+#[derive(Debug, Clone)]
+pub(crate) struct EgressAttach {
+    pub network: String,
+    pub proxy_url: String,
+}
+
+#[cfg(test)]
 fn create_args(spec: &JobSpec, workspace: Option<&std::path::Path>) -> Vec<String> {
+    create_args_with(spec, workspace, None)
+}
+
+fn create_args_with(spec: &JobSpec, workspace: Option<&std::path::Path>, egress: Option<&EgressAttach>) -> Vec<String> {
     let mut args = vec!["create".to_string()];
 
     if let Some(bytes) = spec.resources.memory_limit_bytes {
@@ -94,14 +106,19 @@ fn create_args(spec: &JobSpec, workspace: Option<&std::path::Path>) -> Vec<Strin
             args.push("--network".to_string());
             args.push("none".to_string());
         }
-        // Allowlist enforcement (an egress proxy/firewall) is not implemented yet -- treated as
-        // no-egress, which is strictly *more* restrictive than requested, never less. A job that
-        // only compiles because it needs one allowlisted registry will fail here until real
-        // enforcement lands; that's a named gap, not silent overreach.
-        NetworkPolicy::Allowlist { .. } => {
-            args.push("--network".to_string());
-            args.push("none".to_string());
-        }
+        // Allowlist: the container joins a per-job `--internal` network (no route out) whose only
+        // reachable peer is the egress proxy, which enforces the host:port list. With no proxy
+        // attached (or an empty list) it is `--network none`, never wider than asked.
+        NetworkPolicy::Allowlist { hosts } => match egress {
+            Some(att) if !hosts.is_empty() => {
+                args.push("--network".to_string());
+                args.push(att.network.clone());
+            }
+            _ => {
+                args.push("--network".to_string());
+                args.push("none".to_string());
+            }
+        },
         // Only reachable for TrustClass::Trusted jobs -- runner_protocol::JobSpec::validate
         // already refuses Unrestricted on an untrusted job before this is ever called.
         NetworkPolicy::Unrestricted => {}
@@ -123,6 +140,19 @@ fn create_args(spec: &JobSpec, workspace: Option<&std::path::Path>) -> Vec<Strin
         args.push("-e".to_string());
         args.push(format!("{k}={v}"));
     }
+    if let (Some(att), NetworkPolicy::Allowlist { hosts }) = (egress, &spec.network) {
+        if !hosts.is_empty() {
+            for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+                args.push("-e".to_string());
+                args.push(format!("{k}={}", att.proxy_url));
+            }
+            // Nothing is exempt from the proxy: an empty NO_PROXY keeps a tool from going direct.
+            for k in ["NO_PROXY", "no_proxy"] {
+                args.push("-e".to_string());
+                args.push(format!("{k}="));
+            }
+        }
+    }
 
     args.push(spec.image.clone());
     // Keep the container alive so `run`'s `docker exec` can execute into it; the real command
@@ -136,6 +166,7 @@ fn create_args(spec: &JobSpec, workspace: Option<&std::path::Path>) -> Vec<Strin
 pub(crate) async fn create_and_start(
     spec: &JobSpec,
     workspace: Option<&std::path::Path>,
+    egress: Option<&EgressAttach>,
 ) -> Result<String, DockerCliError> {
     if !is_safe_docker_identifier(&spec.image) {
         return Err(DockerCliError::UnsafeImage(spec.image.clone()));
@@ -148,7 +179,7 @@ pub(crate) async fn create_and_start(
             return Err(DockerCliError::UnsafeImage(format!("workspace path {d}")));
         }
     }
-    let id = run_capture(&create_args(spec, workspace)).await?;
+    let id = run_capture(&create_args_with(spec, workspace, egress)).await?;
     run_capture(&["start".to_string(), id.clone()]).await?;
     Ok(id)
 }
@@ -237,6 +268,32 @@ pub(crate) async fn remove(container_id: &str) -> Result<(), DockerCliError> {
     })
 }
 
+/// `docker network create --internal NAME`: a bridge with no route to the outside.
+pub(crate) async fn create_internal_network(name: &str) -> Result<(), DockerCliError> {
+    run_capture(&["network".to_string(), "create".to_string(), "--internal".to_string(), name.to_string()]).await.map(|_| ())
+}
+
+/// The gateway address of `name`: the host side of the bridge, where the proxy listens.
+pub(crate) async fn network_gateway(name: &str) -> Result<std::net::IpAddr, DockerCliError> {
+    let out = run_capture(&[
+        "network".to_string(),
+        "inspect".to_string(),
+        "-f".to_string(),
+        "{{(index .IPAM.Config 0).Gateway}}".to_string(),
+        name.to_string(),
+    ])
+    .await?;
+    out.parse().map_err(|_| DockerCliError::CommandFailed { command: format!("network inspect {name}"), stderr: format!("no gateway address in {out:?}") })
+}
+
+/// `docker network rm`, idempotent.
+pub(crate) async fn remove_network(name: &str) -> Result<(), DockerCliError> {
+    match run_capture(&["network".to_string(), "rm".to_string(), name.to_string()]).await {
+        Err(DockerCliError::CommandFailed { stderr, .. }) if stderr.to_ascii_lowercase().contains("not found") || stderr.to_ascii_lowercase().contains("no such network") => Ok(()),
+        other => other.map(|_| ()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use runner_protocol::{JobId, ResourceLimits, TrustClass};
@@ -266,14 +323,34 @@ mod tests {
         assert_eq!(args[idx + 1], "none");
     }
 
+    fn allow(hosts: &[&str]) -> NetworkPolicy {
+        NetworkPolicy::Allowlist { hosts: hosts.iter().map(|h| (*h).to_string()).collect() }
+    }
+
     #[test]
-    fn allowlist_network_also_maps_to_network_none_until_enforcement_exists() {
-        let args = create_args(&spec(
-            NetworkPolicy::Allowlist { hosts: vec!["registry.example.com".to_string()] },
-            ResourceLimits::default(),
-        ), None);
-        let idx = args.iter().position(|a| a == "--network").expect("--network present");
-        assert_eq!(args[idx + 1], "none");
+    fn allowlist_without_a_proxy_or_with_no_hosts_is_network_none() {
+        for (net, att) in [(allow(&["registry.example.com"]), None), (allow(&[]), Some(&att()))] {
+            let args = create_args_with(&spec(net, ResourceLimits::default()), None, att);
+            let idx = args.iter().position(|a| a == "--network").expect("--network present");
+            assert_eq!(args[idx + 1], "none");
+            assert!(!args.iter().any(|a| a.starts_with("HTTPS_PROXY")));
+        }
+    }
+
+    fn att() -> EgressAttach {
+        EgressAttach { network: "lore-job-x".to_string(), proxy_url: "http://172.20.0.1:3128".to_string() }
+    }
+
+    #[test]
+    fn allowlist_with_a_proxy_joins_the_internal_network_and_points_every_tool_at_it() {
+        let a = att();
+        let args = create_args_with(&spec(allow(&["registry.example.com"]), ResourceLimits::default()), None, Some(&a));
+        let idx = args.iter().position(|x| x == "--network").unwrap();
+        assert_eq!(args[idx + 1], "lore-job-x");
+        for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+            assert!(args.contains(&format!("{k}=http://172.20.0.1:3128")), "{k}");
+        }
+        assert!(args.contains(&"NO_PROXY=".to_string()));
     }
 
     #[test]
