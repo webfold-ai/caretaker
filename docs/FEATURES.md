@@ -17,7 +17,7 @@ mention, so the map cannot drift silently again.
 
 ## Entry points
 
-Twelve binaries in nine packages. "Runs it" is the only column that matters when deciding whether a
+Thirteen binaries in ten packages. "Runs it" is the only column that matters when deciding whether a
 change will take effect anywhere.
 
 | binary | package | what it does | runs it |
@@ -29,6 +29,7 @@ change will take effect anywhere.
 | `caretaker-gate` | `caretaker-gates` | one mechanical gate, run standalone (`build-box`, `profile`) | `caretakerctl verify`, the box |
 | `spbench` | `caretaker-spbench` | benchmark runner and statistics for wall-clock runs of external commands | a person / `caretaker-harness` |
 | `caretaker-bindings` | `caretaker-bindings` | classifies a repository's schema-bearing types and checks it against the bindings standard | a person; see `bindings-standard.md` |
+| `fleetsec` | `caretaker-fleetsec` | fleet security: canary credentials (`canary`), the owner-triggered kill switch (`kill`, `gate`), offline anomaly evaluation on SYNTHETIC traces (`anomaly-eval`); state in iotaDB; see `fleet-security-design.md` | a person; nothing calls it automatically yet |
 | `caretaker-drift` | `caretaker-drift` | fleet drift audit: retired names, README identity, vendored copies | `.github/workflows/drift.yml` |
 | `caretaker-reviewd` | `caretaker-reviewd` | isolated internal HTTP worker for code review | a service; see `CODE-REVIEW-SERVICE.md` |
 | `caretakerd` | `caretakerd` | the daemon: webhooks, merge candidates, the reconciliation loop | a deployment |

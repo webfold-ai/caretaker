@@ -1,0 +1,26 @@
+[package]
+name = "caretaker-fleetsec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Fleet security controls for webfold agents: canary credentials, an owner-triggered kill switch, and offline anomaly-detection evaluation. Durable state lives in iotaDB (RESP2 row face)."
+publish = false
+
+[lib]
+name = "caretaker_fleetsec"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fleetsec"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+blake3 = "1.5"
