@@ -241,7 +241,9 @@ impl Drop for Proxy {
     }
 }
 
-async fn read_request_line(sock: &mut TcpStream) -> Option<String> {
+/// The request line, and any bytes the client sent after the blank line in the same read (pipelined
+/// tunnel data), which must reach the upstream rather than be dropped.
+async fn read_request_line(sock: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     let mut buf = Vec::with_capacity(512);
     let mut chunk = [0u8; 512];
     loop {
@@ -253,9 +255,10 @@ async fn read_request_line(sock: &mut TcpStream) -> Option<String> {
         if buf.len() > MAX_HEADER_BYTES {
             return None;
         }
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             let line_end = buf.iter().position(|b| *b == b'\r')?;
-            return String::from_utf8(buf[..line_end].to_vec()).ok();
+            let line = String::from_utf8(buf[..line_end].to_vec()).ok()?;
+            return Some((line, buf[end + 4..].to_vec()));
         }
     }
 }
@@ -280,7 +283,7 @@ async fn handle(mut sock: TcpStream, client: SocketAddr, policy: &Policy, log: &
         log.record(&event("", Decision::Denied(DenyReason::TooManyConnections), 0, 0));
         return deny(&mut sock, DenyReason::TooManyConnections).await;
     }
-    let Ok(Some(line)) = tokio::time::timeout(HEADER_TIMEOUT, read_request_line(&mut sock)).await else {
+    let Ok(Some((line, leftover))) = tokio::time::timeout(HEADER_TIMEOUT, read_request_line(&mut sock)).await else {
         log.record(&event("", Decision::Denied(DenyReason::BadRequest), 0, 0));
         return deny(&mut sock, DenyReason::BadRequest).await;
     };
@@ -327,6 +330,9 @@ async fn handle(mut sock: TcpStream, client: SocketAddr, policy: &Policy, log: &
         return deny(&mut sock, DenyReason::ConnectFailed).await;
     };
     if sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.is_err() {
+        return;
+    }
+    if !leftover.is_empty() && upstream.write_all(&leftover).await.is_err() {
         return;
     }
     let (up, down) = match tokio::time::timeout(MAX_TUNNEL, tokio::io::copy_bidirectional(&mut sock, &mut upstream)).await {
@@ -430,6 +436,24 @@ mod tests {
 
     // Negative controls: each refusal is checked against the allowed case above, and the origin
     // server's hit counter proves nothing was dialled.
+    #[tokio::test]
+    async fn bytes_sent_in_the_same_segment_as_connect_reach_the_origin() {
+        let (echo, _) = echo_server().await;
+        let proxy = proxy_for(&[&echo.to_string()], true, Arc::default()).await;
+        let req = format!("CONNECT {echo} HTTP/1.1\r\n\r\npipelined");
+        let got = ask(proxy.addr(), &req, None).await;
+        assert!(got.starts_with("HTTP/1.1 200"), "{got}");
+        let mut s = TcpStream::connect(proxy.addr()).await.unwrap();
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut all = Vec::new();
+        let mut chunk = [0u8; 128];
+        while !String::from_utf8_lossy(&all).contains("pipelined") {
+            let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut chunk)).await.unwrap().unwrap();
+            assert!(n > 0, "closed before the echo: {}", String::from_utf8_lossy(&all));
+            all.extend_from_slice(&chunk[..n]);
+        }
+    }
+
     #[tokio::test]
     async fn a_target_not_on_the_list_is_refused_and_never_dialled() {
         let (echo, hits) = echo_server().await;

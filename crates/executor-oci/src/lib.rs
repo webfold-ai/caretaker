@@ -383,7 +383,7 @@ mod tests {
         let (port, hits) = echo().await;
         let target = format!("127.0.0.1:{port}");
         let log = Arc::new(Recorder::default());
-        let (out, _) = run_allowlisted(&[target.clone()], log.clone(), &via_proxy(&target)).await;
+        let (out, _) = run_allowlisted(std::slice::from_ref(&target), log.clone(), &via_proxy(&target)).await;
         assert!(out.contains("200"), "got: {out}");
         assert!(out.contains("ping"), "the tunnel carried the bytes: {out}");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
