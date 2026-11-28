@@ -115,6 +115,7 @@ impl JobPort for FakeJobs {
                     JobOutcome::Succeeded,
                     Some(JobOutput {
                         artifacts: vec![artifact("oci-image-local", DIGEST, &spec.image)],
+                        ..JobOutput::default()
                     }),
                 ),
                 b => {
@@ -125,7 +126,7 @@ impl JobPort for FakeJobs {
                         arts.push(artifact("provenance", EV, "oci://prov"));
                         arts.push(artifact("signature", EV, "oci://sig"));
                     }
-                    (JobOutcome::Succeeded, Some(JobOutput { artifacts: arts }))
+                    (JobOutcome::Succeeded, Some(JobOutput { artifacts: arts, ..JobOutput::default() }))
                 }
             }
         } else if self.tests_pass {

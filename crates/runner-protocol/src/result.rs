@@ -58,10 +58,18 @@ pub struct OutputArtifact {
     pub digest: String,
 }
 
+/// How much stdout the runner keeps in [`JobOutput::stdout_tail`].
+pub const STDOUT_TAIL_MAX_BYTES: usize = 256 * 1024;
+
 /// What a job produced beyond its exit status. Empty for ordinary command jobs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobOutput {
     pub artifacts: Vec<OutputArtifact>,
+    /// The tail of the job's stdout (the last [`STDOUT_TAIL_MAX_BYTES`] bytes), captured by the runner
+    /// daemon. It is how a command job that prints structured output (a catalogue search, a report)
+    /// hands it back without an artifact store. stderr is not included. `None` when nothing was printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_tail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,6 +88,16 @@ pub struct JobResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stdout_tail_round_trips_and_is_optional_on_the_wire() {
+        let with = JobOutput { artifacts: vec![], stdout_tail: Some("x".to_owned()) };
+        let json = serde_json::to_string(&with).unwrap();
+        assert_eq!(serde_json::from_str::<JobOutput>(&json).unwrap(), with);
+        // Results written before the field existed still parse, and an empty tail is not serialised.
+        assert_eq!(serde_json::from_str::<JobOutput>(r#"{"artifacts":[]}"#).unwrap(), JobOutput::default());
+        assert!(!serde_json::to_string(&JobOutput::default()).unwrap().contains("stdout_tail"));
+    }
 
     #[test]
     fn only_succeeded_counts_as_success() {
