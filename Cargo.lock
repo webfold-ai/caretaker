@@ -801,6 +801,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "caretaker-fleetsec"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "chrono",
+ "clap",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tracing",
+]
+
+[[package]]
 name = "caretaker-forge"
 version = "0.4.0"
 dependencies = [

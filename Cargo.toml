@@ -32,6 +32,7 @@ members = [
     "caretaker-profile",
     "caretaker-gates",
     "caretaker-drift",
+    "caretaker-fleetsec",
 ]
 exclude = [
     "vendor/invokr",
