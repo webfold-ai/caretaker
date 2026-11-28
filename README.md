@@ -16,8 +16,8 @@ single library and not a drop-in executor.
 - `runner-protocol`: the typed job wire format: `JobSpec` (image, command, trust class, network
   policy, resource limits, a source pinned to an immutable 40-hex commit), `JobResult`,
   HMAC-signed envelopes.
-- `lease-client-iotadb`: `IotadbLeaseClient::submit_job` / `await_result` against an iotadb
-  server with the workflow engine enabled.
+- `lease-client-iotadb`: `IotadbLeaseClient::submit_job` / `await_result` against any iotadb RESP
+  server (a `BLPOP` queue plus signed spec and result keys; at-most-once delivery, see its crate doc).
 - `runner-core`: the `Executor` trait and the daemon lifecycle (only needed to write an executor).
 
 A consumer builds a `JobSpec`, submits it, and awaits the `JobResult`. It never reimplements the
