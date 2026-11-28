@@ -1016,8 +1016,18 @@ mod tests {
         }
 
         fn remote(outcome: JobOutcome) -> (RemoteRunner, Arc<Fake>) {
-            let fake = Arc::new(Fake { outcome, sent: Mutex::new(Vec::new()) });
-            (RemoteRunner::new(fake.clone(), "rust:1.89", "https://github.com/webfold-ai/caretaker"), fake)
+            let fake = Arc::new(Fake {
+                outcome,
+                sent: Mutex::new(Vec::new()),
+            });
+            (
+                RemoteRunner::new(
+                    fake.clone(),
+                    "rust:1.89",
+                    "https://github.com/webfold-ai/caretaker",
+                ),
+                fake,
+            )
         }
 
         const SHA: &str = "0123456789abcdef0123456789abcdef01234567";

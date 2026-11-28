@@ -71,7 +71,12 @@ impl RemoteOutcome {
             JobOutcome::OomKilled => (false, -1, "killed by the runner for memory".to_owned()),
             JobOutcome::Aborted { reason } => (false, -1, format!("aborted: {reason}")),
         };
-        Self { passed, exit_code, detail, elapsed }
+        Self {
+            passed,
+            exit_code,
+            detail,
+            elapsed,
+        }
     }
 }
 
@@ -196,14 +201,27 @@ mod tests {
     }
 
     fn runner(outcome: JobOutcome) -> (RemoteRunner, Arc<Fake>) {
-        let fake = Arc::new(Fake { outcome, submitted: Mutex::new(Vec::new()) });
-        (RemoteRunner::new(fake.clone(), "rust:1.89", "https://github.com/webfold-ai/caretaker"), fake)
+        let fake = Arc::new(Fake {
+            outcome,
+            submitted: Mutex::new(Vec::new()),
+        });
+        (
+            RemoteRunner::new(
+                fake.clone(),
+                "rust:1.89",
+                "https://github.com/webfold-ai/caretaker",
+            ),
+            fake,
+        )
     }
 
     #[tokio::test]
     async fn job_is_trusted_no_network_and_pinned_to_the_commit() {
         let (r, fake) = runner(JobOutcome::Succeeded);
-        let out = r.run_cargo("check --workspace", &GitSha::new(SHA.to_owned())).await.unwrap();
+        let out = r
+            .run_cargo("check --workspace", &GitSha::new(SHA.to_owned()))
+            .await
+            .unwrap();
         assert!(out.passed);
         let sent = fake.submitted.lock().unwrap();
         let job = &sent[0];
@@ -222,7 +240,10 @@ mod tests {
             (JobOutcome::Aborted { reason: "x".into() }, -1),
         ] {
             let (r, _) = runner(o);
-            let out = r.run_cargo("test --workspace", &GitSha::new(SHA.to_owned())).await.unwrap();
+            let out = r
+                .run_cargo("test --workspace", &GitSha::new(SHA.to_owned()))
+                .await
+                .unwrap();
             assert!(!out.passed);
             assert_eq!(out.exit_code, code);
         }
@@ -232,13 +253,22 @@ mod tests {
     fn gates_and_unknown_subcommands_are_not_sent() {
         let (r, _) = runner(JobOutcome::Succeeded);
         let sha = GitSha::new(SHA.to_owned());
-        assert!(matches!(r.job_for_cargo("deny check", &sha), Err(RunnerError::UnsupportedCommand(_))));
-        assert!(matches!(r.job_for_cargo("", &sha), Err(RunnerError::UnsupportedCommand(_))));
+        assert!(matches!(
+            r.job_for_cargo("deny check", &sha),
+            Err(RunnerError::UnsupportedCommand(_))
+        ));
+        assert!(matches!(
+            r.job_for_cargo("", &sha),
+            Err(RunnerError::UnsupportedCommand(_))
+        ));
     }
 
     #[test]
     fn a_non_https_source_is_refused() {
-        let fake = Arc::new(Fake { outcome: JobOutcome::Succeeded, submitted: Mutex::new(Vec::new()) });
+        let fake = Arc::new(Fake {
+            outcome: JobOutcome::Succeeded,
+            submitted: Mutex::new(Vec::new()),
+        });
         let r = RemoteRunner::new(fake, "rust:1.89", "git@github.com:webfold-ai/caretaker.git");
         assert!(matches!(
             r.job_for_cargo("check", &GitSha::new(SHA.to_owned())),
