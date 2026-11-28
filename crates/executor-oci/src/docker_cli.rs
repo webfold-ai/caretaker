@@ -441,7 +441,7 @@ mod tests {
     #[tokio::test]
     async fn a_workspace_path_that_could_smuggle_mount_options_is_refused() {
         for bad in ["/tmp/a:b", "/tmp/a,b"] {
-            let r = create_and_start(&with_source("", None), Some(std::path::Path::new(bad))).await;
+            let r = create_and_start(&with_source("", None), Some(std::path::Path::new(bad)), None).await;
             assert!(matches!(r, Err(DockerCliError::UnsafeImage(_))), "{bad}");
         }
     }
