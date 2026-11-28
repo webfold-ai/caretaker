@@ -407,6 +407,15 @@ async fn verify(
         timeout: std::time::Duration::from_secs(timeout_secs),
         ..RunnerOptions::default()
     });
+    // Opt-in only: CARETAKER_RUNNER=roadrunner. Unset keeps every command local. Set but misconfigured
+    // is an error here, never a silent fallback to the local runner.
+    let verifier = match caretaker_runner::RemoteRunner::from_env().context("remote runner configuration")? {
+        Some(remote) => {
+            println!("caretakerctl verify: cargo commands run on roadrunner (CARETAKER_RUNNER)");
+            verifier.with_remote(remote.with_wait(std::time::Duration::from_secs(timeout_secs)))
+        }
+        None => verifier,
+    };
     let evidence = verifier
         .run_profile(&subject, &profile, &workdir)
         .await
