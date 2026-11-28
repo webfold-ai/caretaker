@@ -12,6 +12,7 @@
 
 pub mod anomaly;
 pub mod canary;
+pub mod consumer;
 pub mod killswitch;
 pub mod store;
 

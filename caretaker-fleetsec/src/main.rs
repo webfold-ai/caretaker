@@ -2,6 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use caretaker_fleetsec::canary::{self, Placement};
+use caretaker_fleetsec::consumer::{self, OnError};
 use caretaker_fleetsec::killswitch::{self, Capability, Decision, OwnerAuthority};
 use caretaker_fleetsec::{anomaly, RespStore};
 use clap::{Parser, Subcommand};
@@ -33,10 +34,30 @@ enum Cmd {
         #[command(subcommand)]
         cmd: KillCmd,
     },
-    /// Ask whether a capability is allowed (exit 0 allow, 1 deny; unknown state denies).
+    /// Ask whether a capability is allowed. Exit 0 allow, 1 deny. If the switch state cannot be read,
+    /// a last-known-ENGAGED cache denies; otherwise `--on-error` decides (default deny).
     Gate {
         /// git-push | gh-api | box-run | egress
         capability: String,
+        /// What to do when the state cannot be established: allow (with a warning) or deny.
+        #[arg(long, default_value = "deny")]
+        on_error: String,
+        /// Directory for the last-known-state cache (default $FLEETSEC_STATE_DIR or ~/.local/state/fleetsec).
+        #[arg(long, env = "FLEETSEC_STATE_DIR")]
+        state_dir: Option<PathBuf>,
+    },
+    /// Guard for the `gh` shim: read-only commands pass, everything else consults the switch (fail closed).
+    GhGuard {
+        #[arg(long, env = "FLEETSEC_STATE_DIR")]
+        state_dir: Option<PathBuf>,
+        /// The gh arguments, after `--`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Generate the git pre-push hook and gh shim. Never sets any git config.
+    Hooks {
+        #[command(subcommand)]
+        cmd: HooksCmd,
     },
     /// Offline anomaly evaluation on the SYNTHETIC set (no store needed).
     AnomalyEval {
@@ -86,6 +107,19 @@ enum CanaryCmd {
     },
     /// Print recorded alerts.
     Alerts,
+}
+
+#[derive(Subcommand)]
+enum HooksCmd {
+    /// Write `pre-push` and `bin/gh` under DIR (never overwrites). The owner then enables them by hand.
+    Install {
+        /// Target directory, e.g. ~/.config/fleetsec/hooks
+        #[arg(long)]
+        dir: PathBuf,
+        /// How the scripts find fleetsec (a path or a name on PATH).
+        #[arg(long, default_value = "fleetsec")]
+        bin: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -204,16 +238,46 @@ fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&killswitch::status(&s)?)?);
             }
         },
-        Cmd::Gate { capability } => {
+        Cmd::Gate {
+            capability,
+            on_error,
+            state_dir,
+        } => {
             let cap = Capability::parse(capability)
                 .with_context(|| format!("unknown capability {capability:?}"))?;
-            match killswitch::gate(&store(&cli)?, cap) {
-                Decision::Allow => println!("allow"),
-                Decision::Deny(why) => {
-                    eprintln!("deny: {why}");
-                    std::process::exit(1);
-                }
+            let policy = OnError::parse(on_error)
+                .with_context(|| format!("--on-error must be allow or deny, got {on_error:?}"))?;
+            verdict_exit(&cli, cap, policy, state_dir.as_deref());
+        }
+        Cmd::GhGuard { state_dir, args } => {
+            if consumer::classify_gh(args) == consumer::GhClass::ReadOnly {
+                return Ok(());
             }
+            verdict_exit(&cli, Capability::GhApi, OnError::Deny, state_dir.as_deref());
+        }
+        Cmd::Hooks {
+            cmd: HooksCmd::Install { dir, bin },
+        } => {
+            for (rel, text) in [
+                ("pre-push", consumer::pre_push_hook(bin)),
+                ("bin/gh", consumer::gh_shim(bin)),
+            ] {
+                let p = dir.join(rel);
+                std::fs::create_dir_all(p.parent().context("no parent")?)?;
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&p)
+                    .with_context(|| format!("refusing to overwrite {}", p.display()))?;
+                std::io::Write::write_all(&mut f, text.as_bytes())?;
+                std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+                println!("wrote {}", p.display());
+            }
+            println!(
+                "NOT enabled. Owner: git config --global core.hooksPath {}  and put {}/bin first on PATH",
+                dir.display(),
+                dir.display()
+            );
         }
         Cmd::AnomalyEval { seed, sessions } => {
             let all = anomaly::synthetic(*seed, *sessions);
@@ -223,4 +287,25 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Print the verdict and exit: 0 allow, 1 deny. Never returns.
+fn verdict_exit(cli: &Cli, cap: Capability, policy: OnError, state_dir: Option<&std::path::Path>) -> ! {
+    let store = RespStore::new(
+        cli.iotadb
+            .clone()
+            .unwrap_or_else(|| "FLEETSEC_IOTADB-unset:0".to_string()),
+    );
+    let dir = state_dir.map_or_else(consumer::default_state_dir, std::path::Path::to_path_buf);
+    let v = consumer::check(&store, cap, &dir, policy);
+    if let Some(w) = &v.warning {
+        eprintln!("fleetsec: WARNING: {w}");
+    }
+    match v.decision {
+        Decision::Allow => std::process::exit(0),
+        Decision::Deny(why) => {
+            eprintln!("fleetsec: deny: {why}");
+            std::process::exit(1)
+        }
+    }
 }

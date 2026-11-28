@@ -29,7 +29,7 @@ change will take effect anywhere.
 | `caretaker-gate` | `caretaker-gates` | one mechanical gate, run standalone (`build-box`, `profile`) | `caretakerctl verify`, the box |
 | `spbench` | `caretaker-spbench` | benchmark runner and statistics for wall-clock runs of external commands | a person / `caretaker-harness` |
 | `caretaker-bindings` | `caretaker-bindings` | classifies a repository's schema-bearing types and checks it against the bindings standard | a person; see `bindings-standard.md` |
-| `fleetsec` | `caretaker-fleetsec` | fleet security: canary credentials (`canary`), the owner-triggered kill switch (`kill`, `gate`), offline anomaly evaluation on SYNTHETIC traces (`anomaly-eval`); state in iotaDB; see `fleet-security-design.md` | a person; nothing calls it automatically yet |
+| `fleetsec` | `caretaker-fleetsec` | fleet security: canary credentials (`canary`), the owner-triggered kill switch (`kill`, `gate`), offline anomaly evaluation on SYNTHETIC traces (`anomaly-eval`); state in iotaDB; see `fleet-security-design.md` | a person; `box-run`, the git `pre-push` hook and the `gh` shim call `gate` once the owner enables them (design §8) |
 | `caretaker-drift` | `caretaker-drift` | fleet drift audit: retired names, README identity, vendored copies | `.github/workflows/drift.yml` |
 | `caretaker-reviewd` | `caretaker-reviewd` | isolated internal HTTP worker for code review | a service; see `CODE-REVIEW-SERVICE.md` |
 | `caretakerd` | `caretakerd` | the daemon: webhooks, merge candidates, the reconciliation loop | a deployment |
