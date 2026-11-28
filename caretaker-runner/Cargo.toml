@@ -1,0 +1,22 @@
+[package]
+name = "caretaker-runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Opt-in remote backend for verification: turns a cargo profile command into a roadrunner JobSpec and maps the JobResult back. The transport is a trait; roadrunner owns the queue and the executors."
+publish = false
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+# roadrunner is a service plus client libraries (webfold-ai/roadrunner README). runner-protocol is the
+# typed wire format and has no git dependencies of its own. branch, not rev: it floats and Cargo.lock
+# holds the commit (AGENTS.md, pin order 2; roadrunner has no tags yet).
+runner-protocol = { git = "https://github.com/webfold-ai/roadrunner", branch = "master" }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+chrono = { workspace = true }

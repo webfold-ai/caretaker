@@ -443,6 +443,63 @@ impl Driver for CargoArgsDriver {
     }
 }
 
+fn is_remote_cargo(args: &str) -> bool {
+    args.split_whitespace()
+        .next()
+        .is_some_and(|s| caretaker_runner::REMOTE_SUBCOMMANDS.contains(&s))
+}
+
+/// Runs one cargo profile command on a roadrunner runner, at the subject's head commit. A runner
+/// error, a timeout or an aborted job is a failed evidence row, never a pass.
+#[derive(Debug, Clone)]
+pub struct RemoteCargoDriver {
+    args: String,
+    remote: Option<caretaker_runner::RemoteRunner>,
+}
+
+impl RemoteCargoDriver {
+    pub fn new(args: impl Into<String>, remote: Option<caretaker_runner::RemoteRunner>) -> Self {
+        Self {
+            args: args.into(),
+            remote,
+        }
+    }
+}
+
+#[async_trait]
+impl Driver for RemoteCargoDriver {
+    fn kind(&self) -> EvidenceKind {
+        EvidenceKind::Build
+    }
+
+    async fn execute(
+        &self,
+        subject: &EvaluationSubject,
+        _runner: &CargoRunner,
+        _workdir: &Path,
+    ) -> VerificationResult<Evidence> {
+        let started = std::time::Instant::now();
+        let (exit_code, report) = match &self.remote {
+            None => (-1, "remote runner not configured".to_owned()),
+            Some(r) => match r.run_cargo(&self.args, &subject.head_sha).await {
+                Ok(o) if o.passed => (0, String::new()),
+                Ok(o) => (if o.exit_code == 0 { -1 } else { o.exit_code }, o.detail),
+                Err(e) => (-1, e.to_string()),
+            },
+        };
+        let out = CommandOutput {
+            exit_code,
+            stdout: String::new(),
+            stderr: report,
+            elapsed: started.elapsed(),
+            command: vec!["roadrunner".to_owned(), "cargo".to_owned(), self.args.clone()],
+        };
+        let mut ev = wrap_to_evidence(subject, self.kind(), out)?;
+        ev.producer.name = "roadrunner".to_owned();
+        Ok(ev)
+    }
+}
+
 /// Evidence for a profile command this build has no driver for: a failure, never a silent skip.
 fn unsupported_command_evidence(subject: &EvaluationSubject, kind: EvidenceKind, what: &str) -> Evidence {
     gates::failed(
@@ -635,6 +692,9 @@ fn kind_name(kind: EvidenceKind) -> &'static str {
 #[derive(Debug, Clone)]
 pub struct Verifier {
     runner: CargoRunner,
+    /// Opt-in remote backend for `fmt`/`check`/`test`/`clippy`. `None` (the default) runs everything
+    /// locally; no environment variable turns it on.
+    remote: Option<caretaker_runner::RemoteRunner>,
 }
 
 impl Default for Verifier {
@@ -647,7 +707,21 @@ impl Verifier {
     pub fn new(opts: RunnerOptions) -> Self {
         Self {
             runner: CargoRunner::new(opts),
+            remote: None,
         }
+    }
+
+    /// Run the cargo profile commands on a roadrunner runner instead of this machine. The gates
+    /// (`Pins`, `BaseFresh`, `NoRegression`, ...) still run locally: they need the local git.
+    #[must_use]
+    pub fn with_remote(mut self, remote: caretaker_runner::RemoteRunner) -> Self {
+        self.remote = Some(remote);
+        self
+    }
+
+    #[must_use]
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
     }
 
     pub fn runner(&self) -> &CargoRunner {
@@ -682,6 +756,9 @@ impl Verifier {
         let mut out = Vec::new();
         for cmd in &profile.commands {
             let driver: Box<dyn Driver> = match cmd {
+                ProfileCommand::Cargo(args) if self.remote.is_some() && is_remote_cargo(args) => {
+                    Box::new(RemoteCargoDriver::new(args.clone(), self.remote.clone()))
+                }
                 ProfileCommand::Cargo(args) if args.starts_with("fmt ") => Box::new(CargoFmtDriver),
                 ProfileCommand::Cargo(args) if args.starts_with("check ") => Box::new(CargoCheckDriver),
                 ProfileCommand::Cargo(args) if args.starts_with("test ") => Box::new(CargoTestDriver),
@@ -898,5 +975,100 @@ mod tests {
         let s = make_subject();
         let _ = s.digest(); // Exercise the digest function.
         let _ = ProfileId::new("rust-fast".to_owned());
+    }
+
+    mod remote {
+        use super::*;
+        use caretaker_runner::runner_protocol::{JobId, JobOutcome, JobResult, JobSpec, LeaseId};
+        use caretaker_runner::{JobPort, RemoteRunner, RunnerError};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        struct Fake {
+            outcome: JobOutcome,
+            sent: Mutex<Vec<JobSpec>>,
+        }
+
+        #[async_trait]
+        impl JobPort for Fake {
+            async fn submit(&self, spec: &JobSpec) -> Result<(), RunnerError> {
+                self.sent.lock().unwrap().push(spec.clone());
+                Ok(())
+            }
+            async fn await_result(&self, job: JobId, _t: Duration) -> Result<JobResult, RunnerError> {
+                let now = chrono::Utc::now();
+                Ok(JobResult {
+                    job_id: job,
+                    lease_id: LeaseId::new(),
+                    outcome: self.outcome.clone(),
+                    started_at: now,
+                    finished_at: now,
+                    output: None,
+                })
+            }
+        }
+
+        fn subject_at(sha: &str) -> EvaluationSubject {
+            EvaluationSubject {
+                head_sha: GitSha::new(sha),
+                ..make_subject()
+            }
+        }
+
+        fn remote(outcome: JobOutcome) -> (RemoteRunner, Arc<Fake>) {
+            let fake = Arc::new(Fake { outcome, sent: Mutex::new(Vec::new()) });
+            (RemoteRunner::new(fake.clone(), "rust:1.89", "https://github.com/webfold-ai/caretaker"), fake)
+        }
+
+        const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+        #[test]
+        fn the_remote_backend_is_off_by_default() {
+            assert!(!Verifier::default().is_remote());
+            assert!(!Verifier::new(RunnerOptions::default()).is_remote());
+            let (r, _) = remote(JobOutcome::Succeeded);
+            assert!(Verifier::default().with_remote(r).is_remote());
+        }
+
+        #[test]
+        fn only_runner_safe_cargo_commands_route_remote() {
+            assert!(is_remote_cargo("fmt --all -- --check"));
+            assert!(is_remote_cargo("clippy --workspace"));
+            assert!(!is_remote_cargo("package --allow-dirty"));
+            assert!(!is_remote_cargo(""));
+        }
+
+        #[tokio::test]
+        async fn a_remote_pass_is_a_passed_row_from_roadrunner() {
+            let (r, fake) = remote(JobOutcome::Succeeded);
+            let d = RemoteCargoDriver::new("check --workspace", Some(r));
+            let ev = d
+                .execute(&subject_at(SHA), &CargoRunner::default(), Path::new("."))
+                .await
+                .unwrap();
+            assert_eq!(ev.status, EvidenceStatus::Passed);
+            assert_eq!(ev.producer.name, "roadrunner");
+            assert_eq!(fake.sent.lock().unwrap().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_timeout_a_failure_and_a_short_sha_are_not_passes() {
+            for outcome in [JobOutcome::TimedOut, JobOutcome::Failed { exit_code: 101 }] {
+                let (r, _) = remote(outcome);
+                let ev = RemoteCargoDriver::new("test --workspace", Some(r))
+                    .execute(&subject_at(SHA), &CargoRunner::default(), Path::new("."))
+                    .await
+                    .unwrap();
+                assert_eq!(ev.status, EvidenceStatus::Failed);
+            }
+            // The default test subject has a 7-character sha: the runner refuses it, so the row fails.
+            let (r, fake) = remote(JobOutcome::Succeeded);
+            let ev = RemoteCargoDriver::new("test", Some(r))
+                .execute(&make_subject(), &CargoRunner::default(), Path::new("."))
+                .await
+                .unwrap();
+            assert_eq!(ev.status, EvidenceStatus::Failed);
+            assert!(fake.sent.lock().unwrap().is_empty());
+        }
     }
 }
