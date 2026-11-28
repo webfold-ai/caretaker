@@ -1,5 +1,5 @@
-//! Peek at `lore:results` on a running sangdb instance and print what's there -- a manual
-//! verification tool, `cargo run --example peek_results -p lease-client-sangdb -- <addr>`.
+//! Peek at `lore:results` on a running iotadb instance and print what's there -- a manual
+//! verification tool, `cargo run --example peek_results -p lease-client-iotadb -- <addr>`.
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

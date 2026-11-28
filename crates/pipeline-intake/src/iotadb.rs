@@ -1,4 +1,4 @@
-//! The production [`JobPort`]: submit to and await results from sangdb, through lore-runner's
+//! The production [`JobPort`]: submit to and await results from iotadb, through lore-runner's
 //! lease client (which signs the job and verifies the result).
 //!
 //! Jobs are routed to a task queue by executor ([`QueueMap`]), so a build is only ever offered to
@@ -10,25 +10,25 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use lease_client_sangdb::{SangdbConfig, SangdbLeaseClient};
+use lease_client_iotadb::{IotadbConfig, IotadbLeaseClient};
 use runner_protocol::{JobResult, JobSpec};
 
 use crate::ports::{JobPort, QueueMap};
 
-pub struct SangdbJobs {
+pub struct IotadbJobs {
     queues: QueueMap,
     /// One client per distinct queue.
-    clients: BTreeMap<String, SangdbLeaseClient>,
+    clients: BTreeMap<String, IotadbLeaseClient>,
 }
 
-impl SangdbJobs {
+impl IotadbJobs {
     #[must_use]
     pub fn new(addr: &str, queues: QueueMap, signing_key: &[u8]) -> Self {
         let clients = queues
             .all_queues()
             .into_iter()
             .map(|q| {
-                let client = SangdbLeaseClient::new(SangdbConfig::new(
+                let client = IotadbLeaseClient::new(IotadbConfig::new(
                     addr.to_string(),
                     q.clone(),
                     signing_key.to_vec(),
@@ -39,7 +39,7 @@ impl SangdbJobs {
         Self { queues, clients }
     }
 
-    fn client_for_queue(&self, queue: &str) -> Result<&SangdbLeaseClient, String> {
+    fn client_for_queue(&self, queue: &str) -> Result<&IotadbLeaseClient, String> {
         self.clients
             .get(queue)
             .ok_or_else(|| format!("no client for queue {queue:?}"))
@@ -47,7 +47,7 @@ impl SangdbJobs {
 }
 
 #[async_trait]
-impl JobPort for SangdbJobs {
+impl JobPort for IotadbJobs {
     async fn submit(&self, spec: &JobSpec) -> Result<(), String> {
         let queue = self.queues.queue_for(&spec.executor);
         self.client_for_queue(queue)?

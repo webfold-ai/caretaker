@@ -803,14 +803,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
-name = "lease-client-sangdb"
+name = "lease-client-iotadb"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
  "runner-core",
  "runner-protocol",
- "sangdb",
+ "iotadb",
  "serde_json",
  "thiserror",
  "tokio",
@@ -860,10 +860,10 @@ dependencies = [
  "chrono",
  "executor-buildkit",
  "executor-oci",
- "lease-client-sangdb",
+ "lease-client-iotadb",
  "runner-core",
  "runner-protocol",
- "sangdb",
+ "iotadb",
  "serde_json",
  "tokio",
  "tracing",
@@ -1008,7 +1008,7 @@ dependencies = [
  "hex",
  "hmac",
  "http-body-util",
- "lease-client-sangdb",
+ "lease-client-iotadb",
  "reqwest",
  "runner-protocol",
  "saga-pipeline",
@@ -1377,16 +1377,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "sangdb"
+name = "iotadb"
 version = "0.1.0"
-source = "git+https://github.com/Ptyktos/sangdb#657dc93c3506ccb7f1c7d9169d4e149964857f20"
+source = "git+https://github.com/webfold-ai/iotadb#657dc93c3506ccb7f1c7d9169d4e149964857f20"
 dependencies = [
  "async-trait",
  "bytes",
  "hashtrinity",
  "rustls",
  "rustls-native-certs",
- "sangdb-log",
+ "iotadb-log",
  "serde",
  "serde_json",
  "tokio",
@@ -1395,9 +1395,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "sangdb-log"
+name = "iotadb-log"
 version = "0.1.0"
-source = "git+https://github.com/Ptyktos/sangdb#657dc93c3506ccb7f1c7d9169d4e149964857f20"
+source = "git+https://github.com/webfold-ai/iotadb#657dc93c3506ccb7f1c7d9169d4e149964857f20"
 
 [[package]]
 name = "schannel"

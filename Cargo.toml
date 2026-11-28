@@ -10,8 +10,8 @@
 # favor of a smaller native protocol plus an importer.
 #
 # Control-plane migration in progress: the original bespoke BRPOP-hint + SET-NX-EX lease
-# protocol (`lease-client-sangdb`) is being replaced by sangdb's own durable workflow engine
-# (`sangdb::workflow` — a real, tested Temporal-equivalent: event-sourced `WorkflowExecution`,
+# protocol (`lease-client-iotadb`) is being replaced by iotadb's own durable workflow engine
+# (`iotadb::workflow` — a real, tested Temporal-equivalent: event-sourced `WorkflowExecution`,
 # `Service`'s poll/respond RPCs, task-queue-scoped activity dispatch). CI jobs become Activities
 # scheduled by a pipeline-run Workflow; `lore-runner` daemons become Temporal-style Workers. See
 # this workspace's crates for exactly how far that migration has gotten.
@@ -20,7 +20,7 @@ resolver = "2"
 members = [
     "crates/runner-protocol",
     "crates/runner-core",
-    "crates/lease-client-sangdb",
+    "crates/lease-client-iotadb",
     "crates/executor-oci",
     "crates/executor-microvm",
     "crates/executor-buildkit",
@@ -62,7 +62,7 @@ chrono = { version = "0.4", features = ["serde"] }
 # Internal
 runner-protocol = { path = "crates/runner-protocol" }
 runner-core = { path = "crates/runner-core" }
-lease-client-sangdb = { path = "crates/lease-client-sangdb" }
+lease-client-iotadb = { path = "crates/lease-client-iotadb" }
 executor-oci = { path = "crates/executor-oci" }
 pipeline-intake = { path = "crates/pipeline-intake" }
 executor-microvm = { path = "crates/executor-microvm" }

@@ -12,10 +12,10 @@ build layer. Everything else below was run.
 
 | Crate | Compile error against the pinned dependencies |
 |---|---|
-| `lease-client-sangdb` (so `lore-runner`, and `pipeline-intake` with its default `sangdb` feature) | `sangdb::workflow::Command: Serialize` and `Event: Deserialize` are not implemented. No ref of `Ptyktos/sangdb` has serde on the workflow types, and `sangdb`'s `resp.rs` has no `WF*` commands at all: the crate targets a sangdb that is not published (the "control-plane migration in progress" note in `Cargo.toml`). |
+| `lease-client-iotadb` (so `lore-runner`, and `pipeline-intake` with its default `iotadb` feature) | `iotadb::workflow::Command: Serialize` and `Event: Deserialize` are not implemented. No ref of `webfold-ai/iotadb` has serde on the workflow types, and `iotadb`'s `resp.rs` has no `WF*` commands at all: the crate targets a iotadb that is not published (the "control-plane migration in progress" note in `Cargo.toml`). |
 | `pipeline-intake` (lib) | `unresolved import saga_pipeline::runner::LeaseBook`: saga's default branch (`42890a0`) moved `LeaseBook` to `fleet-lease`. |
 
-Both are product changes (sangdb needs the serde derives and the `WF*` face, or this crate needs another client;
+Both are product changes (iotadb needs the serde derives and the `WF*` face, or this crate needs another client;
 `pipeline-intake` needs `fleet-lease`), so they are reported, not patched here.
 
 ## What changed in the repository, and why
@@ -25,10 +25,10 @@ Both are product changes (sangdb needs the serde derives and the `WF*` face, or 
   **stale**: it did not contain `pipeline-intake`, axum, reqwest or `saga-pipeline`, named three unreachable
   `internal.example` sources, and `cargo build --locked` could not work. It was regenerated minimally
   (`cargo metadata`, existing versions kept; git sources redirected to local checkouts at the pinned revs with
-  `url.<local>.insteadOf` in a scratch gitconfig) and now pins sangdb `657dc93`,
+  `url.<local>.insteadOf` in a scratch gitconfig) and now pins iotadb `657dc93`,
   hashtrinity `92a8863`, transport `829b91f`, relayfold `84169b1`, apeiron `255ca30`, saga `42890a0`. (It first pinned
-  sangdb `20acbcd`, hashtrinity `8de00ef`, transport `1f15133`, relayfold `2a79c5a`, apeiron `a2b5093`; sangdb is an unpinned
-  `git` dependency, so the lock moved it with `cargo update -p sangdb --precise 657dc93`, the rev that is on hashtrinity
+  iotadb `20acbcd`, hashtrinity `8de00ef`, transport `1f15133`, relayfold `2a79c5a`, apeiron `a2b5093`; iotadb is an unpinned
+  `git` dependency, so the lock moved it with `cargo update -p iotadb --precise 657dc93`, the rev that is on hashtrinity
   `92a8863`. saga stays at `42890a0`: saga-pipeline has no hashtrinity dependency.)
   To work on saga and lore-runner together use a local `[patch."https://github.com/Tasmanian-Cloud/saga"]` in an
   uncommitted `.cargo/config.toml`.
@@ -59,18 +59,18 @@ Only git-tracked files are visible to Nix: `git add` new files first. Builders n
 |---|---|
 | `lore-runner`, `pipeline-intake` binaries; OCI images; `repro-check` of them | **not built** (compile errors above) |
 | `lore-runner-sbom` | builds (12 crates); `repro-check`: REPRODUCIBLE |
-| gate `fmt` | **fail**: 164 diff hunks (largest: `lease-client-sangdb/src/lib.rs` 44) |
-| gate `deny` | **fail**: licences only: `sangdb` has no `license` field; bans and sources pass (re-run 2026-10-23 at apeiron `255ca30`: the `apeiron` GPL-3.0 `LICENSE` finding is gone, `255ca30` ships the Apache-2.0 text and the SPDX field) |
+| gate `fmt` | **fail**: 164 diff hunks (largest: `lease-client-iotadb/src/lib.rs` 44) |
+| gate `deny` | **fail**: licences only: `iotadb` has no `license` field; bans and sources pass (re-run 2026-10-23 at apeiron `255ca30`: the `apeiron` GPL-3.0 `LICENSE` finding is gone, `255ca30` ships the Apache-2.0 text and the SPDX field) |
 | gate `audit` | **fail**: 5 advisories in the lock: `rustls 0.23.45` RUSTSEC-2026-0346/0347/0348/0349, `rustls-webpki 0.103.15` RUSTSEC-2026-0382 (update the lock). The log also prints a "couldn't check if the package is yanked" line per crate (no network in the sandbox); the gate ignores `yanked` on purpose |
-| gates `test`, `clippy`, `doc` | **fail to compile** `lease-client-sangdb` (above); `doc` also reports 5 broken intra-doc links in it, `clippy` 2 `len() == 0` in `runner-core/src/daemon.rs:257,279` and 1 `must_use` in `executor-buildkit` |
-| diagnostic: the crates that compile | the same gates with the workspace restricted to `--workspace --no-default-features --exclude lore-runner --exclude lease-client-sangdb --exclude pipeline-intake` (not committed): **tests pass**: runner-protocol 24, runner-core 27, executor-buildkit 15, executor-oci 15 (+5 skipped). clippy fails (above) |
+| gates `test`, `clippy`, `doc` | **fail to compile** `lease-client-iotadb` (above); `doc` also reports 5 broken intra-doc links in it, `clippy` 2 `len() == 0` in `runner-core/src/daemon.rs:257,279` and 1 `must_use` in `executor-buildkit` |
+| diagnostic: the crates that compile | the same gates with the workspace restricted to `--workspace --no-default-features --exclude lore-runner --exclude lease-client-iotadb --exclude pipeline-intake` (not committed): **tests pass**: runner-protocol 24, runner-core 27, executor-buildkit 15, executor-oci 15 (+5 skipped). clippy fails (above) |
 
 No gate was weakened and no product code was edited, apart from the `saga-pipeline` dependency line and the lock.
 
 ## What was run
 
 Only the tests above (the compiling crates, inside the Nix sandbox). The daemons were not started: they do not
-build, and `lore-runner` additionally needs a sangdb with the `WF*` face and a Docker daemon for its executors.
+build, and `lore-runner` additionally needs a iotadb with the `WF*` face and a Docker daemon for its executors.
 
 ## Known limits (tas-nix defects found while doing this; patches are in the lead's report)
 

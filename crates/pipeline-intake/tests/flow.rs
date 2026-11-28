@@ -90,7 +90,7 @@ impl JobPort for FakeJobs {
             tokio::time::sleep(self.submit_delay).await;
         }
         if self.submit_fails.load(Ordering::SeqCst) {
-            return Err("sangdb unreachable".to_string());
+            return Err("iotadb unreachable".to_string());
         }
         self.submitted.lock().unwrap().push(spec.clone());
         Ok(())

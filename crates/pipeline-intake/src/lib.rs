@@ -22,7 +22,7 @@ pub mod docker_deployer;
 pub mod driver;
 pub mod edge_http;
 pub mod ports;
-#[cfg(feature = "sangdb")]
-pub mod sangdb;
+#[cfg(feature = "iotadb")]
+pub mod iotadb;
 pub mod server;
 pub mod store;
