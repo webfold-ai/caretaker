@@ -19,6 +19,7 @@ ignore = [
 version = 2
 allow = [
     "MIT",
+    "MIT-0",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
@@ -27,6 +28,7 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "CDLA-Permissive-2.0",
+    "CC0-1.0",
 ]
 confidence-threshold = 0.8
 # No exceptions. (`indymilter`, GPL-3.0-or-later, used to come in through `sangsec`'s milter adapter,
@@ -58,6 +60,7 @@ allow-git = [
     "https://github.com/webfold-ai/apeiron",
     "https://github.com/webfold-ai/wirefold",
     "https://github.com/webfold-ai/transcode",
+    "https://github.com/webfold-ai/roadrunner",
     "https://github.com/Ptyktos/modelfold",
     "https://github.com/Ptyktos/guardfold",
     "https://github.com/Ptyktos/verdict",
