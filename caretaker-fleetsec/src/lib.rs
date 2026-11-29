@@ -16,4 +16,4 @@ pub mod consumer;
 pub mod killswitch;
 pub mod store;
 
-pub use store::{RespStore, Store, StoreError};
+pub use store::{RespStore, Store, StoreError, ENV_KEY_FILE};
