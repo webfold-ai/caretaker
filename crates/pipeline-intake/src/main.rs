@@ -145,10 +145,13 @@ fn build() -> Result<(String, AppState), String> {
         &std::env::var("LORE_TASK_QUEUE").unwrap_or_else(|_| "tq".to_string()),
     )?;
     info!(queues = ?queues.all_queues(), "job queues");
-    let jobs = Arc::new(IotadbJobs::new(
+    // The iotadb key comes from the file named by IOTADB_KEY_FILE; a named-but-unreadable file stops startup.
+    let iotadb_key = lease_client_iotadb::key_from_env()?;
+    let jobs = Arc::new(IotadbJobs::with_iotadb_key(
         &std::env::var("LORE_IOTADB_ADDR").unwrap_or_else(|_| "127.0.0.1:6390".to_string()),
         queues,
         signing_key.as_bytes(),
+        iotadb_key,
     ));
 
     let driver = Arc::new(Driver::new(
@@ -186,6 +189,28 @@ async fn main() {
             std::process::exit(1);
         }
     };
+
+    // An iotadb that requires a key we do not have (or refuses ours) is a startup failure, not a retry loop.
+    let probe_cfg = lease_client_iotadb::IotadbConfig::new(
+        std::env::var("LORE_IOTADB_ADDR").unwrap_or_else(|_| "127.0.0.1:6390".to_string()),
+        "probe",
+        Vec::new(),
+    );
+    let probe_cfg = match probe_cfg.with_key_from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("pipeline-intake: {e}");
+            std::process::exit(1);
+        }
+    };
+    match lease_client_iotadb::IotadbLeaseClient::new(probe_cfg).check_access().await {
+        Err(e @ (lease_client_iotadb::AccessError::AuthRequired(_) | lease_client_iotadb::AccessError::AuthRejected(_))) => {
+            tracing::error!(error = ?e, "pipeline-intake: iotadb authentication failed at startup: set IOTADB_KEY_FILE to a file holding an iotadb key with scope iotadb:access");
+            std::process::exit(1);
+        }
+        Err(e) => tracing::warn!(error = ?e, "iotadb is not reachable yet; continuing"),
+        Ok(()) => {}
+    }
 
     // Reap runner leases whose job finished or whose TTL passed.
     let sweeper = state.clone();

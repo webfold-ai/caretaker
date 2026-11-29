@@ -42,6 +42,12 @@ pub enum RespError {
     Protocol(String),
     #[error("server returned an error: {0}")]
     Server(String),
+    /// The server answered `-NOAUTH`: it requires authentication and this client has no key.
+    #[error("the iotadb server requires authentication (`{0}`) but no key is configured: set IOTADB_KEY_FILE to a file holding an iotadb key with scope iotadb:access")]
+    AuthRequired(String),
+    /// The server refused the key this client sent (`-WRONGPASS`, or any error to `AUTH`).
+    #[error("the iotadb server refused this client's key (`{0}`): check the file named by IOTADB_KEY_FILE (tenant, scope iotadb:access, not revoked)")]
+    AuthRejected(String),
 }
 
 pub struct RespConnection {
@@ -54,6 +60,22 @@ impl RespConnection {
         let stream = TcpStream::connect(addr).await?;
         let (read_half, writer) = stream.into_split();
         Ok(Self { reader: BufReader::new(read_half), writer })
+    }
+
+    /// Connect and, when a key is configured, send `AUTH <key>` first (the only thing an authenticating iotadb server
+    /// hears from a new RESP connection). A refused key is `RespError::AuthRejected`, never a silent unauthenticated
+    /// connection. With no key nothing is sent; a server that demands one then answers `-NOAUTH` to the first
+    /// command, which [`Self::command`] reports as `RespError::AuthRequired`.
+    pub async fn connect_with_key(addr: &str, key: Option<&str>, timeout: std::time::Duration) -> Result<Self, RespError> {
+        let mut conn = Self::connect(addr).await?;
+        if let Some(key) = key {
+            match conn.command(&[b"AUTH", key.as_bytes()], timeout).await {
+                Ok(_) => {}
+                Err(RespError::Server(msg) | RespError::AuthRequired(msg)) => return Err(RespError::AuthRejected(msg)),
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(conn)
     }
 
     /// Encode `args` as a RESP array-of-bulk-strings request, send it, and read back exactly one
@@ -70,6 +92,7 @@ impl RespConnection {
             .await
             .map_err(|_| RespError::Protocol("read timed out".to_string()))??;
         match reply {
+            RespReply::Error(msg) if msg.starts_with("NOAUTH") => Err(RespError::AuthRequired(msg)),
             RespReply::Error(msg) => Err(RespError::Server(msg)),
             other => Ok(other),
         }
@@ -244,5 +267,57 @@ mod tests {
             .await
             .expect_err("must time out, not hang forever");
         assert!(matches!(err, RespError::Protocol(_)));
+    }
+
+    /// A fake server that plays `replies` back, one per request, and records the raw requests it receives.
+    async fn spawn_script(replies: Vec<&'static [u8]>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            for reply in replies {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                seen2.lock().unwrap().push(buf[..n].to_vec());
+                let _ = stream.write_all(reply).await;
+            }
+        });
+        (addr, seen)
+    }
+
+    const T: std::time::Duration = std::time::Duration::from_secs(1);
+
+    #[tokio::test]
+    async fn a_configured_key_is_sent_as_auth_before_anything_else() {
+        let (addr, seen) = spawn_script(vec![b"+OK\r\n", b"+PONG\r\n"]).await;
+        let mut conn = RespConnection::connect_with_key(&addr, Some("tc_k"), T).await.expect("auth ok");
+        conn.command(&[b"PING"], T).await.expect("ping");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0], b"*2\r\n$4\r\nAUTH\r\n$4\r\ntc_k\r\n", "AUTH is the first thing on the wire");
+        assert_eq!(seen[1], b"*1\r\n$4\r\nPING\r\n");
+    }
+
+    #[tokio::test]
+    async fn no_key_sends_no_auth() {
+        let (addr, seen) = spawn_script(vec![b"+PONG\r\n"]).await;
+        let mut conn = RespConnection::connect_with_key(&addr, None, T).await.expect("connect");
+        conn.command(&[b"PING"], T).await.expect("ping");
+        assert_eq!(seen.lock().unwrap()[0], b"*1\r\n$4\r\nPING\r\n");
+    }
+
+    #[tokio::test]
+    async fn noauth_is_auth_required_naming_the_key_file_and_wrongpass_is_auth_rejected() {
+        let (addr, _) = spawn_script(vec![b"-NOAUTH Authentication required.\r\n"]).await;
+        let mut conn = RespConnection::connect_with_key(&addr, None, T).await.expect("connect");
+        let err = conn.command(&[b"PING"], T).await.expect_err("must be Err");
+        assert!(matches!(err, RespError::AuthRequired(_)), "{err:?}");
+        assert!(err.to_string().contains("IOTADB_KEY_FILE"), "{err}");
+
+        let (addr, _) = spawn_script(vec![b"-WRONGPASS invalid username-password pair or user is disabled.\r\n"]).await;
+        let err = RespConnection::connect_with_key(&addr, Some("tc_bad"), T).await.err().expect("must be Err");
+        assert!(matches!(err, RespError::AuthRejected(_)), "{err:?}");
+        assert!(!err.to_string().contains("tc_bad"), "the key is never echoed: {err}");
     }
 }

@@ -24,20 +24,24 @@ pub struct IotadbJobs {
 impl IotadbJobs {
     #[must_use]
     pub fn new(addr: &str, queues: QueueMap, signing_key: &[u8]) -> Self {
+        Self::with_iotadb_key(addr, queues, signing_key, None)
+    }
+
+    /// Like [`Self::new`], authenticating every iotadb connection with `iotadb_key` (`AUTH <key>`), when given.
+    #[must_use]
+    pub fn with_iotadb_key(addr: &str, queues: QueueMap, signing_key: &[u8], iotadb_key: Option<String>) -> Self {
         let clients = queues
             .all_queues()
             .into_iter()
             .map(|q| {
-                let client = IotadbLeaseClient::new(IotadbConfig::new(
-                    addr.to_string(),
-                    q.clone(),
-                    signing_key.to_vec(),
-                ));
-                (q, client)
+                let mut cfg = IotadbConfig::new(addr.to_string(), q.clone(), signing_key.to_vec());
+                cfg.iotadb_key.clone_from(&iotadb_key);
+                (q, IotadbLeaseClient::new(cfg))
             })
             .collect();
         Self { queues, clients }
     }
+
 
     fn client_for_queue(&self, queue: &str) -> Result<&IotadbLeaseClient, String> {
         self.clients

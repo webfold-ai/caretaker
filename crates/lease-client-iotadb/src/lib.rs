@@ -44,7 +44,7 @@ use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use resp_client::{RespConnection, RespReply, RespScalar};
+use resp_client::{RespConnection, RespError, RespReply, RespScalar};
 use runner_core::{LeaseClient, LeaseClientError};
 use runner_protocol::{envelope, JobId, JobLease, JobResult, JobSpec, LeaseId, RunnerCapabilities};
 
@@ -68,6 +68,9 @@ pub struct IotadbConfig {
     pub poll_block_secs: u64,
     /// How long a spec or a result stays in iotadb before it expires.
     pub job_ttl: Duration,
+    /// An iotadb key (scope `iotadb:access`) sent as `AUTH <key>` on every connection. `None` sends nothing; a server
+    /// that requires authentication then fails every call loudly with a message naming `IOTADB_KEY_FILE`.
+    pub iotadb_key: Option<String>,
 }
 
 // The key never appears in `Debug` output, so a `{:?}` of a config in a log or a span is safe.
@@ -77,6 +80,7 @@ impl std::fmt::Debug for IotadbConfig {
             .field("addr", &self.addr)
             .field("task_queue", &self.task_queue)
             .field("signing_key", &"<redacted>")
+            .field("iotadb_key", &self.iotadb_key.as_ref().map(|_| "<redacted>"))
             .finish_non_exhaustive()
     }
 }
@@ -94,12 +98,63 @@ impl IotadbConfig {
             request_timeout: Duration::from_secs(5),
             poll_block_secs: 1,
             job_ttl: Duration::from_secs(24 * 3600),
+            iotadb_key: None,
         }
     }
 
     fn queue_key(&self) -> String {
         format!("{}{}", self.queue_key_prefix, self.task_queue)
     }
+
+    /// Use `key` as the iotadb key (`AUTH <key>` on every connection).
+    #[must_use]
+    pub fn with_key(mut self, key: impl Into<String>) -> Self {
+        self.iotadb_key = Some(key.into());
+        self
+    }
+
+    /// Read the iotadb key from the file named by `IOTADB_KEY_FILE`, if that variable is set. Set but unreadable or
+    /// empty is an `Err` (a misconfiguration must stop the process, not run unauthenticated); unset leaves no key,
+    /// which is right for a server that does not authenticate and loud (`AuthRequired`) for one that does.
+    pub fn with_key_from_env(self) -> Result<Self, String> {
+        Ok(match key_from_env()? {
+            Some(k) => self.with_key(k),
+            None => self,
+        })
+    }
+}
+
+/// The key named by `IOTADB_KEY_FILE`: `Ok(None)` when the variable is unset or empty, `Err` when it names a file that
+/// cannot be read or is empty.
+pub fn key_from_env() -> Result<Option<String>, String> {
+    match std::env::var(ENV_KEY_FILE) {
+        Ok(path) if !path.trim().is_empty() => read_key_file(path.trim()).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// The environment variable naming the file that holds the iotadb key.
+pub const ENV_KEY_FILE: &str = "IOTADB_KEY_FILE";
+
+/// Read an iotadb key from `path`: the file's trimmed content, which must not be empty. The key is never echoed.
+pub fn read_key_file(path: &str) -> Result<String, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("{ENV_KEY_FILE}: cannot read {path}: {e}"))?;
+    let key = raw.trim();
+    if key.is_empty() {
+        return Err(format!("{ENV_KEY_FILE}: {path} is empty"));
+    }
+    Ok(key.to_string())
+}
+
+/// Why [`IotadbLeaseClient::check_access`] failed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AccessError {
+    /// The server requires authentication and no key is configured.
+    AuthRequired(String),
+    /// The server refused the configured key.
+    AuthRejected(String),
+    /// Could not connect or talk to the server (not an authentication problem).
+    Unreachable(String),
 }
 
 pub struct IotadbLeaseClient {
@@ -115,10 +170,19 @@ impl IotadbLeaseClient {
     }
 
     async fn call(&self, args: &[&[u8]], timeout: Duration, what: &str) -> Result<RespReply, LeaseClientError> {
-        let mut conn = RespConnection::connect(&self.cfg.addr)
+        let mut conn = RespConnection::connect_with_key(&self.cfg.addr, self.cfg.iotadb_key.as_deref(), self.cfg.request_timeout)
             .await
             .map_err(|e| LeaseClientError::Request(format!("iotadb connect: {e}")))?;
         conn.command(args, timeout).await.map_err(|e| LeaseClientError::Request(format!("iotadb {what}: {e}")))
+    }
+
+    /// One `PING` over a fresh (authenticated) connection. Call it at startup: an authentication problem is then a
+    /// clear, early `AuthRequired`/`AuthRejected`, not a poll loop that logs and retries forever.
+    pub async fn check_access(&self) -> Result<(), AccessError> {
+        let mut conn = RespConnection::connect_with_key(&self.cfg.addr, self.cfg.iotadb_key.as_deref(), self.cfg.request_timeout)
+            .await
+            .map_err(access_error)?;
+        conn.command(&[b"PING"], self.cfg.request_timeout).await.map(|_| ()).map_err(access_error)
     }
 
     fn ttl_ms(&self) -> String {
@@ -221,6 +285,14 @@ pub enum AwaitResultError {
     Lease(#[from] LeaseClientError),
     #[error("no result for run {0} within the deadline")]
     TimedOut(String),
+}
+
+fn access_error(e: RespError) -> AccessError {
+    match e {
+        RespError::AuthRequired(m) => AccessError::AuthRequired(m),
+        RespError::AuthRejected(m) => AccessError::AuthRejected(m),
+        other => AccessError::Unreachable(other.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -335,5 +407,119 @@ mod tests {
     fn the_config_debug_never_prints_the_key() {
         let c = IotadbConfig::new("a:1", "q", b"super-secret".to_vec());
         assert!(!format!("{c:?}").contains("super-secret"));
+    }
+
+    #[test]
+    fn the_config_debug_never_prints_the_iotadb_key() {
+        let c = IotadbConfig::new("a:1", "q", b"sk".to_vec()).with_key("tc_do_not_print_me");
+        assert!(!format!("{c:?}").contains("tc_do_not_print_me"));
+    }
+
+    #[test]
+    fn read_key_file_trims_and_refuses_a_missing_or_empty_file() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".test-data").join(format!("keyfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("k");
+        std::fs::write(&f, "tc_abc\n").unwrap();
+        assert_eq!(read_key_file(f.to_str().unwrap()).unwrap(), "tc_abc");
+        std::fs::write(&f, " \n").unwrap();
+        assert!(read_key_file(f.to_str().unwrap()).unwrap_err().contains("empty"));
+        let e = read_key_file("/no/such/file").unwrap_err();
+        assert!(e.contains("IOTADB_KEY_FILE") && e.contains("/no/such/file"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Against the REAL authenticating iotadb-server (built from iotadb#79 and its follow-up), started as a child
+    /// process. Run with `IOTADB_SERVER_BIN=... IOTADB_MINT_KEY_BIN=... cargo test -p lease-client-iotadb -- --ignored`.
+    mod real_server {
+        use std::net::TcpListener;
+        use std::process::{Child, Command, Stdio};
+
+        use super::*;
+
+        struct Server {
+            child: Child,
+            addr: String,
+            dir: std::path::PathBuf,
+        }
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        fn port() -> u16 {
+            TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        }
+
+        /// A server whose kleis store holds two keys; returns the server, the good key file and a wrong (unknown) one.
+        fn start(tag: &str) -> (Server, String, String) {
+            let server_bin = std::env::var("IOTADB_SERVER_BIN").expect("set IOTADB_SERVER_BIN to a built iotadb-server");
+            let mint_bin = std::env::var("IOTADB_MINT_KEY_BIN").expect("set IOTADB_MINT_KEY_BIN to a built iotadb-mint-key");
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".test-data").join(format!("real-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("kleis")).unwrap();
+            let good = dir.join("good.key");
+            let out = Command::new(&mint_bin)
+                .args([dir.join("kleis").to_str().unwrap(), "acme", "lease", good.to_str().unwrap()])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "mint: {}", String::from_utf8_lossy(&out.stderr));
+            let bad = dir.join("bad.key");
+            std::fs::write(&bad, "tc_00000000000000000000000000000000").unwrap();
+            let (http, resp, pg) = (port(), port(), port());
+            let child = Command::new(&server_bin)
+                .args([http.to_string(), resp.to_string(), pg.to_string()])
+                .env_clear()
+                .env("IOTADB_EPHEMERAL", "1")
+                .env("IOTADB_KLEIS_DIR", dir.join("kleis"))
+                .env("IOTADB_AUTH_TENANT", "acme")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn iotadb-server");
+            let addr = format!("127.0.0.1:{resp}");
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while std::net::TcpStream::connect(&addr).is_err() {
+                assert!(std::time::Instant::now() < deadline, "server did not listen");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            (Server { child, addr, dir }, good.to_str().unwrap().to_string(), bad.to_str().unwrap().to_string())
+        }
+
+        #[tokio::test]
+        #[ignore = "needs IOTADB_SERVER_BIN and IOTADB_MINT_KEY_BIN"]
+        async fn no_key_fails_loudly_a_wrong_key_is_rejected_and_the_key_from_the_file_works() {
+            let (s, good, bad) = start("lease");
+
+            // No key: a clear AuthRequired from the preflight, and every call carries the same actionable message.
+            let anon = client(&s.addr, "q", KEY);
+            match anon.check_access().await {
+                Err(AccessError::AuthRequired(m)) => assert!(m.contains("NOAUTH"), "{m}"),
+                other => panic!("expected AuthRequired, got {other:?}"),
+            }
+            let err = anon.submit_job(&spec()).await.unwrap_err().to_string();
+            assert!(err.contains("requires authentication") && err.contains("IOTADB_KEY_FILE"), "{err}");
+
+            // A key kleis does not know: rejected, as such.
+            let wrong = IotadbLeaseClient::new(IotadbConfig::new(&s.addr, "q", KEY.to_vec()).with_key(read_key_file(&bad).unwrap()));
+            assert!(matches!(wrong.check_access().await, Err(AccessError::AuthRejected(_))));
+            assert!(wrong.submit_job(&spec()).await.unwrap_err().to_string().contains("refused this client's key"));
+
+            // The key read from its file: preflight passes and a job makes the full round trip.
+            let key = read_key_file(&good).unwrap();
+            let mk = || IotadbLeaseClient::new(IotadbConfig::new(&s.addr, "q", KEY.to_vec()).with_key(key.clone()));
+            let (producer, worker) = (mk(), mk());
+            producer.check_access().await.expect("an authenticated PING");
+            let sp = spec();
+            producer.submit_job(&sp).await.unwrap();
+            let lease = worker.poll_lease(&caps()).await.unwrap().expect("a job is queued");
+            assert_eq!(lease.job, sp);
+            worker.report_result(&result(sp.job_id, lease.lease_id, JobOutcome::Failed { exit_code: 3 })).await.unwrap();
+            let got = producer.await_result(&sp.job_id.to_string(), Duration::from_millis(50), Duration::from_secs(5)).await.unwrap();
+            assert_eq!(got.outcome, JobOutcome::Failed { exit_code: 3 });
+        }
     }
 }
