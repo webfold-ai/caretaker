@@ -114,3 +114,13 @@ cloudflared access login $hostname_of_your_instance | fgrep . | cargo login --re
 
 If you're using service auth tokens, you need to obtain a JWT from `CF_Authorization` cookie instead,
 by making an HTTP request to an endpoint protected by Cloudflare Accesss. Then pipe it to the `cargo login` command above.
+
+## Fork notice
+
+This repository is a fork of [cloudflare/freighter](https://github.com/cloudflare/freighter). The README above is upstream's. The workspace manifest declares the licence as "MIT OR Apache-2.0". Neither this fork nor upstream ships a LICENSE file at the time of writing.
+
+What differs from upstream: an optional crate-storage provider (`crates/freighter-storage/src/lore.rs`) that keeps crate files in a content-addressed store used by another Webfold AI project, plus CI and manifest changes from a merge of upstream commits. The two branches have diverged, and upstream has newer commits.
+
+## Security contact
+
+There is no SECURITY.md. Report privately to upstream at cloudflare/freighter or to the owners of this fork. Do not open a public issue.
