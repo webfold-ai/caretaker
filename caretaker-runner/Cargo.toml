@@ -12,9 +12,9 @@ caretaker-domain = { path = "../caretaker-domain" }
 # roadrunner is a service plus client libraries (webfold-ai/roadrunner README). Both crates MUST name the
 # identical source so Cargo resolves one copy of `JobSpec`.
 # Re-pinned to roadrunner master (RESP-queue lease client and stdout tail landed there).
-runner-protocol = { git = "https://github.com/webfold-ai/roadrunner", branch = "yokoszn/iotadb-key-auth" }
-runner-core = { git = "https://github.com/webfold-ai/roadrunner", branch = "yokoszn/iotadb-key-auth" }
-lease-client-iotadb = { git = "https://github.com/webfold-ai/roadrunner", branch = "yokoszn/iotadb-key-auth" } # TEMPORARY: roadrunner#13; back to master once it merges
+runner-protocol = { git = "https://github.com/webfold-ai/roadrunner", branch = "master" }
+runner-core = { git = "https://github.com/webfold-ai/roadrunner", branch = "master" }
+lease-client-iotadb = { git = "https://github.com/webfold-ai/roadrunner", branch = "master" }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
