@@ -138,6 +138,10 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Changed
+
+- apeiron's `LICENSE` is Apache-2.0 (since 2026-10-05, apeiron commit `752e0c4`); entries below that call apeiron FSL-1.1-Apache-2.0 record an earlier state and are no longer accurate. caretaker itself is Apache-2.0.
+
 ### Added
 
 - `caretaker-bindings`: the fleet's language-bindings standard. Classifies a repository
