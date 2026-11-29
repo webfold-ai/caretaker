@@ -1,31 +1,50 @@
 # roadrunner
 
-The remote CI / build-runner backend for webfold. It is **a service plus client libraries**, not a
-single library and not a drop-in executor.
+A build and test runner service in Rust. Clients submit jobs to a queue. Runner daemons pick them up, run them in containers and report the result.
 
-**Service side**
+## Status
 
-- `bins/lore-runner` is the runner daemon (binary name unchanged). It polls a task queue on
-  iotadb's durable workflow engine, runs each leased job in an executor (`executor-oci`,
-  `executor-buildkit`) and reports a result.
-- `crates/pipeline-intake` is the webhook -> build -> test -> deploy service (GitHub delivery in,
-  jobs out to the runners).
+Preview. The workspace is version 0.1.0 (`publish = false`; not on crates.io). The repository is private. The author of this README change did not build or run it (not verified).
 
-**Client libraries** (what other repositories depend on, by git `branch = "main"` and not by path)
+Per the crate descriptions in `crates/*/Cargo.toml`, these parts exist: the job wire format, the daemon core, the rootless-container executor, the BuildKit image-build executor, the deny-by-default egress proxy, the queue client for `iotadb` and the webhook intake service. These crates are placeholders only: `executor-microvm`, `executor-agent`, `log-stream`, `attestation` and `artifact-client`. The Nix build file still names an older build layer; read [`docs/NIX.md`](docs/NIX.md) before using it.
 
-- `runner-protocol`: the typed job wire format: `JobSpec` (image, command, trust class, network
-  policy, resource limits, a source pinned to an immutable 40-hex commit), `JobResult`,
-  HMAC-signed envelopes.
-- `lease-client-iotadb`: `IotadbLeaseClient::submit_job` / `await_result` against any iotadb RESP
-  server (a `BLPOP` queue plus signed spec and result keys; at-most-once delivery, see its crate doc).
-- `runner-core`: the `Executor` trait and the daemon lifecycle (only needed to write an executor).
+## What it does
 
-A consumer builds a `JobSpec`, submits it, and awaits the `JobResult`. It never reimplements the
-queue. The HMAC signing key is supplied by the deployment (environment or a secret store) and is
-never written in a repository.
+Roadrunner has a service side and a client side.
 
-**Not here:** GitHub Actions / GitLab CI runner-registration protocols. A YAML importer that lowers
-their workflows to `JobSpec`s is a separate, later layer. See `crates/runner-protocol/src/lib.rs`.
+**Service side.**
+- `bins/lore-runner` is the runner daemon. It takes jobs from a queue held in the `iotadb` workflow engine, runs each job in an executor, and reports a result.
+- `executor-oci` runs ordinary command, test and lint jobs in rootless containers. It does not mount the Docker socket into the job. Untrusted jobs get no network by default.
+- `executor-buildkit` builds a pinned commit into an image with `docker buildx build` and reports the image digest.
+- `egress-proxy` lets a job reach only the hosts on its allowlist.
+- `pipeline-intake` receives GitHub webhooks, checks them, submits a build job, waits for the result, runs tests and deploys.
 
-Nix build: `docs/NIX.md`. The flake still names the old build layer and the old git sources; see
-that file before relying on it.
+**Client side.** Other repositories depend on `runner-protocol`, `lease-client-iotadb` and `runner-core`. A client builds a `JobSpec` (image, command, trust class, network policy, resource limits and a source pinned to a 40-character commit), submits it and waits for the `JobResult`. Messages are signed with HMAC. The deployment supplies the signing key through the environment.
+
+## Quick start
+
+Not verified. From `bins/lore-runner/src/main.rs`, the daemon reads these environment variables: `LORE_SIGNING_KEY` (required), `LORE_IOTADB_ADDR` (default `127.0.0.1:6390`), `LORE_TASK_QUEUE` (default `tq`), `LORE_MAX_CONCURRENT_JOBS`, `LORE_RUNNER_ID_FILE`, `LORE_EGRESS_ALLOW_PRIVATE` and `RUST_LOG`.
+
+```sh
+cargo build --release -p lore-runner
+```
+
+You need a running `iotadb` server for the queue. Delivery from the queue is at most once; see the `lease-client-iotadb` crate documentation.
+
+## Scope and non-goals
+
+- It does not speak the GitHub Actions or GitLab runner protocols. An importer that turns their workflow files into jobs is a possible later layer.
+- Micro-VM isolation, agent sandboxes, log streaming, signed result evidence and artifact upload are not built.
+- It is a service plus libraries. It has no web interface.
+
+## Licence
+
+Apache-2.0. See [`LICENSE`](LICENSE).
+
+## Attribution
+
+`runner-core` adapts [cirun-agent](https://github.com/cirunlabs/cirun-agent) (MIT) and `executor-oci` adapts [rustwide](https://github.com/rust-lang/rustwide) (MIT or Apache-2.0). Full notices are in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
+
+## Security contact
+
+Email security@webfold.ai. Do not open a public issue for a vulnerability.
