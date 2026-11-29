@@ -64,6 +64,6 @@ allow-git = [
     "https://github.com/Ptyktos/modelfold",
     "https://github.com/Ptyktos/guardfold",
     "https://github.com/Ptyktos/verdict",
-    "https://github.com/Ptyktos/transport",
+    "https://github.com/webfold-ai/transport",
     "https://github.com/Ptyktos/relayfold",
 ]

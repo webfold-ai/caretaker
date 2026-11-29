@@ -2343,7 +2343,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 [[package]]
 name = "gsm"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/telos?rev=928cbfdf9855cc63c62c035172712103153c9e80#928cbfdf9855cc63c62c035172712103153c9e80"
+source = "git+https://github.com/webfold-ai/telos?rev=ec2c123c2ade5a7d0cf6095943117b70004bcb06#ec2c123c2ade5a7d0cf6095943117b70004bcb06"
 dependencies = [
  "csv",
  "serde",
@@ -2626,7 +2626,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core",
 ]
 
 [[package]]
@@ -5264,13 +5264,7 @@ checksum = "f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e"
 [[package]]
 name = "smartstring"
 version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3fb72c633efbaa2dd666986505016c32c3044395ceaf881518399d2f4127ee29"
-dependencies = [
- "autocfg",
- "static_assertions",
- "version_check",
-]
+source = "git+https://github.com/webfold-ai/telos?rev=ec2c123c2ade5a7d0cf6095943117b70004bcb06#ec2c123c2ade5a7d0cf6095943117b70004bcb06"
 
 [[package]]
 name = "smol_str"
@@ -5816,7 +5810,7 @@ dependencies = [
 [[package]]
 name = "telos-policy"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/telos?rev=928cbfdf9855cc63c62c035172712103153c9e80#928cbfdf9855cc63c62c035172712103153c9e80"
+source = "git+https://github.com/webfold-ai/telos?rev=ec2c123c2ade5a7d0cf6095943117b70004bcb06#ec2c123c2ade5a7d0cf6095943117b70004bcb06"
 dependencies = [
  "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc)",
  "cedar-policy",
@@ -6223,7 +6217,7 @@ source = "git+https://github.com/webfold-ai/transcode?rev=f855e4217105863354f58c
 [[package]]
 name = "transport"
 version = "0.4.0"
-source = "git+https://github.com/Ptyktos/transport?rev=74e3ce1beb2988cb4ddf20c20a501e73e83bd9e4#74e3ce1beb2988cb4ddf20c20a501e73e83bd9e4"
+source = "git+https://github.com/webfold-ai/transport?rev=74e3ce1beb2988cb4ddf20c20a501e73e83bd9e4#74e3ce1beb2988cb4ddf20c20a501e73e83bd9e4"
 dependencies = [
  "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=1c3d4a1da565cde409f6f3cb343086aa6853eb9c)",
  "aws-lc-rs",
@@ -6660,7 +6654,7 @@ version = "0.57.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "12342cb4d8e3b046f3d80effd474a7a02447231330ef77d71daa6fbc40681143"
 dependencies = [
- "windows-core 0.57.0",
+ "windows-core",
  "windows-targets",
 ]
 
@@ -6670,23 +6664,10 @@ version = "0.57.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2ed2439a290666cd67ecce2b0ffaad89c2a56b976b736e6ece670297897832d"
 dependencies = [
- "windows-implement 0.57.0",
- "windows-interface 0.57.0",
+ "windows-implement",
+ "windows-interface",
  "windows-result 0.1.2",
  "windows-targets",
-]
-
-[[package]]
-name = "windows-core"
-version = "0.62.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
-dependencies = [
- "windows-implement 0.60.2",
- "windows-interface 0.59.3",
- "windows-link",
- "windows-result 0.4.1",
- "windows-strings",
 ]
 
 [[package]]
@@ -6701,32 +6682,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "windows-implement"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "windows-interface"
 version = "0.57.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29bee4b38ea3cde66011baa44dba677c432a78593e202392d1e9070cf2a7fca7"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "windows-interface"
-version = "0.59.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6753,15 +6712,6 @@ name = "windows-result"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
-dependencies = [
- "windows-link",
-]
-
-[[package]]
-name = "windows-strings"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
 dependencies = [
  "windows-link",
 ]
