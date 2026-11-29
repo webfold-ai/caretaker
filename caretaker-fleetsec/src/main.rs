@@ -151,7 +151,13 @@ enum KillCmd {
 
 fn store(cli: &Cli) -> Result<RespStore> {
     match &cli.iotadb {
-        Some(a) => Ok(RespStore::new(a.clone())),
+        Some(a) => {
+            let s = RespStore::new(a.clone()).with_key_from_env();
+            match s.config_error() {
+                Some(e) => bail!("{e}"),
+                None => Ok(s),
+            }
+        }
         None => bail!("--iotadb host:port (or FLEETSEC_IOTADB) is required"),
     }
 }
@@ -295,7 +301,8 @@ fn verdict_exit(cli: &Cli, cap: Capability, policy: OnError, state_dir: Option<&
         cli.iotadb
             .clone()
             .unwrap_or_else(|| "FLEETSEC_IOTADB-unset:0".to_string()),
-    );
+    )
+    .with_key_from_env(); // an unreadable key file is a StoreError::Config on every call: the consumer policy decides
     let dir = state_dir.map_or_else(consumer::default_state_dir, std::path::Path::to_path_buf);
     let v = consumer::check(&store, cap, &dir, policy);
     if let Some(w) = &v.warning {

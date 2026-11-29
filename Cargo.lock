@@ -3113,7 +3113,7 @@ dependencies = [
 [[package]]
 name = "lease-client-iotadb"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/roadrunner?branch=master#44ecbd864dc2299a5c10dedc51c64cb7adc6dff2"
+source = "git+https://github.com/webfold-ai/roadrunner?branch=yokoszn%2Fiotadb-key-auth#1f72f4756c8dba6d68e49a871cdb05dbaa0fd0c0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4592,7 +4592,7 @@ dependencies = [
 [[package]]
 name = "runner-core"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/roadrunner?branch=master#44ecbd864dc2299a5c10dedc51c64cb7adc6dff2"
+source = "git+https://github.com/webfold-ai/roadrunner?branch=yokoszn%2Fiotadb-key-auth#1f72f4756c8dba6d68e49a871cdb05dbaa0fd0c0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4610,7 +4610,7 @@ dependencies = [
 [[package]]
 name = "runner-protocol"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/roadrunner?branch=master#44ecbd864dc2299a5c10dedc51c64cb7adc6dff2"
+source = "git+https://github.com/webfold-ai/roadrunner?branch=yokoszn%2Fiotadb-key-auth#1f72f4756c8dba6d68e49a871cdb05dbaa0fd0c0"
 dependencies = [
  "chrono",
  "hex",

@@ -24,8 +24,8 @@ mod registry;
 mod transport;
 pub use registry::Registry;
 pub use transport::{
-    IotadbPort, ENV_ADDR, ENV_IMAGE, ENV_KEY_FILE, ENV_QUEUE, ENV_REGISTRY, ENV_REGISTRY_INDEX,
-    ENV_REGISTRY_PROVIDER, ENV_REPO_URL, ENV_SWITCH,
+    IotadbPort, ENV_ADDR, ENV_IMAGE, ENV_IOTADB_KEY_FILE, ENV_KEY_FILE, ENV_QUEUE, ENV_REGISTRY,
+    ENV_REGISTRY_INDEX, ENV_REGISTRY_PROVIDER, ENV_REPO_URL, ENV_SWITCH,
 };
 
 use std::sync::Arc;

@@ -19,6 +19,8 @@ use crate::{JobPort, RemoteRunner, RunnerError};
 pub const ENV_SWITCH: &str = "CARETAKER_RUNNER";
 pub const ENV_ADDR: &str = "CARETAKER_RUNNER_IOTADB_ADDR";
 pub const ENV_KEY_FILE: &str = "CARETAKER_RUNNER_SIGNING_KEY_FILE";
+/// Optional: the file holding the iotadb key (scope `iotadb:access`) for an iotadb that requires authentication.
+pub const ENV_IOTADB_KEY_FILE: &str = "IOTADB_KEY_FILE";
 pub const ENV_IMAGE: &str = "CARETAKER_RUNNER_IMAGE";
 pub const ENV_REPO_URL: &str = "CARETAKER_RUNNER_REPO_URL";
 pub const ENV_QUEUE: &str = "CARETAKER_RUNNER_QUEUE";
@@ -41,8 +43,21 @@ impl std::fmt::Debug for IotadbPort {
 impl IotadbPort {
     #[must_use]
     pub fn new(addr: impl Into<String>, queue: impl Into<String>, signing_key: Vec<u8>) -> Self {
+        Self::with_iotadb_key(addr, queue, signing_key, None)
+    }
+
+    /// Like [`Self::new`], sending `AUTH <iotadb_key>` on every connection to an iotadb that requires a key.
+    #[must_use]
+    pub fn with_iotadb_key(
+        addr: impl Into<String>,
+        queue: impl Into<String>,
+        signing_key: Vec<u8>,
+        iotadb_key: Option<String>,
+    ) -> Self {
+        let mut cfg = IotadbConfig::new(addr, queue, signing_key);
+        cfg.iotadb_key = iotadb_key;
         Self {
-            client: IotadbLeaseClient::new(IotadbConfig::new(addr, queue, signing_key)),
+            client: IotadbLeaseClient::new(cfg),
         }
     }
 }
@@ -94,7 +109,11 @@ impl RemoteRunner {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| DEFAULT_QUEUE.to_owned());
         let key = read_key(Path::new(&key_file))?;
-        let port = Arc::new(IotadbPort::new(addr, queue, key));
+        let iotadb_key = match get(ENV_IOTADB_KEY_FILE).filter(|v| !v.trim().is_empty()) {
+            Some(path) => Some(read_iotadb_key(Path::new(path.trim()))?),
+            None => None,
+        };
+        let port = Arc::new(IotadbPort::with_iotadb_key(addr, queue, key, iotadb_key));
         let mut runner = Self::new(port, image, repo_url);
         if let Some(name) = get(ENV_REGISTRY).filter(|v| !v.is_empty()) {
             let index = need(ENV_REGISTRY_INDEX)?;
@@ -106,6 +125,25 @@ impl RemoteRunner {
         }
         Ok(Some(runner))
     }
+}
+
+/// The iotadb key from its file (trimmed, never echoed). A named file that cannot be read or is empty is a
+/// configuration error: the runner must not start unauthenticated against a server that wants a key.
+fn read_iotadb_key(path: &Path) -> Result<String, RunnerError> {
+    let raw = std::fs::read_to_string(path).map_err(|e| {
+        RunnerError::Config(format!(
+            "{ENV_IOTADB_KEY_FILE}: cannot read {}: {}",
+            path.display(),
+            e.kind()
+        ))
+    })?;
+    let key = raw.trim();
+    if key.is_empty() {
+        return Err(RunnerError::Config(format!(
+            "{ENV_IOTADB_KEY_FILE}: the key file is empty"
+        )));
+    }
+    Ok(key.to_owned())
 }
 
 fn read_key(path: &Path) -> Result<Vec<u8>, RunnerError> {
@@ -211,6 +249,42 @@ mod tests {
         ]);
         let e = RemoteRunner::from_vars(v).unwrap_err().to_string();
         assert!(e.contains(ENV_REGISTRY_INDEX));
+    }
+
+    #[test]
+    fn the_iotadb_key_file_is_optional_but_a_named_bad_one_fails_closed_naming_the_variable() {
+        let dir = tempfile::tempdir().unwrap();
+        let signing = dir.path().join("sign");
+        std::fs::write(&signing, "s\n").unwrap();
+        let base = |extra: Option<&str>| {
+            let mut pairs = vec![
+                (ENV_SWITCH, "roadrunner"),
+                (ENV_ADDR, "127.0.0.1:1"),
+                (ENV_IMAGE, "i"),
+                (ENV_REPO_URL, "https://x/y"),
+                (ENV_KEY_FILE, signing.to_str().unwrap()),
+            ];
+            if let Some(p) = extra {
+                pairs.push((ENV_IOTADB_KEY_FILE, p));
+            }
+            vars(&pairs)
+        };
+        // Unset: fine (a server without authentication needs none).
+        assert!(RemoteRunner::from_vars(base(None)).unwrap().is_some());
+        // Set and good.
+        let good = dir.path().join("iotadb.key");
+        std::fs::write(&good, "tc_example\n").unwrap();
+        assert!(RemoteRunner::from_vars(base(Some(good.to_str().unwrap())))
+            .unwrap()
+            .is_some());
+        // Set but missing or empty: an error that names IOTADB_KEY_FILE, never a silent unauthenticated run.
+        let empty = dir.path().join("empty");
+        std::fs::write(&empty, " \n").unwrap();
+        for p in [dir.path().join("absent"), empty] {
+            let e = RemoteRunner::from_vars(base(Some(p.to_str().unwrap()))).unwrap_err();
+            assert!(matches!(e, RunnerError::Config(_)));
+            assert!(e.to_string().contains(ENV_IOTADB_KEY_FILE), "{e}");
+        }
     }
 
     #[test]
