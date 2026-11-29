@@ -78,11 +78,24 @@ async fn main() {
         "daemon config resolved"
     );
 
-    let lease_client = Arc::new(IotadbLeaseClient::new(IotadbConfig::new(
-        iotadb_addr,
-        task_queue,
-        signing_key,
-    )));
+    // The iotadb key comes from the file named by IOTADB_KEY_FILE; a named-but-unreadable file stops startup.
+    let iotadb_cfg = match IotadbConfig::new(iotadb_addr, task_queue, signing_key).with_key_from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("{e}");
+            std::process::exit(1);
+        }
+    };
+    let lease_client = Arc::new(IotadbLeaseClient::new(iotadb_cfg));
+    // An iotadb that requires a key we do not have (or refuses ours) is a startup failure, not a retry loop.
+    match lease_client.check_access().await {
+        Err(e @ (lease_client_iotadb::AccessError::AuthRequired(_) | lease_client_iotadb::AccessError::AuthRejected(_))) => {
+            tracing::error!(error = ?e, "iotadb authentication failed at startup: set IOTADB_KEY_FILE to a file holding an iotadb key with scope iotadb:access");
+            std::process::exit(1);
+        }
+        Err(e) => tracing::warn!(error = ?e, "iotadb is not reachable yet; continuing"),
+        Ok(()) => {}
+    }
 
     let daemon = Daemon::new(capabilities, Arc::new(registry), lease_client, max_concurrent_jobs);
 
