@@ -2,7 +2,7 @@
 
 **Scope.** `caretaker` is a self-hosted Rust daemon that orchestrates
 dependency-update PRs via three forges (Gitea, GitLab, GitHub) using the
-`Ptyktos/sandboxes` substrate. Production hardening for caretaker
+`webfold-ai/sandboxes` substrate. Production hardening for caretaker
 **is** the construction of an evidence-collection pipeline that satisfies
 five control families in parallel:
 
@@ -218,7 +218,7 @@ Source: `caretaker_merge::candidate::CandidateEngine::authorise_merge`.
   "ts": "2026-01-15T03:22:01.123Z",
   "principal": "merge-queue-controller",
   "tenant_id": "tenant_01ABC",
-  "repository_id": "Ptyktos/sandboxes",
+  "repository_id": "webfold-ai/sandboxes",
   "change_id": "chg_01ABC",
   "candidate_sha": "1111111111111111111111111111111111111111",
   "expected_head_sha": "2222222222222222222222222222222222222222",
@@ -254,7 +254,7 @@ in the event — only the field name. This satisfies `PCI-DSS Req 3.4`
 ### 3.9 Benches (ISO 9001 9.1.1, SOC 2 CC7.2)
 
 Source: criterion.rs benches (Phase 1) and `spbench`
-(spbench — Ptyktos's CodSpeed fork) in Phase 2. The bench results
+(spbench — Webfold's CodSpeed fork) in Phase 2. The bench results
 flow through `benchmarks/spbench_evidence.sh` which writes
 signed `BenchResult` events into the JSONL stream.
 
@@ -311,7 +311,7 @@ spbench's simulation mode is deterministic CPU simulation with
 <1% variance: yesterday's bench and today's bench compare
 cleanly. Combined with spbench's built-in regression detection
 (>10% drift = CI fail), the SLO contract is automated. The
-Ptyktos integration also stores results in iotadb (the same
+Webfold integration also stores results in iotadb (the same
 append-only store the evidence spec recommends), giving us "one
 store for compliance retention".
 
@@ -461,7 +461,7 @@ What this means in practice:
 
 - **Req 6.3** (vulnerability management) — `cargo audit` running on every
   CI build, with results emitted to the evidence stream (§3.4).
-- **Req 6.4** (change management) — PRs to `Ptyktos/caretaker` require
+- **Req 6.4** (change management) — PRs to `webfold-ai/caretaker` require
   passing the rank-0 gates; the gate results stream to evidence
   (§3.1).
 - **Req 7** (access control) — CedarStubAuthorizer + Tier-0 deny-list
@@ -483,7 +483,7 @@ covers those.
 
 ## 6. ISO 27001:2022 — Statement of Applicability
 
-The ISMS scope is the 19-crate caretaker workspace + the Ptyktos
+The ISMS scope is the 19-crate caretaker workspace + the Webfold
 substrate it depends on. Each Annex A control in the 2022 revision
 maps to a caretaker component below. **N/A** means "covered by Stripe
 out of scope" or "covered by the platform" (GitLab ops, AWS account
@@ -498,7 +498,7 @@ security).
 | 5.3 | Segregation of duties | Applicable | Tier-0 requires two-eyes; `merge-queue-controller` cannot edit policy |
 | 5.7 | Threat intelligence | Applicable | `caretakerd::threats::ThreatIntel` |
 | 5.15 | Access control | Applicable | `CedarStubAuthorizer`, `DenyAllAuthorizer` sentinel, Tier-0 deny |
-| 5.19 | Information security in supplier relationships | Applicable | Ptyktos substrate lock + `cargo deny` exceptions |
+| 5.19 | Information security in supplier relationships | Applicable | Webfold substrate lock + `cargo deny` exceptions |
 | 5.23 | Information security for use of cloud services | Partial | Stripe + AWS; caretaker's part = token lifecycle |
 | 5.24 | Information security incident management | Applicable | threat-intel layer's deny-log; `reaper_expired` in waiver registry |
 | 5.30 | ICT readiness for business continuity | N/A | caretaker is single-region; platform-level concern |
@@ -540,7 +540,7 @@ security).
 | 8.27 | Secure system architecture & engineering | Applicable | `docs/architecture.md`, `docs/security-policy.md` |
 | 8.28 | Secure coding | Applicable | AGENTS.md "no unsafe, no unwrap in libraries" + clippy set |
 | 8.29 | Security testing in development & acceptance | Applicable | 176-test suite + 8 benches + cargo audit |
-| 8.30 | Outsourced development | N/A | Ptyktos substrate is open-source; no contractor access |
+| 8.30 | Outsourced development | N/A | Webfold substrate is open-source; no contractor access |
 | 8.31 | Separation of development / test / production | Applicable | Tier-aware merge authority; test benches in `caretaker-bench` |
 | 8.32 | Change management | Applicable | rank-0 gates + PR template |
 | 8.33 | Test information | Applicable | `cargo test --workspace` results stream to evidence (§3.1) |
@@ -563,13 +563,13 @@ engine) is deterministic code.
 | A.5.2 AI policy | `docs/security-policy.md`, this spec |
 | A.6.2.2 AI roles | principal-split §4 |
 | A.6.4 AI impact assessment | §7.3 risk register |
-| A.7.4 AI third-party | Ptyktos substrate lock + `cargo deny` exceptions |
+| A.7.4 AI third-party | Webfold substrate lock + `cargo deny` exceptions |
 | A.8.4 AI risk assessment | §7.3 |
 | A.8.6 AI audit logging | §3 evidence catalogue |
 | A.8.25 AI secure coding | AGENTS.md floor |
 | A.9.4 AI system lifecycle | `caretakerd::run` orchestration |
 | A.10.4 AI data | evidence stream §3 (data lineage through merge events) |
-| A.11.4 AI third-party monitoring | Ptyktos substrate monitoring |
+| A.11.4 AI third-party monitoring | Webfold substrate monitoring |
 | A.12.4 AI transparency | §7.4 disclosure obligations |
 
 ### 7.2 Risk register (AI-specific)
@@ -577,7 +577,7 @@ engine) is deterministic code.
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
 | Prompt-injection against agent-proposer | Medium | High (Tier-0 PR) | `agent-proposer` cannot merge; only drafts; Tier-0 deny-list |
-| Model supply-chain (Ptyktos substrate) | Low | Critical | `cargo deny` + substrate lock; `caretaker-domain/src/redact.rs` exempts nothing |
+| Model supply-chain (Webfold substrate) | Low | Critical | `cargo deny` + substrate lock; `caretaker-domain/src/redact.rs` exempts nothing |
 | Training-data poisoning | Low | High | No fine-tuning by caretaker; only pre-trained model output |
 | Bias in dependency selection | Medium | Medium | `caretaker-planner::choose_target` rules are explicit; `InMemoryPolicy` audit-able |
 | Automated-decision explainability | High | Medium | Every `NormalisedEvent` carries full provenance (canonical-form) |
@@ -689,7 +689,7 @@ Request: "Show me the change-management evidence for the audit window."
 
 Response time: 5 minutes.
 
-Command: `git log --since 2025-01-01 --until 2025-12-31 Ptyktos/caretaker`
+Command: `git log --since 2025-01-01 --until 2025-12-31 webfold-ai/caretaker`
 correlated with `caretakerctl evidence ls --kind rank0_gate --since ...`
 to verify each PR passed the rank-0 gates.
 
@@ -1023,7 +1023,7 @@ caretaker's answer is:
 5. **AI system lifecycle is governed**: `caretakerd::run`
    orchestrates every AI decision through the authorizer.
 6. **AI data lineage is preserved**: every event carries provenance.
-7. **AI third-party is governed**: Ptyktos substrate lock + `cargo
+7. **AI third-party is governed**: Webfold substrate lock + `cargo
    deny` exceptions + `cargo audit`.
 8. **AI transparency is published**: this spec, `docs/architecture.md`,
    `docs/security-policy.md`.

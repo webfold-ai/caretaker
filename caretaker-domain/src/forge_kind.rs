@@ -65,11 +65,11 @@ mod tests {
         assert_eq!(
             ProviderKind::Github.detects_native_change_url(
                 "https://github.com",
-                "Ptyktos",
+                "webfold-ai",
                 "caretaker",
                 "42"
             ),
-            "https://github.com/Ptyktos/caretaker/pull/42"
+            "https://github.com/webfold-ai/caretaker/pull/42"
         );
         assert_eq!(
             ProviderKind::Gitlab.detects_native_change_url(

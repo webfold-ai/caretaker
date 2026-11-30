@@ -12,7 +12,7 @@ that day. `[src]` = read from source. `[VERIFIED-HOME]` = I opened the path in o
 through the GitHub API this session. `UNVERIFIED` marks anything I did not open.
 
 **One correction to our own notes, because it is the drift that keeps biting:** `memoryfold`,
-`lexigraph` and `codebasegraph` do **not** exist as repositories under `webfold-ai` or `Ptyktos`
+`lexigraph` and `codebasegraph` do **not** exist as repositories under `webfold-ai` or `Webfold`
 today (`gh repo view` → 404 for all three). Anything below that used to point at them points at
 **iotadb** instead, which is live (pushed 2026-11-26) and whose `src/` carries the faces.
 

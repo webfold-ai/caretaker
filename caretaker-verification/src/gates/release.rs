@@ -939,14 +939,14 @@ mod tests {
 
     #[tokio::test]
     async fn control_a_release_body_for_another_project_fails() {
-        // The shipped defect: the body described `Ptyktos-coding-agent` in the webfold repo.
+        // The shipped defect: the body described `Webfold-coding-agent` in the webfold repo.
         let other =
-            "[workspace]\ngit_release_body = \"\"\"\\\n# Ptyktos-coding-agent v{{ version }}\n\"\"\"\n";
+            "[workspace]\ngit_release_body = \"\"\"\\\n# Webfold-coding-agent v{{ version }}\n\"\"\"\n";
         let (_s, w) = repo_with(&[("release-plz.toml", other)]);
         let (st, msg) = status(&ReleaseConfigDriver, &w).await;
         assert_eq!(st, EvidenceStatus::Failed, "{msg}");
         assert!(msg.contains("names no workspace package"), "{msg}");
-        assert!(msg.contains("Ptyktos-coding-agent"), "{msg}");
+        assert!(msg.contains("Webfold-coding-agent"), "{msg}");
     }
 
     #[tokio::test]

@@ -9,7 +9,7 @@
 {
   description = "zentinel (public Pingora-based proxy) built with the tas-nix-build library";
   inputs = {
-    tas-nix.url = "git+https://github.com/Ptyktos/caretaker?dir=nix&rev=REPLACE_WITH_40_HEX_REV&shallow=1";
+    tas-nix.url = "git+https://github.com/webfold-ai/caretaker?dir=nix&rev=REPLACE_WITH_40_HEX_REV&shallow=1";
     gateway-api-rs = {
       url = "git+https://github.com/kube-rs/gateway-api-rs?rev=1265c85370eb9a0fd72b55634a5e99bea4fea713&shallow=1";
       flake = false;

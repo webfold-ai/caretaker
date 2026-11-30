@@ -61,7 +61,7 @@ stage_docker() {
     # Where images go is the operator's choice: set CARETAKER_REGISTRY (for example ghcr.io/<org>) and,
     # if the source repository is not this one, CARETAKER_SOURCE_URL.
     : "${CARETAKER_REGISTRY:?set CARETAKER_REGISTRY to the registry namespace to push to}"
-    local source_url="${CARETAKER_SOURCE_URL:-https://github.com/Ptyktos/caretaker}"
+    local source_url="${CARETAKER_SOURCE_URL:-https://github.com/webfold-ai/caretaker}"
     for bin in caretakerd caretakerctl; do
         docker build --target runtime \
             --build-arg BINARY="$bin" \

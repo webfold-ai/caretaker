@@ -1,6 +1,6 @@
 //! Secret-redaction helpers for `Debug` impls and tracing formatters.
 //!
-//! The Ptyktos floor (per `AGENTS.md`) is: secrets are never read, written,
+//! The Webfold floor (per `AGENTS.md`) is: secrets are never read, written,
 //! or committed. The runtime floor is: secrets never appear in logs, error
 //! strings, debug dumps, or panic messages. The `tracing-subscriber` layer
 //! this crate is meant to be paired with — `caretaker-telemetry` (Phase 2)

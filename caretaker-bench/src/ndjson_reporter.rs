@@ -1,6 +1,6 @@
 //! NDJSON reporter — every measurement becomes one JSON line.
 //!
-//! Ptyktos's `sang-codspeed` / `spbench` ingest NDJSON. We don't want a
+//! Webfold's `sang-codspeed` / `spbench` ingest NDJSON. We don't want a
 //! hard dependency on those crates for `cargo bench` runs that should stay
 //! hermetic, so we just write to stdout in the shape they expect.
 //!

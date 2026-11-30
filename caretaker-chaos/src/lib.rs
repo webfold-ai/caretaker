@@ -1,4 +1,4 @@
-//! `caretaker-chaos`: the chaos substrate merged from `Ptyktos/faultbox`.
+//! `caretaker-chaos`: the chaos substrate merged from `webfold-ai/faultbox`.
 //!
 //! * **Data plane** ([`proxy`]): a TCP proxy that delays, throttles, resets or stalls bytes according to
 //!   a stack of [`Toxic`]s (latency, jitter, bandwidth, reset_peer, timeout, slow_close).

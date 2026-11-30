@@ -2438,7 +2438,7 @@ already there.
 **Example (FAIL):** a new Python inference file written before checking
 fold.
 
-**Example (PASS):** `gh repo view Ptyktos/fold` lists the crates, and the
+**Example (PASS):** `gh repo view webfold-ai/fold` lists the crates, and the
 matching crate is used.
 
 **Verification:** PASS: the change record cites the fold check, and no

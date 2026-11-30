@@ -93,7 +93,7 @@ proof-producing project annotations remain follow-on work.
 | Agent-facing API and web-surface checks | On relevant changes, verify the repo's advertised HTTP/API/OAuth/MCP contracts with evidence; an optional Is Agentic-style public-surface audit can be a separate read-only job, not a security score or a default scan against arbitrary URLs |
 | Regression-test analysis | Review diff coverage and existing test conventions; flag missing behavioral cases, and optionally draft focused tests through a research → plan → implement → verify workflow |
 | Formal verification specialist | Typed `ProofPlan` gate in `caretaker-review`: Charon → Aeneas → Lean for kernel-backed proof; optional Z3 stays a separate diagnostic and cannot prove a Rust claim on its own |
-| Agent plan, annotations, bounded fix proposal | `ptyktos-coding-agent`; Intent is the operator-facing plan/review surface |
+| Agent plan, annotations, bounded fix proposal | `webfold-coding-agent`; Intent is the operator-facing plan/review surface |
 | Tool policy, authorization and decision receipts | Sangsec/Talon and Telos; a review agent cannot approve or merge its own patch |
 | Model/provider routing and cost telemetry | existing model gateway / Switchyard path; Conduit hooks carry lifecycle events |
 | Source history and prior accepted/rejected findings | MemoryFold checkpoints/search plus IotaDB relations; no new memory database |
@@ -102,7 +102,7 @@ proof-producing project annotations remain follow-on work.
 
 ## Incumbent capability map
 
-| Reference | Capability to cover | Ptyktos implementation direction |
+| Reference | Capability to cover | Webfold implementation direction |
 |---|---|---|
 | Alibaba Open Code Review | deterministic checks plus an LLM pass, precise diff comments | Syndesi findings first; model comments must cite changed lines and evidence |
 | Code Review Graph / Entire Graph | graph-backed review context, impact, callers, tests, ranked code search | Syndesi graph tools; MemoryFold for prior decisions and repository history |
@@ -113,7 +113,7 @@ proof-producing project annotations remain follow-on work.
 | Renovate / Dependabot | dependency discovery, update PRs, grouping, verification | caretaker's existing Cargo planner and forge lifecycle, expanded by ecosystem adapters |
 
 These are capability targets, not claims that each incumbent has been cloned
-or that the current Ptyktos components are already wired together. Strix-like
+or that the current Webfold components are already wired together. Strix-like
 security investigation is opt-in, bounded by Sangsec/Talon, and runs only for
 repositories and targets explicitly authorized by the operator. A review
 webhook verifies and normalizes events, then sends each complete delivery
@@ -171,7 +171,7 @@ To add repository history context, configure
 `CARETAKER_MEMORYFOLD_REPOSITORY_ROOT` together. The root must contain
 operator-provisioned directories named by caretaker's stable repository IDs;
 each directory must already contain the existing
-`.ptyktos/memory.kvlog`. Caretaker calls `ptyktos memory recall` read-only,
+`.webfold/memory.kvlog`. Caretaker calls `webfold memory recall` read-only,
 retrieves at most four bounded notes, and includes them as untrusted historical
 leads for the model to verify against the current diff. A missing AOF yields no
 context. Recall errors do not fail the review. The adapter does not create a
@@ -292,7 +292,7 @@ operator.
    Use a larger model as an opt-in second opinion for high-impact ambiguity.
    All model outputs are proposals with source locations and evidence; model
    confidence is not a policy decision.
-4. If requested, ask `ptyktos-coding-agent` to draft a patch in an isolated
+4. If requested, ask `webfold-coding-agent` to draft a patch in an isolated
    worktree. Run the configured checks against that patch and attach their
    evidence to the review run.
 5. Telos decides whether a finding can be published or a patch can be

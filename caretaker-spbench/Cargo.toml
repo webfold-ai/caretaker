@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Benchmark runner and statistics for caretaker: wall-clock runs of external commands, bootstrap/t-test comparison against a previous run, regression alerts, and the tiny-bench style in-code bench with a persisted baseline. Merged from Ptyktos/spbench."
+description = "Benchmark runner and statistics for caretaker: wall-clock runs of external commands, bootstrap/t-test comparison against a previous run, regression alerts, and the tiny-bench style in-code bench with a persisted baseline. Merged from webfold-ai/spbench."
 publish = false
 
 [lib]

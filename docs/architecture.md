@@ -433,7 +433,7 @@ Repos **can** override:
 
 `caretaker` is the lifecycle owner for three QA checks - visual regression,
 accessibility (WCAG) audits and passive web-security scans. Producers
-(`ptyktos-qa`, `webfold`, `sangsec-scan --web`) are **not linked**; their
+(`webfold-qa`, `webfold`, `sangsec-scan --web`) are **not linked**; their
 versioned JSON is consumed (`docs/qa-checks.md`).
 
 ```text

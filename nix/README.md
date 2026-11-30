@@ -40,11 +40,11 @@ The full rationale is the decision record `Tasmanian-Cloud/tasmanian-cloud`
 ## Use
 
 ```nix
-inputs.tas-nix.url = "git+https://github.com/Ptyktos/caretaker?dir=nix&rev=<40 hex>&shallow=1";
+inputs.tas-nix.url = "git+https://github.com/webfold-ai/caretaker?dir=nix&rev=<40 hex>&shallow=1";
 outputs = { tas-nix, ... }: tas-nix.lib.mkRustFlake { name = "my-service"; src = ./.; bins = { my-service = { }; }; };
 ```
 
-`nix flake init -t "git+https://github.com/Ptyktos/caretaker?dir=nix"` writes a working starting point. The API
+`nix flake init -t "git+https://github.com/webfold-ai/caretaker?dir=nix"` writes a working starting point. The API
 (`lib.mkRustFlake`, `lib.mkRustPipeline`, `lib.mkOciImage`, `lib.defaultDenyConfig`) is documented in the header of
 `lib/default.nix` and is unchanged from `tas-nix-build`, so a consumer changes only the input URL.
 

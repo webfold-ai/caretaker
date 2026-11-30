@@ -86,9 +86,9 @@ over-ride convention everywhere else.
   primary per repo; the other is a manual fallback only.
 - **Do not give AI agents merge authority.** Propose; human approves; daemon merges.
 
-## Ptyktos rung alignment
+## Webfold rung alignment
 
-- **Inference and training are not the work here.** Reuse existing Ptyktos primitives
+- **Inference and training are not the work here.** Reuse existing Webfold primitives
   rather than re-deriving them — `sangsec` for detection, apeiron / wirefold for crypto /
   maps / encoding. Do not import fold/fold/* primitives
   that pull the ML stack into this binary.

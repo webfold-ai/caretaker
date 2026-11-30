@@ -228,7 +228,7 @@ mod tests {
             path: Vec::new(),
             dep: dep.into(),
             package: dep.into(),
-            url: format!("https://github.com/Ptyktos/{dep}"),
+            url: format!("https://github.com/webfold-ai/{dep}"),
             kind: RefKind::Rev,
             value: Some(rev.into()),
         }

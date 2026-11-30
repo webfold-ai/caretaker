@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # benchmarks/spbench_evidence.sh
 #
-# Run the criterion benches via spbench (Ptyktos's fork of
+# Run the criterion benches via spbench (Webfold's fork of
 # CodSpeed fork) and emit BenchResult events into the evidence
 # stream. Replaces benchmarks/record_bench_evidence.sh when spbench
 # is on PATH.

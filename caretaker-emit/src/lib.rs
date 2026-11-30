@@ -1,19 +1,19 @@
-//! `caretaker-emit` — single-source emit helper for Ptyktos's HMAC-signed
+//! `caretaker-emit` — single-source emit helper for Webfold's HMAC-signed
 //! caretakerd evidence pipeline.
 //!
-//! Three Ptyktos surfaces currently emit `PrTriageEvent`-shaped bodies to
+//! Three Webfold surfaces currently emit `PrTriageEvent`-shaped bodies to
 //! `caretakerd`'s `/integrations/pr-triage/events` endpoint:
 //!
 //! | Surface                          | Pre-this-crate form                 |
 //! |----------------------------------|--------------------------------------|
-//! | `ptyktos ci emit-pr-triage`     | `src/cmd/ci.rs::emit_pr_triage`       |
-//! | `ptyktos-parallel`              | `crates/ptyktos-parallel/src/main.rs::emit_caretakerd` |
+//! | `webfold ci emit-pr-triage`     | `src/cmd/ci.rs::emit_pr_triage`       |
+//! | `webfold-parallel`              | `crates/webfold-parallel/src/main.rs::emit_caretakerd` |
 //! | `caretaker-incumbent-watch`     | `src/caretakerd_emit.rs::emit`       |
 //!
 //! All three did roughly the same thing — build a JSON body, HMAC-SHA256
 //! it, POST to the endpoint — with three different delivery-id generators,
 //! three different error types, and (critically) three different bodies:
-//! ptyktos-ci uses hashtrinity's `SyntaxTerm::Bu` for canonical field
+//! webfold-ci uses hashtrinity's `SyntaxTerm::Bu` for canonical field
 //! ordering; the other two use `serde_json::json!` which produces
 //! non-canonical byte order between runs (JSON object key order is
 //! unspecified). This breaks HMAC reproducibility: the same logical event
@@ -29,8 +29,8 @@
 //! ```text
 //!   POST /integrations/pr-triage/events
 //!   Headers:
-//!     X-Ptyktos-Signature: <hex HMAC-SHA256 of the body bytes>
-//!     X-Ptyktos-Delivery:  d-[a-z0-9]{8,32}
+//!     X-Webfold-Signature: <hex HMAC-SHA256 of the body bytes>
+//!     X-Webfold-Delivery:  d-[a-z0-9]{8,32}
 //!     Content-Type:        application/json
 //!   Body (JSON):
 //!     "repository": OWNER/NAME
@@ -43,7 +43,7 @@
 //!     "timestamp": RFC3339
 //! ```
 //!
-//! Caller-supplied extras (e.g. `ptyktos-parallel`'s `agents`/`strategy`/
+//! Caller-supplied extras (e.g. `webfold-parallel`'s `agents`/`strategy`/
 //! `final_chars`) go in the body alongside the closed list — caretakers
 //! ignores unknown fields, so domain-specific extensions don't break the
 //! receiver.
@@ -252,8 +252,8 @@ impl<'a> Event<'a> {
         let client = Client::new();
         let res = client
             .post(&url)
-            .header("X-Ptyktos-Signature", sig)
-            .header("X-Ptyktos-Delivery", &self.delivery)
+            .header("X-Webfold-Signature", sig)
+            .header("X-Webfold-Delivery", &self.delivery)
             .header("Content-Type", "application/json")
             .body(body_bytes)
             .send()
@@ -305,7 +305,7 @@ mod tests {
 
     fn sample_event() -> Event<'static> {
         Event {
-            repository: "TWN-Systems/ptyktos-coding-agent",
+            repository: "TWN-Systems/webfold-coding-agent",
             pr: 42,
             head: "0123456789abcdef0123456789abcdef01234567",
             verdict: Verdict::Failures,
@@ -325,7 +325,7 @@ mod tests {
         let s = std::str::from_utf8(&body).unwrap();
         assert!(s.starts_with("{"));
         assert!(s.ends_with("}"));
-        assert!(s.contains("\"repository\":\"TWN-Systems/ptyktos-coding-agent\""));
+        assert!(s.contains("\"repository\":\"TWN-Systems/webfold-coding-agent\""));
         assert!(s.contains("\"verdict\":\"failures\""));
         assert!(s.contains("\"action\":\"pushed-fix\""));
         assert!(s.contains("\"delivery\":\"d-abc12345\""));

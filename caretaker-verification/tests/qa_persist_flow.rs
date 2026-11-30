@@ -1,4 +1,4 @@
-//! End to end: ingest the real `ptyktos-qa` report, persist the run and the
+//! End to end: ingest the real `webfold-qa` report, persist the run and the
 //! baseline candidates, let a human decide, re-evaluate, promote on merge.
 
 use std::collections::BTreeMap;
@@ -65,7 +65,7 @@ fn cfg(kind: QaKind) -> QaCheckConfig {
 async fn ingest_persist_human_accept_reevaluate_promote() {
     let dir = tempfile::tempdir().unwrap();
     for f in ["report.json", "manifest.json"] {
-        std::fs::copy(format!("tests/fixtures/ptyktos-qa/{f}"), dir.path().join(f)).unwrap();
+        std::fs::copy(format!("tests/fixtures/webfold-qa/{f}"), dir.path().join(f)).unwrap();
     }
     let repo = RepositoryId::from_stable_key("github/acme/web");
     let change = ChangeId::from_stable_key("tenant|github/acme/web|42");

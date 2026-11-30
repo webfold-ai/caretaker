@@ -13,11 +13,11 @@
     # Pin the build layer by revision. flake.lock records the narHash of that tree too, and Nix refuses any
     # other tree. Replace REPLACE_WITH_40_HEX_REV with a commit on caretaker's default branch (keep
     # `shallow=1`: it is part of the input's identity in flake.lock).
-    tas-nix.url = "git+https://github.com/Ptyktos/caretaker?dir=nix&rev=REPLACE_WITH_40_HEX_REV&shallow=1";
+    tas-nix.url = "git+https://github.com/webfold-ai/caretaker?dir=nix&rev=REPLACE_WITH_40_HEX_REV&shallow=1";
 
     # Git dependencies of your Cargo.lock are inputs too (flake = false, pinned by rev), e.g.:
     # transport = {
-    #   url = "git+https://github.com/Ptyktos/transport?rev=<40 hex>&shallow=1";
+    #   url = "git+https://github.com/webfold-ai/transport?rev=<40 hex>&shallow=1";
     #   flake = false;
     # };
   };
@@ -31,7 +31,7 @@
         my-service = { };
       };
       # Cargo.lock git source (no `git+`, query or fragment) -> the input above.
-      # gitInputs = { "https://github.com/Ptyktos/transport" = inputs.transport; };
+      # gitInputs = { "https://github.com/webfold-ai/transport" = inputs.transport; };
       oci.my-service = { };
       # Native libraries: extraBuildInputs = pkgs: [ pkgs.openssl ];
       # Turn a gate off only with a recorded reason:  gates = { audit = false; };

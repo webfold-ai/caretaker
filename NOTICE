@@ -1,11 +1,11 @@
 caretaker
-Copyright 2026 Ptyktos contributors
+Copyright 2026 Webfold contributors
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This product includes software developed by third parties. Each entry says what was taken and where it lives.
 
-Ptyktos/spbench and Ptyktos/faultbox (Apache-2.0, Ptyktos): merged with their history into caretaker-spbench and
+webfold-ai/spbench and webfold-ai/faultbox (Apache-2.0, Webfold): merged with their history into caretaker-spbench and
 caretaker-chaos.
 
 EmbarkStudios/puffin (Apache-2.0 OR MIT, Embark Studios AB): the capability of a frame-based instrumentation

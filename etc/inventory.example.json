@@ -3,7 +3,7 @@
     {
       "forge": "github",
       "instance": "github.com",
-      "namespace": "Ptyktos",
+      "namespace": "webfold-ai",
       "name": "stripe-webhook-handler",
       "tier": "tier-0",
       "human_review_required": true
@@ -11,7 +11,7 @@
     {
       "forge": "github",
       "instance": "github.com",
-      "namespace": "Ptyktos",
+      "namespace": "webfold-ai",
       "name": "monitoring",
       "tier": "tier-1"
     },

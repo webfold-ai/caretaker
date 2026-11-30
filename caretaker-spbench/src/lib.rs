@@ -1,4 +1,4 @@
-//! `caretaker-spbench`: benchmark runner and statistics, merged from `Ptyktos/spbench`.
+//! `caretaker-spbench`: benchmark runner and statistics, merged from `webfold-ai/spbench`.
 //!
 //! * [`stats`]: the statistics engine (bootstrap CIs, Welch t, change decision, Tukey outliers), seedable.
 //! * [`runner`] and [`store`]: measure an external command, keep the run as JSON on disk, compare runs.

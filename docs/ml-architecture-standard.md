@@ -148,7 +148,7 @@ Three consequences follow, and they are normative:
 | THE_HASHMAP_PATH.md | `sanguine-refound-s/theory/` | the model trinity |
 | THE_EPISTEMIC_LADDER.md | `sanguine-refound-s/theory/` | the epistemic discipline |
 | SEED_SPEC.md | `sanguine-refound-s/theory/` | the seed format spec |
-| BENCHMARKS.md | `ptyktos/` | the 24-architecture sweep |
+| BENCHMARKS.md | `webfold/` | the 24-architecture sweep |
 | fold/AGENTS.md | agent rules | the fold check, the pipeline |
 | song/AGENTS.md | agent rules | the metal rung, the GPU |
 | sanguine-refound-s/AGENTS.md | agent rules | the axioms, the pre-task loop |

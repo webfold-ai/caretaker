@@ -48,7 +48,7 @@ browser, fuzzer or fixture runs only inside an OS-enforced sandbox with all of:
 
 Dummy principals, fixtures and secrets only. No probing of deployed endpoints, shared infrastructure,
 production identities or other users' data. `webfold-coding-agent` implements these rules as a policy
-type that its tool runner consults before any target-controlled command (`crates/ptyktos-audit-sandbox`).
+type that its tool runner consults before any target-controlled command (`crates/webfold-audit-sandbox`).
 
 ## Attack-class checklists
 

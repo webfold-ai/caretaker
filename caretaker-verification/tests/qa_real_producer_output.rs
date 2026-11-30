@@ -1,15 +1,15 @@
-//! Parses output captured from the real `ptyktos-qa` binary (see
-//! `tests/fixtures/ptyktos-qa/README.md`), so the adapter is checked against
+//! Parses output captured from the real `webfold-qa` binary (see
+//! `tests/fixtures/webfold-qa/README.md`), so the adapter is checked against
 //! what the producer actually writes, not only against hand-written JSON.
 
 use caretaker_domain::{A11yLevel, A11ySeverity, VisualStatus};
 use caretaker_verification::qa::{parse_report, IngestOptions, ManifestIndex, ReportFormat};
 
-const REPORT: &[u8] = include_bytes!("fixtures/ptyktos-qa/report.json");
-const MANIFEST: &[u8] = include_bytes!("fixtures/ptyktos-qa/manifest.json");
+const REPORT: &[u8] = include_bytes!("fixtures/webfold-qa/report.json");
+const MANIFEST: &[u8] = include_bytes!("fixtures/webfold-qa/manifest.json");
 
 #[test]
-fn real_ptyktos_qa_report_normalises() {
+fn real_webfold_qa_report_normalises() {
     let manifest = ManifestIndex::parse(MANIFEST).unwrap();
     assert!(!manifest.is_empty());
     let opts = IngestOptions {
@@ -18,7 +18,7 @@ fn real_ptyktos_qa_report_normalises() {
     };
     let report = parse_report(REPORT, ReportFormat::Auto, &opts).unwrap();
 
-    assert_eq!(report.producer, "ptyktos-qa");
+    assert_eq!(report.producer, "webfold-qa");
     assert_eq!(report.branch.as_ref().unwrap().as_str(), "feat/x");
     assert_eq!(report.visual.len(), 2);
 

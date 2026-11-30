@@ -99,7 +99,7 @@ that is intentionally beyond Renovate/Dependabot in this slice.
 
 ## Benchmarking, profiling and fault injection
 
-Merged from `Ptyktos/spbench` and `Ptyktos/faultbox`, plus the capability of `EmbarkStudios/puffin` and
+Merged from `webfold-ai/spbench` and `webfold-ai/faultbox`, plus the capability of `EmbarkStudios/puffin` and
 `EmbarkStudios/tiny-bench`. One home per capability; `caretaker-bench` keeps the criterion suites for caretaker's
 own hot paths and everything that compares two samples goes through `caretaker-spbench::stats`.
 
@@ -231,7 +231,7 @@ security certification.
 
 caretaker owns the **lifecycle** of these checks (run or ingest, gate, record,
 publish as a required forge check, baseline review). It does not render pages
-or detect vulnerabilities: producers do (`ptyktos-qa`, `webfold`,
+or detect vulnerabilities: producers do (`webfold-qa`, `webfold`,
 `sangsec-scan --web`) and caretaker consumes their versioned JSON. See
 `docs/qa-checks.md`.
 

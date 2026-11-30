@@ -830,7 +830,7 @@ mod tests {
     fn report(visual: Vec<VisualCheckResult>) -> QaRunReport {
         QaRunReport {
             schema_version: SchemaVersion::CURRENT,
-            producer: "ptyktos-qa".into(),
+            producer: "webfold-qa".into(),
             producer_version: "1".into(),
             generated_at: None,
             branch: None,

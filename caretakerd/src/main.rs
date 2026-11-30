@@ -1750,7 +1750,7 @@ fn validate_policy() -> Result<()> {
 fn print_info() -> Result<()> {
     println!("caretakerd {}", env!("CARGO_PKG_VERSION"));
     println!("tenant-id (default): {}", TenantId::generate());
-    println!("git: https://github.com/Ptyktos/caretaker (branch caretaker/init)");
+    println!("git: https://github.com/webfold-ai/caretaker (branch caretaker/init)");
     Ok(())
 }
 
@@ -2474,7 +2474,7 @@ fn tier0_deny_blocks_start_with_tier0_credentials() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
             tmp.path(),
-            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"Ptyktos","name":"stripe-webhook-handler","tier":"tier-0"}]}"#,
+            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"webfold-ai","name":"stripe-webhook-handler","tier":"tier-0"}]}"#,
         )
         .unwrap();
     let forge = RunForgeConfig {
@@ -2560,7 +2560,7 @@ fn tier0_deny_allows_when_repo_is_not_tier0() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
             tmp.path(),
-            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"Ptyktos","name":"monitoring","tier":"tier-1"}]}"#,
+            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"webfold-ai","name":"monitoring","tier":"tier-1"}]}"#,
         )
         .unwrap();
     let forge = RunForgeConfig {
@@ -2602,7 +2602,7 @@ fn tier0_deny_allows_when_strict_tier0_off() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
             tmp.path(),
-            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"Ptyktos","name":"stripe-webhook-handler","tier":"tier-0"}]}"#,
+            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"webfold-ai","name":"stripe-webhook-handler","tier":"tier-0"}]}"#,
         )
         .unwrap();
     let forge = RunForgeConfig {
@@ -2643,7 +2643,7 @@ fn tier0_deny_ignores_unconfigured_forge_paths() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
             tmp.path(),
-            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"Ptyktos","name":"stripe-webhook-handler","tier":"tier-0"}]}"#,
+            r#"{"repositories":[{"forge":"github","instance":"github.com","namespace":"webfold-ai","name":"stripe-webhook-handler","tier":"tier-0"}]}"#,
         )
         .unwrap();
     let forge = RunForgeConfig {

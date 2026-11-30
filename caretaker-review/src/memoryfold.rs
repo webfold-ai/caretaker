@@ -1,6 +1,6 @@
-//! Read-only review-context recall through the existing Ptyktos MemoryFold CLI.
+//! Read-only review-context recall through the existing Webfold MemoryFold CLI.
 //!
-//! Each repository's existing `.ptyktos/memory.kvlog` remains authoritative;
+//! Each repository's existing `.webfold/memory.kvlog` remains authoritative;
 //! caretaker does not create a second memory schema or store.
 
 use std::path::PathBuf;
@@ -94,7 +94,7 @@ impl MemoryFoldReviewContext {
                 "repository path escapes the configured root or is not a directory".to_owned(),
             ));
         }
-        let aof = repository.join(".ptyktos/memory.kvlog");
+        let aof = repository.join(".webfold/memory.kvlog");
         match aof.canonicalize() {
             Ok(path) if path.starts_with(&repository) && path.is_file() => {}
             Ok(_) => {

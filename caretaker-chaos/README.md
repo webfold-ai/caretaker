@@ -1,7 +1,7 @@
 # caretaker-chaos
 
 A Toxiproxy-shape TCP chaos proxy with a REST control plane, plus fault kinds that act on docker, Proxmox VE,
-LXD, Kubernetes, Spin, arcbox and local processes. Merged into caretaker from `Ptyktos/faultbox` with its history
+LXD, Kubernetes, Spin, arcbox and local processes. Merged into caretaker from `webfold-ai/faultbox` with its history
 (`git log --follow` reaches it).
 
 ```text
