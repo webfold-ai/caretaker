@@ -1,5 +1,7 @@
 # caretaker
 
+![caretaker](assets/social-card.png)
+
 A self-hosted Rust service that reviews pull requests and merge requests on GitHub, GitLab, Gitea and Forgejo, and keeps Rust dependencies up to date.
 
 ## Status
