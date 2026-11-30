@@ -141,6 +141,7 @@ The rules to read *before* the matching work, not after.
 |---|---|
 | `goldfish-review-loop.md` | reviewing a design or a diff |
 | `testing-engine.md`, `testing-toolkit.md` | adding or running tests |
+| `property-and-ui-testing.md` | planning Hegel property tests, Lean models and Bombadil UI runs as gates (a plan, not wired) |
 | `security-audit.md` | running the security audit |
 
 ## Known gaps
