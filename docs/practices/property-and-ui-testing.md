@@ -4,10 +4,38 @@ Added 2026-11-30. Status: **PLAN WITH EVIDENCE. Nothing here was built, compiled
 "use hegel on iotadb + more lean, for everything; bombadil, and check caretaker as well." No cargo, nix, docker, node or
 chromium was run on this machine or on the build box to write this page (hold until the owner sends GO).
 
-This page builds on `docs/practices/testing-engine.md` (2026-11-22, which rated Hegel and Bombadil ADOPT LATER) and
-`docs/practices/testing-toolkit.md`. The owner's direction replaces the "ADOPT LATER" conditions with a plan; the
-conditions that were real (beta crate, no Chrome on the box, TypeScript specs vs R3) are carried below as owner
-decisions, not dropped.
+**Relation to the merged docs.** The tool-by-tool survey is already merged and is **not repeated here**:
+[`testing-toolkit.md`](testing-toolkit.md) (caretaker PR #31, Operately `caretaker-fleet-testing-GBT0y65W4Yk9TCPRS8LTzS`,
+read 2026-11-22: proptest, Hegel, testscript-rs, Bombadil, Antithesis DST, Fluke, Madness) and
+[`testing-engine.md`](testing-engine.md) (which tool answers which question, the `proptest` first use and its mutation
+controls, how to run on the box). Read those first. What is **new on this page**:
+
+| New here | Section |
+|---|---|
+| Hegel facts read from the source at `main` on 2026-11-30 (how the engine arrives, MSRV, replay settings), not just from the crate page | 2 |
+| The iotaDB-specific plan: properties per component, what existing checkers stay, where the code goes | 3 |
+| Lean: which new models, and the pairing that stops spec and test drifting | 4 |
+| Bombadil facts the toolkit marked "not yet known" (spec language, browser need, replay, terminal driver) | 5 |
+| Caretaker gate wiring, receipts bound to the exact subject, NOT RUN rules, finding path | 6 |
+| Box admission order and measurement command | 6, 7 |
+| The ordered plan and the owner decisions | 8 |
+
+### Conflicts between this page and the merged docs
+
+Not resolved silently; the owner or a follow-up PR picks.
+
+| # | Merged docs say | This page says | Note |
+|---|---|---|---|
+| C1 | `testing-toolkit.md`: Hegel and Bombadil are **Pilot**. `testing-engine.md`: both are **ADOPT LATER**. (The two merged docs already disagree.) | Owner direction 2026-11-30 asks to use them: this page is a plan to adopt, gated on the owner decisions in section 8 | The verdict rows in both merged docs should be updated once the owner decides |
+| C2 | Hegel pilot candidates: "the iotadb event log or the saga executor" | First slice is `iotadb-log` frame and scan, then Lorelake | `iotadb-log` is the journal under the event log; the saga executor was not read here |
+| C3 | Bombadil "would be a second QA producer beside `webfold-qa`" ingested as versioned JSON (`docs/qa-checks.md`) | `QaKind` has three kinds and the native envelope has no slot for a property violation, so a new `UiProperty` gate and evidence kind is proposed | Either extend `QaKind` or add the new kind; undecided |
+| C4 | `hegeltest` 0.54.1 | 0.54.2 (released 2026-11-24) | Version drift, not a disagreement |
+| C5 | Bombadil: report format, determinism and terminal driver "not yet known"; manual "not read" | Read on 2026-11-30: binary trace file, replay by `--reproduce`, terminal driver via a PTY; a fuzz seed flag is still UNKNOWN | This page supersedes those lines |
+| C6 | `testing-engine.md`: Bombadil "default properties only" because of R3 | Same, kept as the first Bombadil spec; TypeScript specs stay an owner decision | Consistent, listed so it is not lost |
+
+The merged docs' rule that every Hegel result carries a proptest baseline and a seeded-defect control is **kept**, not
+changed.
+
 
 **Evidence tags.** `VERIFIED <source> <date>` = read in that file or URL on that date. `ASSUMED` = inferred, not read or
 run. `UNKNOWN` = not found; stays UNKNOWN until measured. Sources are cited at `main` of each repository on 2026-11-30
@@ -213,9 +241,8 @@ for S2).
 * **TUIs.** `peregrine-harness` has a terminal UI, but its README says "The repository does not currently build from a clean
   clone" (VERIFIED 2026-11-30). A TUI spec has nothing to run until that is fixed. `bombadil terminal test` needs only the
   built binary and a PTY.
-* **Antithesis** is a commercial hosted platform. **This plan sends no code or data to it.** Running Bombadil or Hegel
-  "inside Antithesis" is an optional external service that needs an explicit owner decision per repository (it ships the
-  system to a third party). Hegel's `workload` profile and `Backend::Urandom` exist for it and are never selected by a gate.
+* **Antithesis:** see `testing-toolkit.md`. This plan sends no code or data to it; using it is an explicit owner decision
+  per repository. Hegel's `workload` profile and `Backend::Urandom` exist for it and are never selected by a gate.
 
 ## 6. Caretaker: each run as a gate with a receipt
 
@@ -226,8 +253,11 @@ for S2).
   (`caretaker-verification/src/lib.rs`).
 * **`ProfileCommand` is a closed enum.** An unknown command deserializes to `Other` and the run reports a failure, never a
   silent skip. The run stops at the first row that does not `counts_as_passed()` (fail-fast).
-* **`EvidenceStatus::Skipped` counts as passed** (`caretaker-domain/src/evidence.rs`: `counts_as_passed` is `Passed | Skipped`).
-  So a not-run gate must **not** be recorded as `Skipped`.
+* **`EvidenceStatus::Skipped` counts as passed.** VERIFIED at caretaker `main` `475e722`, 2026-11-30, by `git show`:
+  `caretaker-domain/src/evidence.rs` lines 129-131 (`pub fn counts_as_passed(self) -> bool { matches!(self, Self::Passed |
+  Self::Skipped) }`), and the test `skipped_counts_as_passed` at lines 182-183 (`assert!(EvidenceStatus::Skipped.counts_as_passed())`).
+  The variant is declared at line 118. A text search for "Skipped" can miss it because the match arm is written
+  `Self::Skipped`. So a not-run gate must **not** be recorded as `Skipped`.
 * `EvaluationSubject` = `repository_id, head_sha, base_sha, patch_id, policy_digest, profile_digest, environment`; its
   `digest()` is what evidence rows are keyed on (`caretaker-domain/src/evaluation.rs`). This is the "exact commit, base,
   policy and profile" rule, already in the data model.
