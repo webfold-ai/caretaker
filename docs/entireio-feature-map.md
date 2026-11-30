@@ -12,7 +12,7 @@ that day. `[src]` = read from source. `[VERIFIED-HOME]` = I opened the path in o
 through the GitHub API this session. `UNVERIFIED` marks anything I did not open.
 
 **One correction to our own notes, because it is the drift that keeps biting:** `memoryfold`,
-`lexigraph` and `codebasegraph` do **not** exist as repositories under `webfold-ai` or `Ptyktos`
+`lexigraph` and `codebasegraph` do **not** exist as repositories under `webfold-ai` or `Webfold`
 today (`gh repo view` → 404 for all three). Anything below that used to point at them points at
 **iotadb** instead, which is live (pushed 2026-11-26) and whose `src/` carries the faces.
 
@@ -20,14 +20,14 @@ today (`gh repo view` → 404 for all three). Anything below that used to point 
 
 | their component | what it does (their words, abbreviated) | our home | grade |
 |---|---|---|---|
-| **`cli`** | "host repositories on Entire's Git-compatible server, or mirror your GitHub ones"; **Trails** — "instead of reviewing a diff, get a heads-up display for every change, with customizable evals that agents score on every push"; **agent sessions** — "capture every agent session as a checkpoint linked to your commits" | sessions: the pi transcripts (peregrine-agent's binding) + `telos-runtime`; commits and gates: **`telos-gate`**; receipts: **`telos-receipt`**; forge transport: webfold/relayfold | `[README][repo]` |
+| **`cli`** | "host repositories on Entire's Git-compatible server, or mirror your GitHub ones"; **Trails** — "instead of reviewing a diff, get a heads-up display for every change, with customizable evals that agents score on every push"; **agent sessions** — "capture every agent session as a checkpoint linked to your commits" | sessions: the pi transcripts (the agent harness's binding) + `telos-runtime`; commits and gates: **`telos-gate`**; receipts: **`telos-receipt`**; forge transport: webfold/relayfold | `[README][repo]` |
 | **`entire-brain`** | "continuous memory": relevant decisions, code locations and suggested tests before an agent starts; save facts by hand or extract them from past sessions **then check their source references against the repository**; search facts/history/docs by keyword or meaning; read PDFs, Word, Excel, PowerPoint under `docs/`; signed webhooks on brain change | iotadb (`event_log`, posting + vector faces) + our document extraction (webfold/superdocuments); the fact read is `telos-receipt`'s store | `[README][repo][VERIFIED-HOME: iotadb/src/event_log.rs]` |
 | **`entire-graph`** | ranked code search "from plain-language task descriptions", lexical across bodies/identifiers/signatures/paths **plus graph relationships**; callers/callees/inheritance/type usage; change-impact with transitive callers; entity-level semantic diffs between revisions; NDJSON snapshots, stable symbol ids, experimental SCIP; "no network, no model calls, no API keys, no telemetry" | iotadb **`codeface`** — `codeface_git.rs`, `codeface_http.rs`, `codeface.rs` are already the code-index face; ranking is the cell-first search path (postings hold cells, `norm_form` ranks, bounds carry the cannot-tell) | `[README][repo][VERIFIED-HOME: iotadb/src listing]` |
 | **`entire-rsl`** | `entire rsl` shows what a **gittuf Reference State Log** records for a branch, tag or checkpoint: **who pushed it, when, and whether gittuf verification passes**; read-only except `refresh`/`--fetch`; releases carry SPDX SBOM + Sigstore + GitHub provenance | **`telos-receipt`** (signed receipts: `receipt.rs`, `persist.rs`, `store`) + iotadb artifact digests. We have the *event*, not the *per-ref custody record*. | `[README][repo]` |
 | **`git-sync`** | "mirror git refs from a source remote to a target remote **without a local checkout**" | relayfold / transport (mirror without a worktree) | `[README][repo]` — our side UNVERIFIED |
 | **`xet-go`** | "a native, CGO-free Go implementation of the **Xet v1.1 data plane**" — content-addressed storage: upload/download, repository-scoped CAS credentials, serve a CAS | iotadb/Lorelake chunk store (`put_chunk`, `read_chunk_into` with blake3 re-verification, content-addressed chunks) + `codebook` | `[README][repo][VERIFIED-HOME: iotadb/src/codebook.rs]` |
-| **`skills`** | "cross-agent skills that help coding agents use Entire context"; an install path per agent | `.peregrine/skills/` (we landed `signal-only` there today: webfold-ai/peregrine-agent#27) + `crates/agent-skill` (adapters: addyosmani, ecc, hallmark, pocock, system_design_primer) | `[README][repo][VERIFIED-HOME: peregrine-agent .peregrine/skills, crates/agent-skill/src/adapter]` |
-| **`external-agents`** | "standalone external agent binaries that extend the Entire CLI" — an agent-integration protocol with lifecycle/e2e tests | our Pi extension set in peregrine-agent (`extensions/`, the governance binding) over **`telos-gate`** | `[README][repo]` — their **AIP** is worth reading in full; UNVERIFIED |
+| **`skills`** | "cross-agent skills that help coding agents use Entire context"; an install path per agent | `.peregrine/skills/` (we landed `signal-only` there today: the agent harness repository#27) + `crates/agent-skill` (adapters: addyosmani, ecc, hallmark, pocock, system_design_primer) | `[README][repo][VERIFIED-HOME: the agent harness .peregrine/skills, crates/agent-skill/src/adapter]` |
+| **`external-agents`** | "standalone external agent binaries that extend the Entire CLI" — an agent-integration protocol with lifecycle/e2e tests | our Pi extension set in the agent harness (`extensions/`, the governance binding) over **`telos-gate`** | `[README][repo]` — their **AIP** is worth reading in full; UNVERIFIED |
 | **`cli-checkpoints`, `entire-intellij`, `entire-vscode`, `entire-branch-source-plugin`, `plugin-index`, `setup-entire`, `scoop-bucket`, `homebrew-tap`, `shared`, `go-nuts`, `blake3`** | distribution, IDE surfaces, CI integration, plugin indexing, and two libraries | not our problem to port; the *plugin index* shape is the one data pattern worth taking (see gap 8) | `[repo]` |
 
 ## Ranked gaps — each one a connection, not a build
@@ -109,7 +109,7 @@ today (`gh repo view` → 404 for all three). Anything below that used to point 
 ## Naming, corrected
 
 There is no `intent` in the agent loop: the harness is **`telos`** (`telos-gate`, `telos-runtime`,
-`telos-receipt`, `telos-policy`) and **peregrine-agent** (the Pi binding, the extensions, the skills,
+`telos-receipt`, `telos-policy`) and **the agent harness** (the Pi binding, the extensions, the skills,
 `crates/agent-skill`). Every "intent" reference in this document's first draft came from older notes
 and was wrong; the homes above are the verified ones.
 

@@ -26,7 +26,7 @@ target/
 # Generated migrations stub
 .cargo/
 
-# Orca / Ptyktos runtime
+# Orca / Webfold runtime
 .agent-work/
 scratch/
 

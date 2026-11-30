@@ -86,9 +86,9 @@ over-ride convention everywhere else.
   primary per repo; the other is a manual fallback only.
 - **Do not give AI agents merge authority.** Propose; human approves; daemon merges.
 
-## Ptyktos rung alignment
+## Webfold rung alignment
 
-- **Inference and training are not the work here.** Reuse existing Ptyktos primitives
+- **Inference and training are not the work here.** Reuse existing Webfold primitives
   rather than re-deriving them — `sangsec` for detection, apeiron / wirefold for crypto /
   maps / encoding. Do not import fold/fold/* primitives
   that pull the ML stack into this binary.
@@ -164,13 +164,6 @@ heuristic merge; no per-crate licence exemptions; no overlooking of the
 
 | practice | when |
 |---|---|
-| `docs/practices/github-repo-visibility-and-content-moves.md` | changing a public repository's description, topics, README or social preview; repairing a red CI caused by a stale lock file or a lint the local toolchain cannot see; moving content between repositories (`git subtree`, SHA-level verification, archive-not-delete) |
-| `docs/practices/orca-and-operately-workflow.md` | using the Orca CLI (worktrees, stale registry paths), working under the peregrine harness (bind the Operately task first), recording branch/sha/PR/worktree on the task, and reading pages that block a plain fetch |
-| `docs/practices/nix-gates-on-the-build-box.md` | running a repository's gates on the build box |
 | `docs/practices/testing-engine.md`, `docs/practices/testing-toolkit.md` | the test harness and its tools |
 | `docs/practices/security-audit.md` | running the security audit |
-| `docs/practices/pi-agent-context-and-length-controls.md` | steering an agent's output length |
-| `docs/practices/build-box-sccache.md` | build-cache configuration on the box |
-| `docs/practices/build-box-blaze.md` | blaze as a build accelerator for the developer loop: what it is, what it measures, and why it is not in the gates |
 | `docs/practices/goldfish-review-loop.md` | the review loop |
-| `docs/practices/pi-agent-context-and-length-controls.md` | changing what a Pi agent is told about its own context, length, or output shape; editing a skill or extension that steers agent behaviour; measuring a steering change |

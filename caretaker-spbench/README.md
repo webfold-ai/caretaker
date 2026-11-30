@@ -1,6 +1,6 @@
 # caretaker-spbench
 
-Benchmark runner and statistics. Merged into caretaker from `Ptyktos/spbench` with its history
+Benchmark runner and statistics. Merged into caretaker from `webfold-ai/spbench` with its history
 (`git log --follow` reaches it).
 
 ```text

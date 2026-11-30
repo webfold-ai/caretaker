@@ -1,6 +1,6 @@
 # Practice: the fleet testing toolkit
 
-Added 2026-11-22. Operately: `caretaker-fleet-testing-GBT0y65W4Yk9TCPRS8LTzS` (Ptyktos).
+Added 2026-11-22. Operately: `caretaker-fleet-testing-GBT0y65W4Yk9TCPRS8LTzS` (Webfold).
 
 Seven tools were named for use across the fleet. This page records what each one is, where it fits
 and where it does not, so a repo picks one for a reason instead of by habit.
@@ -89,9 +89,9 @@ Source: <https://github.com/antithesishq/bombadil>. `read` (README only; the man
   Runs locally, in CI and inside Antithesis. Rust, MIT, v0.8.0 released 2026-11-19, about 3k stars.
 * **Not yet known:** its report format, its determinism guarantees and how it drives a terminal UI.
   Caretaker consumes producers' versioned JSON (see `docs/qa-checks.md`); read Bombadil's manual and
-  report schema before writing a parser, and do not assume it matches the `ptyktos-qa` shape.
+  report schema before writing a parser, and do not assume it matches the `webfold-qa` shape.
 
-Fit: the webfold GUI and the TUIs. It would be a second QA producer beside `ptyktos-qa`, not a
+Fit: the webfold GUI and the TUIs. It would be a second QA producer beside `webfold-qa`, not a
 replacement. `not run`.
 
 ## Antithesis deterministic simulation testing

@@ -19,10 +19,10 @@ VALUES ('chg_1', 'tenant_t', 'repo_1', 'github', '7', 'dependency_update', 'bot'
 
 -- ---- runs: idempotent upsert, verdict updates, started_at preserved -------------------------
 EXECUTE upsert_run('qarun_1', 'repo_1', 'chg_1', 'visual_regression', 'feat/x', 'abcdef0', '1234567',
-  'ptyktos-qa', '1', '1.0', 'sha256:aa', NULL, 'sha256:bb', 'failed', '{"awaiting_review":1}',
+  'webfold-qa', '1', '1.0', 'sha256:aa', NULL, 'sha256:bb', 'failed', '{"awaiting_review":1}',
   '2026-10-09T10:00:00Z', '2026-10-09T10:00:00Z');
 EXECUTE upsert_run('qarun_1', 'repo_1', NULL, 'visual_regression', 'feat/x', 'abcdef0', '1234567',
-  'ptyktos-qa', '1', '1.0', 'sha256:aa', 'https://ci/r', 'sha256:bb', 'passed', '{}',
+  'webfold-qa', '1', '1.0', 'sha256:aa', 'https://ci/r', 'sha256:bb', 'passed', '{}',
   '2026-10-09T11:00:00Z', '2026-10-09T11:00:00Z');
 DO $$ BEGIN
   ASSERT (SELECT count(*) FROM qa_runs) = 1, 'upsert_run must be idempotent';

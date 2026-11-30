@@ -1,6 +1,6 @@
 # WF-RD-001 in caretaker: what is enforced, and the gate still to build
 
-**Status:** the gate in section 2 is implemented; the rest is proposed. **Process text:** [WF-RD-001](https://github.com/webfold-ai/monoid-train-benchmarks/blob/1a5e5f9/docs/PROCESS-WF-RD-001.md) (one home for the text; this file does not copy it).
+**Status:** the gate in section 2 is implemented; the rest is proposed. **Process text:** WF-RD-001, the research-publication process (this file does not copy its text).
 caretaker owns normative standards and their enforcement (`AGENTS.md`), so it records here which
 controls are mechanical, which are review controls, and what the first mechanical gate needs.
 
@@ -12,7 +12,7 @@ controls are mechanical, which are review controls, and what the first mechanica
 | **Mechanical, exists** | A gate already enforces it | REVIEW-004: a paper review record must pass `caretaker-gate review-loop` (see `docs/practices/goldfish-review-loop.md`); WF-RD-001 §16.4 makes this process the `standard` input to that loop |
 | **Mechanical, later** | Needs a parser for prose blocks | LANG-005 to LANG-008 length limits, only inside blocks marked as controlled prose (LANG-016); narrative prose is exempt (LANG-014) |
 | **Review** | A person decides; the decision record is the evidence | gate PASS/REVISE/HOLD/STOP, ACH-001 to ACH-010, G2-006 sequestered data, REV-001 to REV-006 |
-| **Out of scope for caretaker** | Lives in the agent or the store | agent completion records (telos), memory records (memorybench), incident analysis (peregrine-sre) |
+| **Out of scope for caretaker** | Lives in the agent or the store | agent completion records (telos), memory records (memorybench), incident analysis (the SRE agent) |
 
 ## 2. The gate: `ResearchClaims`
 

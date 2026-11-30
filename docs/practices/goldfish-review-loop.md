@@ -82,7 +82,7 @@ demonstrated on are `caretaker-gates/tests/fixtures/review-loop-*.json`.
 
 `webfold-coding-agent` carries the flow: reviewer prompts adapted from EGM's personas, a context
 builder that cannot include the conversation, and the loop driver. See that repository's
-`crates/ptyktos-goldfish`.
+`crates/webfold-goldfish`.
 
 ## Limits
 

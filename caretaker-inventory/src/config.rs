@@ -28,7 +28,7 @@
 //!     {
 //!       "forge": "github",
 //!       "instance": "github.com",
-//!       "namespace": "Ptyktos",
+//!       "namespace": "webfold-ai",
 //!       "name": "stripe-webhook-handler",
 //!       "tier": "tier-0",
 //!       "human_review_required": true
@@ -290,11 +290,11 @@ mod tests {
                 dummy_entry(
                     "github",
                     "github.com",
-                    "Ptyktos",
+                    "webfold-ai",
                     "stripe-webhook-handler",
                     "tier-0",
                 ),
-                dummy_entry("github", "github.com", "Ptyktos", "monitoring", "tier-1"),
+                dummy_entry("github", "github.com", "webfold-ai", "monitoring", "tier-1"),
                 dummy_entry(
                     "gitlab",
                     "gitlab.example.com",
@@ -302,14 +302,14 @@ mod tests {
                     "platform",
                     "tier-0",
                 ),
-                dummy_entry("gitea", "", "Ptyktos", "internal-tool", "tier-2"),
+                dummy_entry("gitea", "", "webfold-ai", "internal-tool", "tier-2"),
             ],
         }
     }
 
     #[test]
     fn parse_round_trip() {
-        let s = r#"{"repositories":[{"forge":"github","namespace":"Ptyktos","name":"x","tier":"tier-0"}]}"#;
+        let s = r#"{"repositories":[{"forge":"github","namespace":"webfold-ai","name":"x","tier":"tier-0"}]}"#;
         let cfg: InventoryConfig = serde_json::from_str(s).unwrap();
         assert_eq!(cfg.repositories.len(), 1);
         assert_eq!(cfg.repositories[0].tier, "tier-0");
@@ -321,7 +321,7 @@ mod tests {
         let e = l.tier(
             ProviderKind::Github,
             "github.com",
-            "Ptyktos",
+            "webfold-ai",
             "stripe-webhook-handler",
         );
         assert_eq!(e.unwrap().tier, "tier-0");
@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn lookup_by_repo_returns_first_match() {
         let l = sample().lookup();
-        let e = l.tier_by_repo("Ptyktos", "stripe-webhook-handler");
+        let e = l.tier_by_repo("webfold-ai", "stripe-webhook-handler");
         assert_eq!(e.unwrap().tier, "tier-0");
     }
 
@@ -415,13 +415,13 @@ mod tests {
                 &l,
                 ProviderKind::Github,
                 "github.com",
-                "Ptyktos",
+                "webfold-ai",
                 "stripe-webhook-handler"
             ),
             Some(Criticality::Tier0)
         );
         assert_eq!(
-            criticality_of(&l, ProviderKind::Github, "github.com", "Ptyktos", "monitoring"),
+            criticality_of(&l, ProviderKind::Github, "github.com", "webfold-ai", "monitoring"),
             Some(Criticality::Tier1)
         );
         assert_eq!(
@@ -429,7 +429,7 @@ mod tests {
                 &l,
                 ProviderKind::Github,
                 "github.com",
-                "Ptyktos",
+                "webfold-ai",
                 "not-in-inventory"
             ),
             None

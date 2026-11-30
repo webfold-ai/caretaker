@@ -55,12 +55,12 @@ pub enum AcquisitionMode {
 /// [[check]]
 /// kind = "visual_regression"
 /// mode = "run"
-/// executable = "ptyktos-qa"            # id in the OPERATOR allowlist
+/// executable = "webfold-qa"            # id in the OPERATOR allowlist
 /// args = ["visual", "run", "--config", "qa.toml"]
 /// timeout_secs = 600
 /// report = "qa/output/report.json"     # relative to the checkout
 /// manifest = "qa/output/manifest.json"
-/// format = "ptyktos_qa"
+/// format = "webfold_qa"
 ///
 /// [[check]]
 /// kind = "web_security_scan"
@@ -77,7 +77,7 @@ pub struct QaCheckConfig {
     pub report: String,
     #[serde(default)]
     pub format: ReportFormat,
-    /// Optional `ptyktos-qa` evidence manifest, relative to the checkout.
+    /// Optional `webfold-qa` evidence manifest, relative to the checkout.
     #[serde(default)]
     pub manifest: Option<String>,
     /// Run mode only: id of an operator-allowlisted executable.
@@ -632,7 +632,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a11y_and_security_checks_read_the_same_ptyktos_report() {
+    async fn a11y_and_security_checks_read_the_same_webfold_report() {
         let fx = Fx::new();
         let mut r = pq_json();
         r["items"][0]["a11y"] = json!({"violations": [
@@ -669,12 +669,12 @@ mod tests {
         let report = serde_json::to_string(&pq_json()).unwrap();
         let bin = script(
             bin_dir.path(),
-            "ptyktos-qa",
+            "webfold-qa",
             &format!("mkdir -p qa/output && cat > qa/output/report.json <<'EOF'\n{report}\nEOF\nexit 1"),
         );
         fx.allow
             .insert(
-                ExecutableId::parse("ptyktos-qa").unwrap(),
+                ExecutableId::parse("webfold-qa").unwrap(),
                 ExecutableSpec {
                     path: bin,
                     arg_prefixes: vec![vec!["visual".into(), "run".into()]],
@@ -685,7 +685,7 @@ mod tests {
             .unwrap();
         let mut cfg = ingest_cfg(QaKind::VisualRegression, "qa/output/report.json");
         cfg.mode = AcquisitionMode::Run;
-        cfg.executable = Some("ptyktos-qa".into());
+        cfg.executable = Some("webfold-qa".into());
         cfg.args = vec!["visual".into(), "run".into(), "--config".into(), "qa.toml".into()];
         cfg.timeout_secs = Some(30);
 
@@ -752,10 +752,10 @@ mod tests {
             [[check]]
             kind = "visual_regression"
             mode = "run"
-            executable = "ptyktos-qa"
+            executable = "webfold-qa"
             args = ["visual", "run"]
             report = "qa/output/report.json"
-            format = "ptyktos_qa"
+            format = "webfold_qa"
             manifest = "qa/output/manifest.json"
 
             [[check]]
@@ -767,7 +767,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(file.checks.len(), 2);
-        assert_eq!(file.checks[0].format, ReportFormat::PtyktosQa);
+        assert_eq!(file.checks[0].format, ReportFormat::WebfoldQa);
 
         for bad in [
             // run without executable

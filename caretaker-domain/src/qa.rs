@@ -2,7 +2,7 @@
 //! passive web-security scans.
 //!
 //! `caretaker` does **not** link the tools that produce these results
-//! (`ptyktos-qa`, `webfold`, `sangsec-scan --web`). It consumes their
+//! (`webfold-qa`, `webfold`, `sangsec-scan --web`). It consumes their
 //! versioned JSON output. This module declares, once and for every other
 //! crate, the schema-versioned shapes that output is normalised into and the
 //! shapes that are persisted (`migrations/20260101000002_qa_checks.sql`).
@@ -67,7 +67,7 @@ pub enum QaSchemaError {
 // ---------------------------------------------------------------------------
 
 /// `<major>.<minor>` schema version. Serialised as a string (`"1.0"`); a bare
-/// integer (`1`, as `ptyktos-qa` writes in `report.json`) is read as `major.0`.
+/// integer (`1`, as `webfold-qa` writes in `report.json`) is read as `major.0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SchemaVersion {
     pub major: u32,
@@ -325,7 +325,7 @@ pub struct ViewportSpec {
 }
 
 /// The identity of one visual target: name + viewport + theme + locale.
-/// This is the baseline key (same composition as `ptyktos-qa`'s store).
+/// This is the baseline key (same composition as `webfold-qa`'s store).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TargetKey {
     pub name: TargetName,
@@ -842,13 +842,13 @@ fn stable_fingerprint(parts: &[&str]) -> String {
 // ---------------------------------------------------------------------------
 
 /// The schema-versioned envelope caretaker consumes. Producers' native
-/// outputs (`ptyktos-qa` `report.json`, `sangsec-scan --web` JSON/SARIF) are
+/// outputs (`webfold-qa` `report.json`, `sangsec-scan --web` JSON/SARIF) are
 /// normalised into this by `caretaker-verification`; CI wrappers may also
 /// emit it directly (`"schema": "caretaker.qa-report"`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QaRunReport {
     pub schema_version: SchemaVersion,
-    /// Producer name (`ptyktos-qa`, `sangsec-scan`, ...).
+    /// Producer name (`webfold-qa`, `sangsec-scan`, ...).
     pub producer: String,
     pub producer_version: String,
     #[serde(default)]
@@ -1468,7 +1468,7 @@ mod tests {
     fn report_round_trip_and_unknown_fields_are_tolerated() {
         let json = serde_json::json!({
             "schema_version": "1.3",
-            "producer": "ptyktos-qa",
+            "producer": "webfold-qa",
             "producer_version": "0.2.0",
             "a_future_field": {"x": 1},
             "targets": [{

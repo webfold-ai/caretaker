@@ -14,7 +14,7 @@ metadata:
   name: fleet-update
   namespace: caretaker
 data:
-  FLEET_REPOS: "Ptyktos/transport Ptyktos/fleet-daemon Ptyktos/fleet-health Ptyktos/sre-alerting Ptyktos/ai-gateway"
+  FLEET_REPOS: "webfold-ai/transport webfold-ai/fleet-daemon webfold-ai/fleet-health webfold-ai/sre-alerting webfold-ai/ai-gateway"
   # The release pass: every repository whose default branch should carry a tag for the version it
   # declares. A tag writes nothing but the tag, so this set can be the whole fleet. The token must be
   # able to read each repository listed here.

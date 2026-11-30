@@ -81,7 +81,7 @@ ENTRYPOINT ["/usr/local/bin/caretakerd"]
 # Labels — required for ISO 27001 A.8.9 + SOC 2 CC7.1
 # ----------------------------------------------------------------------------
 ARG VCS_REF=unknown
-ARG VCS_URL="https://github.com/Ptyktos/caretaker"
+ARG VCS_URL="https://github.com/webfold-ai/caretaker"
 ARG BUILD_DATE=unknown
 ARG IMAGE_VERSION=dev
 
@@ -92,7 +92,7 @@ LABEL org.opencontainers.image.title="caretakerd" \
       org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.vendor="Ptyktos" \
+      org.opencontainers.image.vendor="webfold-ai" \
       org.opencontainers.image.url="${VCS_URL}" \
       io.caretaker.daemon.config-layer-deny="yes" \
       io.caretaker.daemon.signing-key-id="ed25519:${VCS_REF}"

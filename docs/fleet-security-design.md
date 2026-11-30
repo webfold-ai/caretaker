@@ -36,14 +36,14 @@ controls iotaDB or the owner's machine.
 | Capability | Home | Consumers (other lanes; designed for, not edited) |
 |---|---|---|
 | Canary generation, registry, alert records, callback listener, log scanner | `caretaker-fleetsec::canary` | log feeds: egress proxy, Orca terminal histories, telos harness log, gh audit export |
-| Kill-switch state, plan, gate, transition log | `caretaker-fleetsec::killswitch` | `box-run` (`~/.claude/bin`), git pre-push / push broker and gh wrapper (peregrine/telos lane, Pi term_83d42eb4), egress (agent-egress-lane-ebpf item), roadrunner |
+| Kill-switch state, plan, gate, transition log | `caretaker-fleetsec::killswitch` | `box-run` (`~/.claude/bin`), git pre-push / push broker and gh wrapper (agent-harness/telos lane, Pi term_83d42eb4), egress (agent-egress-lane-ebpf item), roadrunner |
 | Features, scoring, offline evaluation | `caretaker-fleetsec::anomaly` | traces from iotaDB event log, telos per-call gate decisions (row 5c), Orca `worktree ps`/terminal histories |
 | Durable state | iotaDB row face (`fleetsec:*` keys), never process memory or files (R25) | iotaDB audit/kleis anchor (row 5b) is the model for a signed log (gap #7) |
 | Per-tenant (webfold platform) | `webfold-saas-api` `audit.rs` is the tenant stream; tenant canaries/anomaly consume it | owned by the other lane; this design asks for a hook, no edit here |
 | Gateway-side (prompt/response) | `ai-gateway` (quota fail-closed already, row 6a) | cross-request similarity is a later extension |
 
 Why caretaker and not a new repo: R7 (no new repos), and caretaker already owns fleet-wide mechanical gates
-(`caretakerctl verify`). `peregrine-sre`, `telos`, `peregrine-agent`, `conduit`, `webfold-saas-api` belong to
+(`caretakerctl verify`). the SRE agent, `telos`, the agent harness, `conduit`, `webfold-saas-api` belong to
 another lane; no branch of theirs was touched.
 
 ## 4. Slice A — canaries (built)

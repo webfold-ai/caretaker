@@ -17,7 +17,7 @@ forge is the floor and there's no room to optimise caretaker up.
 
 ## Run forgemark
 
-Forgemark is external; you bring a forge to point it at. The Ptyktos-owned
+Forgemark is external; you bring a forge to point it at. The Webfold-owned
 forges (`sanguinehost`, `TWN-Systems`, `Tasmanian-Cloud`) can be used for
 internal benchmarking once the operator grants load-test authorisation.
 
@@ -53,7 +53,7 @@ gh auth token | "$HOME/.cache/bin/forgemark" \
     -token-file "$HOME/.entire-subject-token" \
     -repos et/<project>/<repo> -concurrency 1,8,32,128 -duration 2m
 
-# Compare against Ptyktos infrastructure (mirror mode) once authorised:
+# Compare against Webfold infrastructure (mirror mode) once authorised:
 # forgemark's own scripts read the gh / entire CLI logins, so no token is
 # ever pasted between machines.
 "$HOME/.cache/forgemark/scripts/compare-local.sh"
@@ -89,7 +89,7 @@ cargo bench --workspace --bench bench_manifest
 
 Each bench writes Criterion HTML reports to
 `target/criterion/<bench_name>/report/index.html` and prints NDJSON lines
-suitable for ingestion by Ptyktos's `spbench` (CodSpeed fork).
+suitable for ingestion by Webfold's `spbench` (CodSpeed fork).
 
 ### What the numbers should be when this slice is right
 

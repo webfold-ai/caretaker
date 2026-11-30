@@ -740,7 +740,7 @@ mod tests {
             branch: BranchName::new("feat/x"),
             head_sha: head,
             base_sha: Some(GitSha::new("1234567")),
-            producer: "ptyktos-qa".into(),
+            producer: "webfold-qa".into(),
             producer_version: "0.4.1".into(),
             schema_version: SchemaVersion::CURRENT,
             report_digest: rd,

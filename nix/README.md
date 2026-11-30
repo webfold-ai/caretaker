@@ -40,11 +40,11 @@ The full rationale is the decision record `Tasmanian-Cloud/tasmanian-cloud`
 ## Use
 
 ```nix
-inputs.tas-nix.url = "git+https://github.com/Ptyktos/caretaker?dir=nix&rev=<40 hex>&shallow=1";
+inputs.tas-nix.url = "git+https://github.com/webfold-ai/caretaker?dir=nix&rev=<40 hex>&shallow=1";
 outputs = { tas-nix, ... }: tas-nix.lib.mkRustFlake { name = "my-service"; src = ./.; bins = { my-service = { }; }; };
 ```
 
-`nix flake init -t "git+https://github.com/Ptyktos/caretaker?dir=nix"` writes a working starting point. The API
+`nix flake init -t "git+https://github.com/webfold-ai/caretaker?dir=nix"` writes a working starting point. The API
 (`lib.mkRustFlake`, `lib.mkRustPipeline`, `lib.mkOciImage`, `lib.defaultDenyConfig`) is documented in the header of
 `lib/default.nix` and is unchanged from `tas-nix-build`, so a consumer changes only the input URL.
 
@@ -61,7 +61,7 @@ Not moved, because it belongs to the platform and not to the library: hosting-ru
 
 ## Status: read before relying on it
 
-> Update 2026-11-22: the build box runs Nix 2.35.6 and the fixture's gates were reported passing there on 2026-11-15; see [docs/practices/nix-gates-on-the-build-box.md](../docs/practices/nix-gates-on-the-build-box.md). The text below is the original 2.26.3 evaluation record.
+> Update 2026-11-22: the build box runs Nix 2.35.6 and the fixture's gates were reported passing there on 2026-11-15.
 
 * **Verified** (Nix 2.26.3 from Debian, root, in a privileged test container with the Nix sandbox on, 4 CPUs):
   the flake locks (`flake.lock` is the one generated there); `lib` exposes `mkRustFlake`, `mkRustPipeline`,

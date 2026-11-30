@@ -1,6 +1,6 @@
 # spbench (CodSpeed fork) configuration — caretaker
 #
-# spbench = Ptyktos's fork of CodSpeed, with iotadb-backed storage
+# spbench = Webfold's fork of CodSpeed, with iotadb-backed storage
 # and eBPF observation. Used for §3.9 BenchResult evidence + §12
 # SLO-cadence monitoring.
 #

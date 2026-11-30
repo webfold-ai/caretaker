@@ -869,7 +869,7 @@ mod tests {
             branch: branch.into(),
             head_sha: "abcdef0".into(),
             base_sha: Some("1234567".into()),
-            producer: "ptyktos-qa".into(),
+            producer: "webfold-qa".into(),
             producer_version: "1".into(),
             schema_version: "1.0".into(),
             report_digest: "sha256:aa".into(),

@@ -86,7 +86,7 @@ jobs:
           import json, os
           from datetime import datetime, timezone
           payload = {
-              "event": "ptyktos.supply_chain.audit",
+              "event": "webfold.supply_chain.audit",
               "ts": datetime.now(timezone.utc).isoformat(),
               "repo": os.environ["REPOSITORY"],
               "audit": os.environ["AUDIT_RESULT"],

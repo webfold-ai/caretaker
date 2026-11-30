@@ -55,7 +55,7 @@ fn full_evidence_pipeline_through_global_sink() {
         "sha256:abc",
         "CedarStubAuthorizer",
         "tenant_smoke",
-        "Ptyktos/smoke",
+        "webfold-ai/smoke",
         "chg_smoke_01",
     )));
     emit(&EvidenceEvent::ReconcileTick(ReconcileTickResult::new(

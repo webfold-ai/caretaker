@@ -1,6 +1,6 @@
 //! Running a configured QA producer as a subprocess.
 //!
-//! This follows the CLI-allowlist pattern used by `Ptyktos/conduit`:
+//! This follows the CLI-allowlist pattern used by `webfold-ai/conduit`:
 //!
 //! * **No shell.** The executable is spawned directly with an argument
 //!   vector; nothing is interpreted.
@@ -94,7 +94,7 @@ pub enum ProducerError {
     Io(#[from] std::io::Error),
 }
 
-/// A short id naming an allowlisted executable (`ptyktos-qa`, `sangsec-scan`).
+/// A short id naming an allowlisted executable (`webfold-qa`, `sangsec-scan`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ExecutableId(String);
@@ -165,7 +165,7 @@ impl ProducerAllowlist {
     }
 
     /// Parse the operator JSON:
-    /// `{"ptyktos-qa": {"path": "/usr/local/bin/ptyktos-qa", "arg_prefixes": [["visual","run"]], "env": ["CI"]}}`.
+    /// `{"webfold-qa": {"path": "/usr/local/bin/webfold-qa", "arg_prefixes": [["visual","run"]], "env": ["CI"]}}`.
     #[instrument(skip(src), err)]
     pub fn from_json(src: &str) -> Result<Self, ProducerError> {
         let raw: BTreeMap<String, ExecutableSpec> =
@@ -230,7 +230,7 @@ pub struct ProducerRequest {
     pub env: Vec<String>,
     pub stdout_cap: usize,
     pub stderr_cap: usize,
-    /// Exit codes that mean "a report was produced" (`ptyktos-qa` exits 1
+    /// Exit codes that mean "a report was produced" (`webfold-qa` exits 1
     /// when it found regressions). Default `[0, 1]`.
     pub ok_exit_codes: Vec<i32>,
 }
@@ -704,7 +704,7 @@ mod tests {
 
     #[test]
     fn allowlist_json_validation() {
-        let ok = r#"{"ptyktos-qa": {"path": "/usr/local/bin/ptyktos-qa", "arg_prefixes": [["visual","run"]], "env": ["CI"]}}"#;
+        let ok = r#"{"webfold-qa": {"path": "/usr/local/bin/webfold-qa", "arg_prefixes": [["visual","run"]], "env": ["CI"]}}"#;
         assert!(ProducerAllowlist::from_json(ok).is_ok());
         // Relative path, `..`, empty prefix set, empty prefix, bad env name, unknown key, bad id.
         for bad in [

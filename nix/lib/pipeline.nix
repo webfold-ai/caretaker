@@ -267,7 +267,7 @@ in
         # hashtrinity input so the types unify. (servelet used to name a self-hosted GitLab URL for
         # hashtrinity that builders cannot reach and needed a second section; it names the GitHub
         # rev now.)
-        [patch."https://github.com/Ptyktos/hashtrinity"]
+        [patch."https://github.com/webfold-ai/hashtrinity"]
         hashtrinity = { path = "vendor/hashtrinity" }
         hashtrinity_derive = { path = "vendor/hashtrinity/hashtrinity_derive" }
         hashtrinity_codegen = { path = "vendor/hashtrinity/hashtrinity_codegen" }

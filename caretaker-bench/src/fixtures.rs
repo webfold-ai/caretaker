@@ -70,9 +70,9 @@ pub const SAMPLE_GITEA_WEBHOOK: &str = r#"{
   "repository": {
     "id": 1,
     "name": "bench",
-    "full_name": "yokoszn/bench"
+    "full_name": "example/bench"
   },
-  "sender": {"id": 1, "login": "yokoszn"},
+  "sender": {"id": 1, "login": "example"},
   "pull_request": null
 }"#;
 

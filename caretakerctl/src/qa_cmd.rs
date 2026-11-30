@@ -515,7 +515,7 @@ mod tests {
             branch: BranchName::new("feat/x"),
             head_sha: head,
             base_sha: None,
-            producer: "ptyktos-qa".into(),
+            producer: "webfold-qa".into(),
             producer_version: "1".into(),
             schema_version: SchemaVersion::CURRENT,
             report_digest: rd,

@@ -28,7 +28,7 @@ context is recoverable across cold starts.
 | `cargo bench --workspace` | ✅ 8 benches, all run |
 | `cargo deny check advisories bans licenses sources` | ✅ pass — wired |
 | `cargo audit` | ✅ pass — 309 deps, 0 vulnerabilities |
-| First commit on `caretaker/init` | ✅ `3ab3e0a` .. `60e06a7` — pushed to `Ptyktos/caretaker`; PR #1 open |
+| First commit on `caretaker/init` | ✅ `3ab3e0a` .. `60e06a7` — pushed to `webfold-ai/caretaker`; PR #1 open |
 | `caretakerd::Cmd::Run` mounts `webhook::router` + registers Gitea adapter | ✅ done via `--gitea-*` CLI flags |
 | `Authorizer` gate in merge engine | ✅ `CedarStubAuthorizer` + `DenyAllAuthorizer` sentinel |
 | Secret redaction | ✅ `caretaker_domain::redact` + custom Debug impls for every credential struct |
@@ -55,7 +55,7 @@ Workspace: 18 crates.
 
 LoC: ~10,500 (all `.rs` excluding `target/`).
 
-Ptyktos substrate in use: `sangsec` (from caretaker-worker), `hashtrinity`
+Webfold substrate in use: `sangsec` (from caretaker-worker), `hashtrinity`
 (from caretaker-evidence). `iotadb` is patched into the workspace root but
 declared "not used in the crate graph" — wiring it is a Phase 2 step.
 
@@ -86,7 +86,7 @@ without a bounded authority story.
 
 ### Strengths
 
-1. **Closed-form design discipline is consistent with the Ptyktos rung model.**
+1. **Closed-form design discipline is consistent with the Webfold rung model.**
    Every cross-cutting concern goes through `caretaker-domain` (canonical types);
    adapters translate to `ForgeAdapter`; Cargo is delegated to `cargo metadata`
    / `cargo update --precise`. The architecture document is unusually concrete
@@ -179,13 +179,13 @@ without a bounded authority story.
    exists; running `cargo deny check advisories bans licenses sources` as
    part of `caretaker-verification`'s `rust-fast` profile is the rank-0
    gate that the architecture document already names.
-5. **`iotadb` is the missing persistence layer and Ptyktos owns it.** The
+5. **`iotadb` is the missing persistence layer and Webfold owns it.** The
    patch is already declared; wiring `caretaker-evidence` and
    `caretaker-merge`'s queue against a `iotadb::Client` collapses the four
    "outbox / event log / audit / evidence" rows in the architecture diagram
    into one dependency.
 6. **`cone_fraction`-style diagnostic for verification profile selection.**
-   The Ptyktos `modelfold/src/spectral.rs:198` diagnostic maps onto a
+   The Webfold `modelfold/src/spectral.rs:198` diagnostic maps onto a
    per-repo "which profile catches the failures" measurement. Same
    algorithm, new domain.
 
@@ -273,10 +273,10 @@ Every minute the work lives only in the working tree is a minute a concurrent
 - [x] Commit current state to a single `caretaker/init` commit on the
       `caretaker/init` branch
       (commit `3ab3e0a`, includes `docs/PLAN.md`).
-- [x] Create the private mono-repo `Ptyktos/caretaker` on GitHub.
+- [x] Create the private mono-repo `webfold-ai/caretaker` on GitHub.
 - [x] Add a remote, push `caretaker/init` to `origin` and a `master`
       branch.
-- [x] Open PR #1 `master ← caretaker/init` (not auto-merged; Ptyktos
+- [x] Open PR #1 `master ← caretaker/init` (not auto-merged; Webfold
       rule: "Do not give AI agents merge authority").
 - [x] Add `caretaker-bench` crate (5 criterion benches) and
       `benchmarks/README.md` linking to external
@@ -297,7 +297,7 @@ Every minute the work lives only in the working tree is a minute a concurrent
 - [x] Add `cargo deny check advisories bans licenses sources` to
       `caretaker-verification::rust-fast` profile; run it in CI.
       **Done** — `deny.toml` rebuilt to cargo-deny 0.19 schema; all
-      four sections pass. Two Ptyktos-substrate transitive deps
+      four sections pass. Two Webfold-substrate transitive deps
       (`apeiron`, `indymilter`) carry GPL-3.0-or-later and are listed
       under `[licenses] exceptions` with comments.
 - [x] **Secret redaction**. `caretaker_domain::redact` ships three
@@ -360,7 +360,7 @@ Every minute the work lives only in the working tree is a minute a concurrent
       `docs/COMPLIANCE.md`), the fail-closed projection in
       `caretaker-evidence/src/forgemark.rs`, and
       `benchmarks/forgemark_evidence.sh --run|--ingest`.
-- [x] **Build Ptyktos-flavoured benchmarks** in `caretaker-bench/`. Five
+- [x] **Build Webfold-flavoured benchmarks** in `caretaker-bench/`. Five
       criterion benches live there: `bench_webhook`, `bench_candidate`,
       `bench_planner`, `bench_inventory`, `bench_manifest`. All four
       rank-0 merge gates pass with the bench crate included. Floor
@@ -377,7 +377,7 @@ Every minute the work lives only in the working tree is a minute a concurrent
 | opencode (term_bf804b78) | Drafted the whole workspace from scratch in this worktree; staged 87 files; added Phase 2 modules (`rustsec.rs`, `candidate.rs`, `stack.rs`, `waiver.rs`, `webhook.rs`); wrote docs | Compile errors in `cratesio.rs` (`.inspect` over `&VersionSet`), `rustsec.rs` (`.accept` on `RequestBuilder`), `advisory.rs` (`with_base_url` moved self before returning); interrupted at $15.41 / 36% context |
 | codex × 4 (terms 31b44e3c, afee86e6, 12c992d1, 127599df) | Burned usage; left "Compare Webfold conversions" / "Compare memory systems" / "Compare agent observability repos" / "Continue ai-gateway handoff" prompts | usage limit hit at GPT-6-Luna medium; not relevant to caretaker specifically |
 | pi (first session) | Recovered from `git reset --hard` via dangling-tree restore; cleaned conflict markers; fixed all 17 clippy errors; repaired 2 broken tests; got all four rank-0 gates green; saved SWOT/PLAN | — |
-| pi (this session) | First commit `3ab3e0a` on `caretaker/init`; pushed to Ptyktos/caretaker; opened PR #1; added `caretaker-bench` crate (5 benches, all run green); documented forgemark integration in `benchmarks/README.md` | — |
+| pi (this session) | First commit `3ab3e0a` on `caretaker/init`; pushed to webfold-ai/caretaker; opened PR #1; added `caretaker-bench` crate (5 benches, all run green); documented forgemark integration in `benchmarks/README.md` | — |
 
 The user's two-line brief that opened this session was:
 
@@ -387,7 +387,7 @@ The user's two-line brief that opened this session was:
 
 The follow-up brief was:
 
-> commit to private repo on github under ptyktos org (mono repo for the
+> commit to private repo on github under webfold org (mono repo for the
 > caretaker project for now pls) save this plan to an .md file updated
 > state ; also want you to run through https://github.com/entireio/forgemark
 > when its ready (and or creating other benchmarks where relevant to us )

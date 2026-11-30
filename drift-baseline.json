@@ -60,7 +60,7 @@
     "severity": "error",
     "path": "caretaker-emit/src/lib.rs",
     "line": 16,
-    "detail": "retired name \"hashtrinity\": //! ptyktos-ci uses hashtrinity's `SyntaxTerm::Bu` for canonical field"
+    "detail": "retired name \"hashtrinity\": //! webfold-ci uses hashtrinity's `SyntaxTerm::Bu` for canonical field"
   },
   {
     "code": "DRIFT001",
@@ -116,7 +116,7 @@
     "severity": "error",
     "path": "codspeed.yml",
     "line": 3,
-    "detail": "retired name \"iotadb\": # spbench = Ptyktos's fork of CodSpeed, with iotadb-backed storage"
+    "detail": "retired name \"iotadb\": # spbench = Webfold's fork of CodSpeed, with iotadb-backed storage"
   },
   {
     "code": "DRIFT001",
@@ -193,7 +193,7 @@
     "severity": "error",
     "path": "nix/lib/pipeline.nix",
     "line": 270,
-    "detail": "retired name \"hashtrinity\": [patch.\"https://github.com/Ptyktos/hashtrinity\"]"
+    "detail": "retired name \"hashtrinity\": [patch.\"https://github.com/webfold-ai/hashtrinity\"]"
   },
   {
     "code": "DRIFT001",
@@ -228,14 +228,14 @@
     "severity": "error",
     "path": "renovate.json",
     "line": 20,
-    "detail": "retired name \"hashtrinity\": \"description\": \"Pin caretakers' own private dependencies (iotadb, sangsec, hashtrinity) to main branch — these are internal Ptyktos crates that don't follow SemVer.\","
+    "detail": "retired name \"hashtrinity\": \"description\": \"Pin caretakers' own private dependencies (iotadb, sangsec, hashtrinity) to main branch — these are internal Webfold crates that don't follow SemVer.\","
   },
   {
     "code": "DRIFT001",
     "severity": "error",
     "path": "renovate.json",
     "line": 20,
-    "detail": "retired name \"iotadb\": \"description\": \"Pin caretakers' own private dependencies (iotadb, sangsec, hashtrinity) to main branch — these are internal Ptyktos crates that don't follow SemVer.\","
+    "detail": "retired name \"iotadb\": \"description\": \"Pin caretakers' own private dependencies (iotadb, sangsec, hashtrinity) to main branch — these are internal Webfold crates that don't follow SemVer.\","
   },
   {
     "code": "DRIFT001",

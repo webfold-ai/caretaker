@@ -6,7 +6,7 @@
 //! | [`ReportFormat`]   | Producer output                                         |
 //! |--------------------|---------------------------------------------------------|
 //! | `CaretakerQa`      | the native envelope (`"schema": "caretaker.qa-report"`) |
-//! | `PtyktosQa`        | `ptyktos-qa visual run` `report.json` (`"version": 1`)  |
+//! | `WebfoldQa`        | `webfold-qa visual run` `report.json` (`"version": 1`)  |
 //! | `SangsecJson`      | `sangsec-scan --web --format json` (`sangsec.web.report/1`) |
 //! | `Sarif`            | any SARIF 2.1.0 file (sangsec `--format sarif`)         |
 //! | `WebfoldA11yLines` | webfold `A11yFinding::summary_line` lines               |
@@ -70,7 +70,7 @@ pub enum ReportFormat {
     #[default]
     Auto,
     CaretakerQa,
-    PtyktosQa,
+    WebfoldQa,
     SangsecJson,
     Sarif,
     WebfoldA11yLines,
@@ -79,8 +79,8 @@ pub enum ReportFormat {
 /// Caller-supplied context for fields a producer does not write.
 #[derive(Debug, Clone, Default)]
 pub struct IngestOptions {
-    /// `ptyktos-qa` does not record its own version in `report.json`; the
-    /// caller may supply it (for example from `ptyktos-qa --version`).
+    /// `webfold-qa` does not record its own version in `report.json`; the
+    /// caller may supply it (for example from `webfold-qa --version`).
     pub producer_version: Option<String>,
     /// Branch override (CI knows it better than the producer).
     pub branch: Option<BranchName>,
@@ -90,7 +90,7 @@ pub struct IngestOptions {
     pub manifest: Option<ManifestIndex>,
 }
 
-/// `path -> blake3` index built from a `ptyktos-qa` `manifest.json`.
+/// `path -> blake3` index built from a `webfold-qa` `manifest.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ManifestIndex {
     pub root_blake3: Option<String>,
@@ -119,7 +119,7 @@ impl ManifestIndex {
         let mut entries = BTreeMap::new();
         for e in m.entries {
             let hash = Blake3Hash::parse(&e.blake3).map_err(|err| IngestError::Malformed {
-                producer: "ptyktos-qa manifest",
+                producer: "webfold-qa manifest",
                 detail: err.to_string(),
             })?;
             entries.insert(e.path, hash);
@@ -166,7 +166,7 @@ pub fn parse_report(
             };
             match format {
                 ReportFormat::CaretakerQa => parse_native(value)?,
-                ReportFormat::PtyktosQa => parse_ptyktos_qa(value, opts)?,
+                ReportFormat::WebfoldQa => parse_webfold_qa(value, opts)?,
                 ReportFormat::SangsecJson => parse_sangsec_json(value, opts)?,
                 ReportFormat::Sarif => parse_sarif(value, opts)?,
                 ReportFormat::Auto | ReportFormat::WebfoldA11yLines => {
@@ -205,7 +205,7 @@ pub fn detect(value: &Value) -> Result<ReportFormat, IngestError> {
         return Ok(ReportFormat::Sarif);
     }
     if obj.contains_key("items") && obj.contains_key("version") && obj.contains_key("summary") {
-        return Ok(ReportFormat::PtyktosQa);
+        return Ok(ReportFormat::WebfoldQa);
     }
     if obj.contains_key("schema_version") && obj.contains_key("producer") {
         return Ok(ReportFormat::CaretakerQa);
@@ -236,7 +236,7 @@ fn parse_native(value: Value) -> Result<QaRunReport, IngestError> {
 }
 
 // ---------------------------------------------------------------------------
-// ptyktos-qa report.json
+// webfold-qa report.json
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -338,9 +338,9 @@ struct PqItem {
     warnings: Vec<String>,
 }
 
-const PQ: &str = "ptyktos-qa";
+const PQ: &str = "webfold-qa";
 
-/// `ptyktos-qa` calls a changed screenshot `failed`.
+/// `webfold-qa` calls a changed screenshot `failed`.
 fn pq_status(s: &str) -> Option<VisualStatus> {
     match s {
         "passed" => Some(VisualStatus::Passed),
@@ -364,7 +364,7 @@ fn file_ref(path: &Option<String>, manifest: Option<&ManifestIndex>) -> Option<Q
     })
 }
 
-fn parse_ptyktos_qa(value: Value, opts: &IngestOptions) -> Result<QaRunReport, IngestError> {
+fn parse_webfold_qa(value: Value, opts: &IngestOptions) -> Result<QaRunReport, IngestError> {
     let report: PqReport = serde_json::from_value(value)?;
     SchemaVersion::from_json(&report.version)?.ensure_supported()?;
 
@@ -497,7 +497,7 @@ fn parse_ptyktos_qa(value: Value, opts: &IngestOptions) -> Result<QaRunReport, I
     }
     if skipped_rules > 0 {
         out.warnings.push(format!(
-            "{skipped_rules} ptyktos-qa invariant violation(s) with rule ids that are neither WCAG-* nor SEC-* were not mapped"
+            "{skipped_rules} webfold-qa invariant violation(s) with rule ids that are neither WCAG-* nor SEC-* were not mapped"
         ));
     }
     Ok(out)
@@ -524,7 +524,7 @@ fn map_pq_violation(v: &PqViolation, target: &TargetName) -> Result<PqMapped, In
             "Info" => A11ySeverity::Minor,
             other => return Err(malformed(PQ, format!("unknown violation severity `{other}`"))),
         };
-        // Rules ptyktos-qa labels as heuristics are advisory (they need a human).
+        // Rules webfold-qa labels as heuristics are advisory (they need a human).
         let confidence = if v.rule.ends_with("-MISMATCH") || severity == A11ySeverity::Minor {
             A11yConfidence::Advisory
         } else {
@@ -993,10 +993,10 @@ mod tests {
     }
 
     #[test]
-    fn ptyktos_qa_report_is_normalised() {
+    fn webfold_qa_report_is_normalised() {
         let bytes = serde_json::to_vec(&pq_report()).unwrap();
         let report = parse_report(&bytes, ReportFormat::Auto, &IngestOptions::default()).unwrap();
-        assert_eq!(report.producer, "ptyktos-qa");
+        assert_eq!(report.producer, "webfold-qa");
         assert_eq!(report.producer_version, "unknown");
         assert_eq!(report.branch.as_ref().unwrap().as_str(), "feat/redesign");
         assert_eq!(report.visual.len(), 3);
@@ -1047,7 +1047,7 @@ mod tests {
     }
 
     #[test]
-    fn ptyktos_qa_suffix_rules_resolve_to_the_base_success_criterion() {
+    fn webfold_qa_suffix_rules_resolve_to_the_base_success_criterion() {
         let mut r = pq_report();
         r["items"][0]["a11y"]["violations"] = json!([
             {"rule": "WCAG-4.1.2-ACC-NAME", "severity": "Critical", "description": "d", "snippet": null, "selector": "button"},
@@ -1056,7 +1056,7 @@ mod tests {
         ]);
         let report = parse_report(
             &serde_json::to_vec(&r).unwrap(),
-            ReportFormat::PtyktosQa,
+            ReportFormat::WebfoldQa,
             &IngestOptions::default(),
         )
         .unwrap();
@@ -1067,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn ptyktos_qa_unknown_major_is_rejected() {
+    fn webfold_qa_unknown_major_is_rejected() {
         let mut r = pq_report();
         r["version"] = json!(2);
         let err = parse_report(
@@ -1083,7 +1083,7 @@ mod tests {
     }
 
     #[test]
-    fn ptyktos_qa_unknown_status_fails_closed_to_error() {
+    fn webfold_qa_unknown_status_fails_closed_to_error() {
         let mut r = pq_report();
         r["items"][2]["status"] = json!("quantum");
         let report = parse_report(
@@ -1097,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn ptyktos_qa_bad_hash_is_a_typed_error() {
+    fn webfold_qa_bad_hash_is_a_typed_error() {
         let mut r = pq_report();
         r["items"][1]["current_blake3"] = json!("not-a-hash");
         let err = parse_report(

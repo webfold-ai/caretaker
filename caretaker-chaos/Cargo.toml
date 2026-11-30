@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Toxiproxy-shape TCP chaos proxy with a REST control plane and external-target fault kinds (docker, pve, lxd, k8s, spin, wasm, arcbox, microsandbox, process kill). Merged from Ptyktos/faultbox."
+description = "Toxiproxy-shape TCP chaos proxy with a REST control plane and external-target fault kinds (docker, pve, lxd, k8s, spin, wasm, arcbox, microsandbox, process kill). Merged from webfold-ai/faultbox."
 publish = false
 
 [lib]

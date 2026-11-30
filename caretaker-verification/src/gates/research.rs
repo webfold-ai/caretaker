@@ -1,6 +1,6 @@
 //! Research-claim gate: a published claim carries what WF-RD-001 requires.
 //!
-//! WF-RD-001 (webfold-ai/monoid-train-benchmarks, `docs/PROCESS-WF-RD-001.md`) asks that a claim published
+//! WF-RD-001 (the WF-RD-001 research-publication process) asks that a claim published
 //! in a paper or a public document state how sure the authors are, what would make the claim worth
 //! re-checking, and the exact wording each audience may be given. This gate reads `paper/CLAIMS.yaml` and
 //! fails when a published row does not.
@@ -529,7 +529,7 @@ fold_native:
 
     #[test]
     fn the_real_register_of_this_project_passes_when_present() {
-        // The register in monoid-train-benchmarks has no published rows yet; it must not fail the gate.
+        // A research register may have no published rows yet; it must not fail the gate.
         let r =
             run("meta:\n  x: y\nfold_native:\n  - id: A1\n    status: measured\n    receipt: evidence/x/\n");
         assert!(r.findings.is_empty());

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Ptyktos-flavoured benchmarks for caretaker — webhook handler, merge-candidate state machine, planner, inventory, cargo manifest parsing. External benchmark is ForgeMark (https://github.com/entireio/forgemark) for forge transport throughput."
+description = "Webfold-flavoured benchmarks for caretaker — webhook handler, merge-candidate state machine, planner, inventory, cargo manifest parsing. External benchmark is ForgeMark (https://github.com/entireio/forgemark) for forge transport throughput."
 publish = false
 
 [lib]

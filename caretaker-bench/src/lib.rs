@@ -1,4 +1,4 @@
-//! `caretaker-bench` — Ptyktos-flavoured benchmarks for caretaker.
+//! `caretaker-bench` — Webfold-flavoured benchmarks for caretaker.
 //!
 //! Each benchmark answers a specific SLA question that the architecture
 //! commits to. The five suites and what they pin down:
@@ -34,7 +34,7 @@ pub mod fixtures;
 
 /// Tiny `cargo bench`-friendly reporter that writes NDJSON lines for every
 /// measurement, one line per `(bench_name, ns_per_op)` pair. Lets us feed
-/// bench output into Ptyktos's `sang-codspeed` / `spbench` ingestion later
+/// bench output into Webfold's `sang-codspeed` / `spbench` ingestion later
 /// without going through HTML reports.
 pub mod ndjson_reporter;
 

@@ -2,7 +2,7 @@
 # `tas-nix-build`, moved out of hosting-runtime (see README.md for the provenance and what is verified).
 #
 # For other repositories:
-#   inputs.tas-nix.url = "git+https://github.com/Ptyktos/caretaker?dir=nix&rev=<40 hex>&shallow=1";
+#   inputs.tas-nix.url = "git+https://github.com/webfold-ai/caretaker?dir=nix&rev=<40 hex>&shallow=1";
 #   outputs = { tas-nix, ... }: tas-nix.lib.mkRustFlake { name = "..."; src = ./.; bins = { ... }; };
 #
 # Rules this file keeps (unchanged from tas-nix-build):

@@ -6,8 +6,8 @@ web-security** scans. It runs or ingests a producer's report, gates the change
 by policy, records the result, publishes it as a required forge check and keeps
 baseline decisions with humans.
 
-It does **not** link `ptyktos-qa`, `webfold` or `sangsec`. It reads their
-versioned JSON, which keeps the build light and keeps `ptyktos-qa`'s transitive
+It does **not** link `webfold-qa`, `webfold` or `sangsec`. It reads their
+versioned JSON, which keeps the build light and keeps `webfold-qa`'s transitive
 GPL-3.0 dependency out of caretaker. Architecture and principals:
 `docs/architecture.md`.
 
@@ -30,7 +30,7 @@ unsupported schema) is `errored`; it never passes.
 
 | Format | Producer output | Notes |
 |---|---|---|
-| `ptyktos_qa` | `ptyktos-qa visual run` `report.json` (`"version": 1`) plus optional `manifest.json` | ptyktos-qa's `failed` is a changed screenshot. `a11y.violations` with `WCAG-<sc>[-suffix]` rule ids become accessibility findings (level from a WCAG 2.2 table, unknown SC treated as level A); `SEC-*` become security findings (Critical -> high, Warning -> medium, Info -> info); other rule ids are skipped with a warning. The report has no producer version; supply `producer_version` in the check config. |
+| `webfold_qa` | `webfold-qa visual run` `report.json` (`"version": 1`) plus optional `manifest.json` | webfold-qa's `failed` is a changed screenshot. `a11y.violations` with `WCAG-<sc>[-suffix]` rule ids become accessibility findings (level from a WCAG 2.2 table, unknown SC treated as level A); `SEC-*` become security findings (Critical -> high, Warning -> medium, Info -> info); other rule ids are skipped with a warning. The report has no producer version; supply `producer_version` in the check config. |
 | `sangsec_json` | `sangsec-scan --web --format json` (`"schema": "sangsec.web.report/1"`) | Findings the producer already suppressed with its own baseline are not evaluated here; a warning records the count. |
 | `sarif` | any SARIF 2.1.0 file, e.g. `sangsec-scan --web --format sarif` | Severity from `properties.severity`, else `level` (error -> high, warning -> medium, note -> low). Results with producer-side `suppressions` are skipped. |
 | `webfold_a11y_lines` | webfold `A11yFinding::summary_line` lines: `sc|rule|level|severity|confidence|selector|message` | webfold's A11yFinding has no JSON form yet (webfold-ai/webfold#35). |
@@ -48,7 +48,7 @@ severity is an error rather than a default.
 {
   "schema": "caretaker.qa-report",
   "schema_version": "1.0",
-  "producer": "ptyktos-qa", "producer_version": "0.4.1",
+  "producer": "webfold-qa", "producer_version": "0.4.1",
   "branch": "feat/redesign",
   "targets": [{"name": "home", "viewport": {"name": "desktop", "width": 1280, "height": 720},
                "theme": "light", "locale": "en-US"}],
@@ -71,7 +71,7 @@ Visual `status`: `passed | changed | new | accepted | error`. A11y `level`:
 `A | AA | AAA`; `severity`: `minor | moderate | serious | critical`; `confidence`:
 `deterministic | advisory`. Security `severity`: `info | low | medium | high | critical`
 (omitted = unrated; unrated findings always gate, as in sangsec). Target key =
-name + viewport + theme + locale (the same key `ptyktos-qa` stores baselines under).
+name + viewport + theme + locale (the same key `webfold-qa` stores baselines under).
 
 ## Run modes
 
@@ -83,14 +83,14 @@ version = 1
 [[check]]
 kind = "visual_regression"
 mode = "run"                          # run the producer, then read its report
-executable = "ptyktos-qa"             # an id in the OPERATOR allowlist, never a path
+executable = "webfold-qa"             # an id in the OPERATOR allowlist, never a path
 args = ["visual", "run", "--config", "qa.toml"]
 timeout_secs = 600                    # default 600, max 3600
 env = ["CI"]                          # variable NAMES to pass through
 report = "qa/output/report.json"      # relative to the checkout
 manifest = "qa/output/manifest.json"  # optional, adds file BLAKE3s
-format = "ptyktos_qa"
-ok_exit_codes = [0, 1]                # default; ptyktos-qa exits 1 on regressions
+format = "webfold_qa"
+ok_exit_codes = [0, 1]                # default; webfold-qa exits 1 on regressions
 report_url = "https://ci.example/run/9/report.html"
 producer_version = "0.4.1"
 
@@ -108,7 +108,7 @@ executable paths with approved argument prefixes and permitted environment
 names:
 
 ```json
-{"ptyktos-qa": {"path": "/usr/local/bin/ptyktos-qa",
+{"webfold-qa": {"path": "/usr/local/bin/webfold-qa",
                 "arg_prefixes": [["visual", "run"]],
                 "env": ["CI"], "max_timeout_secs": 900}}
 ```
@@ -220,14 +220,14 @@ purged. SQL lives only in `migrations/` and `caretaker-evidence`.
   (the count is exact); forge status description 140 characters, counts only.
 * Verified: unit and integration tests in the touched crates; the migration and
   every SQL statement against a real PostgreSQL 16 (`scripts/check-qa-migration.sh`);
-  the ptyktos-qa adapter against real captured `ptyktos-qa` output
-  (`caretaker-verification/tests/fixtures/ptyktos-qa`).
+  the webfold-qa adapter against real captured `webfold-qa` output
+  (`caretaker-verification/tests/fixtures/webfold-qa`).
 * Not verified: the `sangsec-scan` JSON/SARIF adapters were written from the
-  producer's source (`src/web/report.rs`, Ptyktos/sangsec PR #12) and hand-built
+  producer's source (`src/web/report.rs`, webfold-ai/sangsec PR #12) and hand-built
   documents, not a live run; webfold's finding format is the `summary_line`
   text, not JSON. No SQL driver is linked (the in-memory store implements the
   same semantics); the dashboard/ctl modules were compiled and tested in an
   isolated scratch crate because those crates depend on the private
-  private Ptyktos graph (at the time) via `caretaker-review`.
+  private Webfold graph (at the time) via `caretaker-review`.
 * Not wired: the daemon does not yet ingest runs, drive `reconcile`, or mount the
   QA API (no change/head enumeration and no SQL-backed store exist yet).

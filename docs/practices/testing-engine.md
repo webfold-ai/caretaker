@@ -13,7 +13,7 @@ There is no separate test platform to build. The pieces, all in this workspace:
 
 | Need | Home | Notes |
 |---|---|---|
-| Fault injection against a network service or a guest (latency, reset, timeout, slow close; Docker, Proxmox, LXD, Kubernetes, Spin, process, micro-sandbox) | `caretaker-chaos` (`faultbox serve`) | Merged from `Ptyktos/spbench` and `Ptyktos/faultbox` (PR #22), which no longer exist as repositories |
+| Fault injection against a network service or a guest (latency, reset, timeout, slow close; Docker, Proxmox, LXD, Kubernetes, Spin, process, micro-sandbox) | `caretaker-chaos` (`faultbox serve`) | Merged from `webfold-ai/spbench` and `webfold-ai/faultbox` (PR #22), which no longer exist as repositories |
 | Time a command, store the run, compare with a base run, regression alert | `caretaker-spbench` (`spbench run/compare/report`) | Statistics live in `caretaker_spbench::stats` only |
 | Declarative scenarios: phases in TOML, `.txtar` scripts, a fingerprint of what the run depended on | `caretaker-harness` | `run_manifest`, `run_scenario_against_faultbox` |
 | Property tests with shrinking | `proptest`, a **dev-dependency** of the crate under test | First use: `caretaker-spbench/tests/stats_properties.rs` |
@@ -82,9 +82,9 @@ No local builds. The mirror and target are keyed on the worktree's directory nam
 ```
 
 Print the exit code yourself and do not pipe cargo through `head` or `tail`. `box-run` refuses below 12 GB free on the
-box: wait and retry, and delete only target directories you created under `/home/ctown-admin/factory/.target/<name>`.
+box: wait and retry, and delete only target directories you created under `/opt/factory/.target/<name>`.
 This workspace has no root `flake.nix`; its gates are the `AGENTS.md` verification table run through `box-run`. For
-repositories that do have one, see `docs/practices/nix-gates-on-the-build-box.md` (PR #30).
+repositories that do have one.
 
 Commit `proptest-regressions/` files: a persisted failing seed is a regression test. Also copy each shrunk
 counterexample into a plain `#[test]` (done here for the percentile case), so it survives a change to the strategies.

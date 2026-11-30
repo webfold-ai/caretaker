@@ -1,11 +1,11 @@
 {
   "recorded": "2026-11-23",
-  "source": "the arms that ran in Ptyktos/research between 2026-11-22 and 2026-11-23, and their own claims tables",
+  "source": "the arms that ran in webfold-ai/research between 2026-11-22 and 2026-11-23, and their own claims tables",
   "note": "The declarations are what each arm says it did. The flags are computed from them by scripts/replay_operating_model.py; the outcomes are what the arms' claims tables record after review.",
   "arms": [
     {
       "name": "pcr-tm-parity",
-      "pr": "Ptyktos/research#24",
+      "pr": "webfold-ai/research#24",
       "question": "does the arm's melting temperature equal the upstream's printed one",
       "question_object": "the upstream's own output",
       "shape": "parity",
@@ -21,7 +21,7 @@
     },
     {
       "name": "organoid-completion",
-      "pr": "Ptyktos/research#16-#21",
+      "pr": "webfold-ai/research#16-#21",
       "question": "which other reagents do organoid protocols report",
       "question_object": "the reagent pairings",
       "shape": "ranking",
@@ -34,11 +34,11 @@
       "licence": "the Gram's exact, order-free merge",
       "labels": "source-conflated",
       "outcome": "bounded after the fact",
-      "bounded_by": "Ptyktos/research#28: 99.8 percent of the pairs are Blank or Uncertain at once, so the negative labels are a conflation"
+      "bounded_by": "webfold-ai/research#28: 99.8 percent of the pairs are Blank or Uncertain at once, so the negative labels are a conflation"
     },
     {
       "name": "pocket-read",
-      "pr": "Ptyktos/research#27",
+      "pr": "webfold-ai/research#27",
       "question": "sample a molecule that binds a protein pocket",
       "question_object": "the pocket-ligand coupling",
       "shape": "molecule",
@@ -55,7 +55,7 @@
     },
     {
       "name": "extraction-audit",
-      "pr": "Ptyktos/research#28",
+      "pr": "webfold-ai/research#28",
       "question": "what state does the corpus's extraction carry, under the four-state contract",
       "question_object": "the corpus's records",
       "shape": "audit",
@@ -71,7 +71,7 @@
     },
     {
       "name": "dose-cell",
-      "pr": "Ptyktos/research#29",
+      "pr": "webfold-ai/research#29",
       "question": "what dose range do the protocols span, and did the corpus keep the range the source gave",
       "question_object": "the doses the papers report",
       "shape": "bound",
@@ -87,7 +87,7 @@
     },
     {
       "name": "call-ledger",
-      "pr": "Ptyktos/research#24",
+      "pr": "webfold-ai/research#24",
       "question": "where do the calls live, and can they be read back",
       "question_object": "the call set",
       "shape": "storage",
