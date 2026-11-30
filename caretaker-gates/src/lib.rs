@@ -6,6 +6,7 @@
 //!   saw only the draft and the source it references), after google/elephant-goldfish-model (Apache-2.0).
 //! * [`build_box`]: fails when a build box has no sccache `RUSTC_WRAPPER`, no local disk cache or no
 //!   size cap, and reports the cache hit rate, after mozilla/sccache (Apache-2.0).
+//! * [`build_slot`]: the resource gate of the `cargo-slot` build lane (disk, memory, swap churn, swap headroom).
 //! * [`profile`]: named gate sequences (`review-loop`, `security-audit`, `build-box`).
 //!
 //! Every gate returns a [`GateOutcome`]; the `caretaker-gate` binary turns that into an exit code.
@@ -15,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod build_box;
+pub mod build_slot;
 pub mod findings;
 pub mod ledger;
 pub mod preflight;

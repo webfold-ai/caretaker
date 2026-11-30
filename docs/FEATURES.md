@@ -27,6 +27,7 @@ change will take effect anywhere.
 | `caretakers-bump` | `caretaker-bump` | conventional commits → semver bump + `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` + tag (`plan`, `apply`, `tag`) | `fleet-update.sh` stage 4; `semver.yml` gate; `release-on-main.yml` in the crates |
 | `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain` | a person, and `caretakerctl verify` in CI profiles |
 | `caretaker-gate` | `caretaker-gates` | one mechanical gate, run standalone (`build-box`, `profile`) | `caretakerctl verify`, the box |
+| `cargo-slot` | `caretaker-gates` | the build lane: resource gate (disk, memory, swap churn, swap headroom), one flock slot, capped systemd scope; exit 75 = could not start | workers, the box; see the build-slot practice |
 | `spbench` | `caretaker-spbench` | benchmark runner and statistics for wall-clock runs of external commands | a person / `caretaker-harness` |
 | `caretaker-bindings` | `caretaker-bindings` | classifies a repository's schema-bearing types and checks it against the bindings standard | a person; see `bindings-standard.md` |
 | `fleetsec` | `caretaker-fleetsec` | fleet security: canary credentials (`canary`), the owner-triggered kill switch (`kill`, `gate`), offline anomaly evaluation on SYNTHETIC traces (`anomaly-eval`); state in iotaDB; see `fleet-security-design.md` | a person; `box-run`, the git `pre-push` hook and the `gh` shim call `gate` once the owner enables them (design §8) |
@@ -146,6 +147,7 @@ The rules to read *before* the matching work, not after.
 | `security-audit.md` | running the security audit |
 | `nix-gates-on-the-build-box.md` | running the repository's gates on the box |
 | `build-box-sccache.md` | build-cache configuration on the box |
+| `build-slot.md` | the cargo-slot lane: what its gate checks, knobs, install, debug=0 |
 | `build-box-blaze.md` | blaze: what it measures and why it is not in the gates |
 | `github-repo-visibility-and-content-moves.md` | changing a repository's description, topics, or moving content between repositories |
 | `pi-agent-context-and-length-controls.md` | steering an agent's output length |
