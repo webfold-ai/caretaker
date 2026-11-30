@@ -1,6 +1,6 @@
 # WF-RD-001 in caretaker: what is enforced, and the gate still to build
 
-**Status:** the gate in section 2 is implemented; the rest is proposed. **Process text:** [WF-RD-001](https://github.com/webfold-ai/monoid-train-benchmarks/blob/1a5e5f9/docs/PROCESS-WF-RD-001.md) (one home for the text; this file does not copy it).
+**Status:** the gate in section 2 is implemented; the rest is proposed. **Process text:** WF-RD-001, the research-publication process (this file does not copy its text).
 caretaker owns normative standards and their enforcement (`AGENTS.md`), so it records here which
 controls are mechanical, which are review controls, and what the first mechanical gate needs.
 

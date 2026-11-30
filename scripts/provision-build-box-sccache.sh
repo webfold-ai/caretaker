@@ -2,7 +2,7 @@
 # Wire mozilla/sccache (Apache-2.0) as the cargo RUSTC_WRAPPER on a build box.
 #
 # Idempotent and reversible. Runs as the user that runs the builds (on the fleet build box that is
-# ctown-admin, driven by `box-run`, which pins CARGO_HOME to factory/.cargo-home). It
+# a dedicated build user, driven by `box-run`, which pins CARGO_HOME to factory/.cargo-home). It
 #   1. installs a pinned sccache release into $TOOLS/bin, checking the pinned sha256;
 #   2. writes a managed block into $CARGO_HOME/config.toml:  [build] rustc-wrapper = <sccache>;
 #   3. writes the sccache config with a local disk cache directory and a size cap.
@@ -11,18 +11,18 @@
 #
 # Environment (all optional):
 #   SCCACHE_VERSION  default 0.19.0   (the sha256 below is for this version; changing one needs the other)
-#   TOOLS            default $BOXRUN_TOOLS or /home/ctown-admin/factory/.tools
-#   CARGO_HOME       default /home/ctown-admin/factory/.cargo-home
-#   SCCACHE_DIR      default /home/ctown-admin/factory/.sccache
+#   TOOLS            default $BOXRUN_TOOLS or /opt/factory/.tools
+#   CARGO_HOME       default /opt/factory/.cargo-home
+#   SCCACHE_DIR      default /opt/factory/.sccache
 #   SCCACHE_SIZE_BYTES default 10737418240 (10 GiB)
 set -eu
 
 SCCACHE_VERSION="${SCCACHE_VERSION:-0.19.0}"
 # sha256 of sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz as published with the release.
 SCCACHE_SHA256_0_19_0="aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd"
-TOOLS="${TOOLS:-${BOXRUN_TOOLS:-/home/ctown-admin/factory/.tools}}"
-CARGO_HOME="${CARGO_HOME:-/home/ctown-admin/factory/.cargo-home}"
-CACHE_DIR="${SCCACHE_DIR:-/home/ctown-admin/factory/.sccache}"
+TOOLS="${TOOLS:-${BOXRUN_TOOLS:-/opt/factory/.tools}}"
+CARGO_HOME="${CARGO_HOME:-/opt/factory/.cargo-home}"
+CACHE_DIR="${SCCACHE_DIR:-/opt/factory/.sccache}"
 SIZE_BYTES="${SCCACHE_SIZE_BYTES:-10737418240}"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/sccache"
 BEGIN="# BEGIN caretaker build-box sccache (managed by scripts/provision-build-box-sccache.sh)"

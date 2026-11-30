@@ -4,7 +4,7 @@
 //! a real measured run taken on 2026-10-05 with forgemark built from
 //! `https://github.com/entireio/forgemark` (branch strategy, sweep
 //! `1,4`, 30s windows, 5s warmup, against the throwaway private repo
-//! `yokoszn/forgemark-throwaway`). Every number asserted below is read
+//! `example/forgemark-throwaway`). Every number asserted below is read
 //! out of that document, not invented.
 //!
 //! The negative controls are the load-bearing tests here: each one fails

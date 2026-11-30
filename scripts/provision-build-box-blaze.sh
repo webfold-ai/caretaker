@@ -13,12 +13,12 @@
 #
 # Measured 2026-11-25 (16 cores, Linux x86-64): a warm edit of webfold's library 16.55 s under cargo,
 # 0.94 s under blaze (17.6x); apeiron 1.53 s → 0.45 s (3.4x); cargo faster cold on the small crate
-# (7.23 s → 9.80 s). See docs/practices/build-box-blaze.md for the limits, which are real: blaze
+# (7.23 s → 9.80 s). The limits are real: blaze
 # ignores `rust-toolchain.toml`, so it must never be the tool a gate builds with.
 #
 # Environment (all optional):
 #   BLAZE_VERSION  default 0.20261030.1 (the sha256 below is for this version; changing one needs the other)
-#   TOOLS          default $BOXRUN_TOOLS or /home/ctown-admin/factory/.tools
+#   TOOLS          default $BOXRUN_TOOLS or /opt/factory/.tools
 #   BLAZE_HOME     default ~/.blaze  (the store and the daemon's state; the toolchain is fetched there
 #                 on first use, 150–500 MB, and is *not* installed by this script)
 set -eu
@@ -26,7 +26,7 @@ set -eu
 BLAZE_VERSION="${BLAZE_VERSION:-0.20261030.1}"
 # sha256 of blaze-v0.20261030.1-x86_64-unknown-linux-gnu.tar.gz, as published with the release.
 BLAZE_SHA256_0_20261030_1="4121feea06809eb5d4d6f4fb5bfe42fdd49281ed73adcfdfaa3a5d6c661c6ce4"
-TOOLS="${TOOLS:-${BOXRUN_TOOLS:-/home/ctown-admin/factory/.tools}}"
+TOOLS="${TOOLS:-${BOXRUN_TOOLS:-/opt/factory/.tools}}"
 BIN="$TOOLS/bin/blaze"
 PROGRAMS="blaze blaze-engine blaze-proc-macro-srv blaze-rustc"
 

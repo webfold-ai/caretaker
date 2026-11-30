@@ -1,6 +1,6 @@
 # agent-context-audit
 
-The instrument behind `docs/why-our-agents-wrap-up.md`. Every number in that document is
+An instrument for measuring agent output-length steering. Every number in that document is
 counted from the transcripts on this host by one of these scripts, and each script prints the
 denominator it used.
 

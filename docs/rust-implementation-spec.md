@@ -1,7 +1,7 @@
 ---
 title: "Rust Implementation Standard"
 status: review
-owner: "@ctown"
+owner: "@webfold-ai/maintainers"
 created: 2026-08-08
 updated: 2026-08-08
 tags: [rust, standard, controls, security, hashtrinity, fold, hosting-runtime, syndesi]

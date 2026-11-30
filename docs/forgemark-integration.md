@@ -98,14 +98,14 @@ Implemented:
 ## Measured result
 
 Taken 2026-10-05 with forgemark built from source at
-`/home/ctown/.cache/forgemark` (`go build ./cmd/forgemark`), against the
-throwaway private repository `yokoszn/forgemark-throwaway` on
+`~/.cache/forgemark` (`go build ./cmd/forgemark`), against the
+throwaway private repository `example/forgemark-throwaway` on
 github.com — infrastructure this workspace owns, at the concurrency the
 README sanctions for github.com. Command shape:
 
 ```bash
 gh auth token | forgemark -remote https://github.com -token-file - \
-  -repos yokoszn/forgemark-throwaway \
+  -repos example/forgemark-throwaway \
   -concurrency 1,4 -duration 30s -warmup 5s \
   -out results/forgemark-<id>.json
 ```

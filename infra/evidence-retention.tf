@@ -95,7 +95,7 @@
 #   2. `caretaker-evidence-reader` role — `s3:GetObject` on the
 #      whole bucket; gated by `aws:RequestTag/auditor=true` so
 #      only calls from the auditor's tooling get access. The role
-#      is granted to a specific IAM user (`auditor-yokoszn`).
+#      is granted to a specific IAM user (`auditor`).
 #   3. Lifecycle-management role for the bucket — `s3:PutLifecycleConfiguration`
 #      only.
 #

@@ -123,16 +123,14 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 | `COMPLIANCE.md` — compliance evidence | what an auditor is shown |
 | `ossf-scorecard.md` — OpenSSF Scorecard | fleet scorecard state |
 | `qa-checks.md` — QA checks | before a release |
-| `bindings-standard.md` / `bindings-fleet-report.md` | language bindings across the fleet |
+| `bindings-standard.md` | language bindings across the fleet |
 | `CODE-REVIEW-SERVICE.md` — review agent | the review worker |
 | `invokr.md` — Invokr scheduling | scheduling |
-| `forgemark-integration.md` / `forgemark-worker-report.md` | the Entire integration |
-| `negative-hmac-report.md` — Negative webhook HMAC coverage | webhook authentication |
+| `forgemark-integration.md` | the Entire integration |
 | `rust-implementation-spec.md` — Rust Implementation Standard | **normative** — writing Rust here |
 | `ml-architecture-standard.md` — ML Architecture Decision Standard | **normative** — any model work |
 | `spbench-web-gui-spec.md`, `spbench-third-party-notices.md` | the bench GUI and its notices |
 | `throw-apeiron-at-it.md` — the operating model | deciding how to solve a workload |
-| `why-our-agents-wrap-up.md` — agent steering | why an agent stopped early |
 | `autofa-and-the-failure-bank.md` — AutoFA | the failure bank |
 
 ## Practices
@@ -141,16 +139,9 @@ The rules to read *before* the matching work, not after.
 
 | page | read it when |
 |---|---|
-| `orca-and-operately-workflow.md` | using the Orca CLI or the Operately task record |
 | `goldfish-review-loop.md` | reviewing a design or a diff |
 | `testing-engine.md`, `testing-toolkit.md` | adding or running tests |
 | `security-audit.md` | running the security audit |
-| `nix-gates-on-the-build-box.md` | running the repository's gates on the box |
-| `build-box-sccache.md` | build-cache configuration on the box |
-| `build-slot.md` | the cargo-slot lane: what its gate checks, knobs, install, debug=0 |
-| `build-box-blaze.md` | blaze: what it measures and why it is not in the gates |
-| `github-repo-visibility-and-content-moves.md` | changing a repository's description, topics, or moving content between repositories |
-| `pi-agent-context-and-length-controls.md` | steering an agent's output length |
 
 ## Known gaps
 

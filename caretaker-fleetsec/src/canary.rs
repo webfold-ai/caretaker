@@ -70,7 +70,7 @@ pub enum CanaryKind {
 /// Where a canary was planted. This is what the alert reports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placement {
-    /// Host (for example `10.0.63.10` or `ctown-lpt`).
+    /// Host (for example `10.0.63.10` or `build-host-1`).
     pub host: String,
     /// Workspace or worktree the file lives in.
     pub workspace: String,

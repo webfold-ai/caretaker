@@ -1274,7 +1274,7 @@ mod tests {
         );
         assert_eq!(github_slug("https://gitlab.com/a/b.git"), None);
         assert_eq!(github_slug("https://github.com/only-owner"), None);
-        assert_eq!(github_slug("/home/ctown/origin.git"), None);
+        assert_eq!(github_slug("/home/user/origin.git"), None);
     }
 
     #[test]

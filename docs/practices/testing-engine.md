@@ -82,9 +82,9 @@ No local builds. The mirror and target are keyed on the worktree's directory nam
 ```
 
 Print the exit code yourself and do not pipe cargo through `head` or `tail`. `box-run` refuses below 12 GB free on the
-box: wait and retry, and delete only target directories you created under `/home/ctown-admin/factory/.target/<name>`.
+box: wait and retry, and delete only target directories you created under `/opt/factory/.target/<name>`.
 This workspace has no root `flake.nix`; its gates are the `AGENTS.md` verification table run through `box-run`. For
-repositories that do have one, see `docs/practices/nix-gates-on-the-build-box.md` (PR #30).
+repositories that do have one.
 
 Commit `proptest-regressions/` files: a persisted failing seed is a regression test. Also copy each shrunk
 counterexample into a plain `#[test]` (done here for the percentile case), so it survives a change to the strategies.

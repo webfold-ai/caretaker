@@ -1,7 +1,7 @@
 ---
 title: "ML Architecture Decision Standard"
 status: review
-owner: "@ctown"
+owner: "@webfold-ai/maintainers"
 created: 2026-08-08
 updated: 2026-08-08
 tags: [ml, standard, architecture, deployment, fold, countlm, modelfold]
