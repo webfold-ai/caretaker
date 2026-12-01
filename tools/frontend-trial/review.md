@@ -1,10 +1,13 @@
 # Source review and live blockers
 
 Task `prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy`.
-Disposition: **BLOCK LIVE EXECUTION**. Static self-review only; not an independent
-review, not goldfish convergence, not source approval on behalf of Home/owner.
-No fresh reviewer was started because dispatch expressly forbids helpers. Goldfish
-practice requires fresh contexts; its gate is NOT RUN, not a fabricated clean round.
+Disposition: **BLOCK LIVE EXECUTION**. e419 accepts the precise capability blocker
+at5409f7bd, NOT a live route; its reported checks of14listed blob digests and5producer
+attachment hashes and the original50passes/log5685bytes/RSS39020KiB are cited unchanged,
+not repeated here. This follow-up is static self-review plus changed-input fake
+controls, not goldfish convergence or owner approval; no helper reviewer was started.
+The next missing capability is actual child wait/reaper authority plus independently
+bounded output retained until receiver EOF/length/digest ACK, not blanket privileges.
 
 ## Frozen producer source findings — route to Home/original writer
 
@@ -19,7 +22,7 @@ no application bundle was attached, and hashes of the proposed bundle are absent
 | P1 (blocker) | `bootstrap.py` lines17–61 uses `assert` for security checks, trusts the header's own revision/path list/tar digest as its approval, and ignores tar directories before validating them; the source manifest is not authenticated against an independently approved bundle. Parent path/base checks follow links. Tar `getmembers()` constructs metadata before checking count; implicit directories have no explicit depth/inode bound. | Keep checks active under optimization, validate an out-of-band approved manifest, all entry types, canonical names and prefix/depth/inode budgets; open owned scratch via anchored non-following directory handles. Bound metadata before expansion. Approval must include harness and package/bun lock hashes, not just a claimed revision. |
 | P2 (blocker) | `job.sh` lines18–21 downloads/checks/unpacks/chmods Bun outside `capture()`; raw stdout/stderr for these operations is not in its64MiB phase ledger and has no raw phase status. Failures under `set -e` can leave no independent phase receipt. ZIP central directory/count/size limits are planning checks, not complete hostile-archive/name/type/collision/streamed-output enforcement. | Capture preparation as first-class phases with raw wait outcomes; independently validate exact approved ZIP bytes and positive tool paths, reject duplicates/type/path collisions and bound streamed expansion; preserve raw download/hash/unpack failures. Do not silently add a different tool version. |
 | P3 (blocker) | `capture.py` lines25–51 performs blocking reads/writes, creates a log after starting the child, and writes raw status only after log/ledger writes succeed. ENOSPC/OOM/exception can destroy the only raw wait evidence. A blocked/full sink can prevent timely draining. `killpg(p.pid, ...)` after a lookup/wait is neither immutable cgroup identity nor whole-descendant control; escaped sessions/grandchildren can survive. A successful leader wait does not prove empty cgroup or pipe EOF. | Original writer must use reviewed outer control protocol; independent bounded receipt channel, exclusive preopened bounded log sinks and nonblocking drain with the common deadline. Never treat process-group cancellation as sufficient. Record separate actual phase wait vs wrapper exit125/1. |
-| P4 (major) | `capture.py` returns1 for any nonzero command (raw signal recorded only if its final status write succeeds). It reports JSON to parent stdout, which the proposed `--pipe`/SSH path has no independently implemented bounded collector for. `job.sh` maps an actual phase exit125 to output/supervision failure and continues ordinary failing gates. | Reserve protocol fields for raw child exits/signals vs controller reason. A command returning125 is not by itself output-limit evidence. If policy remains stop-on-first-nonzero as proposed below, obtain producer agreement; do not quietly run a changed job. |
+| P4 (major, corrected) | `capture.py` preserves actual raw125 (and signals/other exits) in its raw record when log/ledger/status writes succeed; ordinary command nonzero, including125, maps to wrapper1, while capture's OWN output cap returns wrapper125. The shell tests that wrapper, not a raw125. The raw record can still be lost on write failure; parent stdout has no implemented independent bounded collector. Producer shell continues ordinary failing gates. | Keep raw command125, wrapper1/125 and controller reason distinct; never infer output-limit evidence from raw125. FIRST FAILURE STOP is the proposed shared contract, not the frozen shell's behavior. Original writer owns corrections; no attachment is changed. |
 | P5 (blocker) | `ProtectHome=tmpfs` plus one writable bind was probed, not a complete sandbox. The reconstructed runtime parent was writable. Job service has no established PID/IPC/network isolation, denial of abstract sockets/host process access/cgroup escape or bounded writable private runtime mounts. `PrivateUsers=yes` is not proof that same-real-UID host processes/control sockets cannot be reached. | Validate exact mount map and path/IPC/process/control-socket denial; remove inherited descriptors, service credentials and manager-bus access. Environment redirects and advisory locks are not confinement. Do not enumerate personal/configuration/secret contents to test denial: use synthetic owned public sentinels. |
 | P6 (major) | Network allowance is open curl redirects plus Bun acquisition; no enforced domain/byte/port ceiling or approved package endpoint list was supplied. `--network-concurrency=8` and two-worker flags have not been validated for the pinned tool. Archive and package expansion can OOM charged RAM. | Producer supplies exact frozen dependency acquisition manifest, HTTPS redirect destinations, integrity and flag-support evidence. No credentials/browser/Nix/BFF/API traffic. Network must be denied during gates or explicitly reviewed with a finite route. Unsupported flags fail, never drop the flags. |
 
@@ -86,8 +89,8 @@ is required by the proposal. Free/tmpfs/RAM snapshots are not capacity reservati
 These are precise engineering/capability blockers, not a request that the owner
 manually write routine code. Next engineering is charged I/O, pinned-handle control,
 fixed-slot receipts, namespace/IPC denial tests and producer protocol corrections.
-Only their exact tiny probes need owner/coordinator authorization; a new permanent
-service/global admission layer does not. No indispensable privileged/global action
+Their exact tiny probes require separate owner/coordinator authorization; no new
+permanent service/global admission layer is proposed or authorized. No indispensable privileged/global action
 was demonstrated, so **none is requested or presumed**. If delegation/namespace
 probes later fail, return the exact denied operation and propose the smallest
 one-job operator grant separately; never ask for blanket root/container privileges.
@@ -124,7 +127,48 @@ one-job operator grant separately; never ask for blanket root/container privileg
 
 ## Review remaining
 
-Independent fresh-context review, mechanical merge gates and real control evidence
-are NOT RUN. This branch is suitable to inspect as a **draft blocker/source artifact**,
-not as an approved runnable supervisor. A successful mock run is neither a Bun gate
-result nor a real systemd proof, and no trial was launched.
+e419's blocker acceptance does not approve the new source or packet. Independent
+review of this corrected head and real control evidence remain pending. Original
+CI has10failed/1successful jobs with runner steps according to Home; no independent
+base/head causation was established. Gitleaks license setup, dependency loading and
+formatting failures must not be relabeled billing-only or waived; existing source,
+locks and workflows remain outside allowed changes. No CI rerun was requested here.
+A successful mock run is neither a Bun gate nor a real systemd proof; no trial ran.
+
+## Source-only follow-up / proposed v0.1 interface
+
+- Read Home's shared phase-interface v0.1 proposal and replied to the original
+  producer: declarative phases only, trusted out-of-band subject and per-file
+  manifest, fetch/extraction captured from their first operation, real controller/
+  trusted-reaper wait, FIRST FAILURE STOP with remaining NOT_ATTEMPTED, raw outcome
+  separate from wrapper/controller reason. No stable/live API is claimed. Producer
+  owns the three scripts and will route its v2 hashes/schema through Home; this
+  writer owns only these mock/receipt contracts and narrow probe bodies.
+- Fixed the mock's contradictory continue-after-failure path: phase_wait now records
+  the actual wait then stops on the first nonzero/signal, leaving later phases
+  NOT_ATTEMPTED. Raw125 remains125 and reason is phase_nonzero, not output_limit.
+- `receipt_protocol.py` now hashes received bytes incrementally, checks exact names,
+  order, lengths/digests, frame EOF and transport EOF. Counts/receipt-hash-only ACKs
+  are rejected. Producer-side log/source digests bind the return manifest. Missing
+  job-output EOF blocks export; no mock_passed/evidence_complete before receiver
+  verification and ACK. FORMAT additionally requires returned source, not log-only
+  success. Selected incomplete logs can be retained/ACKed but never passed.
+- `tiny_harness.py` contains immutable candidate signal-free synthetic child/reaper,
+  independent fixed16KiB-slot and receiver/retention bodies, with default entry
+  refusing. Its real fork/wait/open bodies were exercised ONLY with fake APIs;
+  no real child, unit, control handle, network or transfer was used. Actual parent
+  would be the trusted job reaper; outside controller does NOT waitpid that child.
+  Manager main0 belongs to the reaper, not child23. Fixed4096byte file and independent
+  slot remain held through receiver ACK; uncertain return is owner-only recovery.
+- The exact named-host packet separates these bodies from the still-unimplemented
+  unit/transport bridge. A single systemd-run --wait --pipe/SSH stream cannot merely
+  be assumed to deliver transport EOF while its controller waits for ACK. The
+  packet proposes separate finite FETCH and ACK transactions against the held
+  slot; their actual adapter/EOF/lifetime behavior remains an explicit review and
+  capability precondition, NOT a passed test or permission to execute prose.
+- Changed-input tests only:58passed/0failures/errors/skips in e419-r2, log7000bytes,
+  RSS23444KiB, wall0.111072s, one-CPU affinity/AS256MiB/prior bounded test route.
+  The e419-r1 pass was superseded after source changed (required FORMAT output,
+  phase states and manager/reaper PID validation); it is not a rerun of unchanged
+  inputs. Original transfer/source-input tests and the accepted50-pass historical
+  artifact were not recomputed. No per-file page attribution/OOM survival is inferred.

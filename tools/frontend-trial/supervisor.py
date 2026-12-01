@@ -12,6 +12,8 @@ from pathlib import PurePosixPath
 import re
 import tarfile
 
+from receipt_protocol import Artifact, Receiver
+
 MIB = 1024**2
 HEADER_MAX = 128 * 1024
 SOURCE_MAX = 16 * MIB
@@ -261,6 +263,12 @@ class Supervisor:
         self.phase_order = (("version", "install", "format") if mode == "format" else
                             ("version", "install", "test", "check", "lint", "build"))
         self.log_bytes = 0
+        self.log_digest = hashlib.sha256()
+        self.output_closed = False
+        self.source_bytes = 0
+        self.source_digest = hashlib.sha256()
+        self.source_closed = False
+        self.return_manifest = None
         self.tail = b""
         self.logs_complete = True
         self.receipt_collected = False
@@ -352,19 +360,35 @@ class Supervisor:
         self.tick(now)
 
     def output(self, now, chunk):
-        require(self.state in {"STAGING", "RUNNING", "STOPPING"}, "not capturing")
+        require(self.state in {"STAGING", "RUNNING", "STOPPING", "IDLE"} and
+                not self.output_closed, "not capturing")
         require(type(chunk) is bytes and len(chunk) <= CHUNK_MAX, "bounded read buffer")
         self.tick(now)
-        require(self.state in {"STAGING", "RUNNING", "STOPPING"}, "control uncertain")
+        require(self.state in {"STAGING", "RUNNING", "STOPPING", "IDLE"}, "control uncertain")
         remaining = LOG_MAX - self.log_bytes
         keep = chunk[:remaining]
         self.log_bytes += len(keep)
+        self.log_digest.update(keep)
         self.tail = (self.tail + keep)[-TAIL_MAX:]
         if len(keep) != len(chunk):
             self.logs_complete = False
             self.stop(now, "output_limit")
         # Full logs are NOT kept in controller memory. A live charged sink is missing.
         return keep
+
+    def output_eof(self, now):
+        self.tick(now)
+        require(self.state == "IDLE" and not self.output_closed, "job output EOF state")
+        self.output_closed = True
+
+    def source_output(self, now, chunk, eof=False):
+        self.tick(now)
+        require(self.state == "IDLE" and not self.source_closed and type(chunk) is bytes
+                and len(chunk) <= CHUNK_MAX and type(eof) is bool, "source stream state")
+        require(self.source_bytes + len(chunk) <= 17 * MIB, "source return bound")
+        self.source_bytes += len(chunk)
+        self.source_digest.update(chunk)
+        self.source_closed = eof
 
     def phase_start(self, now, phase):
         self.tick(now)
@@ -382,15 +406,22 @@ class Supervisor:
         wait.validate()
         self.phases[phase] = wait
         self.active_phase = None
+        if wait != RawWait(exit_code=0):
+            self.stop(now, "phase_nonzero")  # fail-fast, preserve raw125 as125
 
     def receipt(self):
         phases = {name: {"exit_code": wait.exit_code, "signal": wait.signal}
                   for name, wait in self.phases.items()}
         required = ({"version", "install", "format"} if self.mode == "format" else
                     {"version", "install", "test", "check", "lint", "build"})
-        complete = (self.state in {"IDLE", "COLLECTED", "RELEASED"} and
-                    self.raw_wait is not None and self.logs_complete and
-                    set(self.phases) == required)
+        complete = (self.state in {"COLLECTED", "RELEASED"} and self.receipt_collected and
+                    self.raw_wait is not None and self.logs_complete and self.output_closed and
+                    set(self.phases) == required and
+                    (self.mode != "format" or (self.source_closed and self.source_bytes > 0)))
+        phase_states = {name: ("RUNNING" if name == self.active_phase else
+                              "NOT_ATTEMPTED" if name not in self.phases else
+                              "PASSED" if self.phases[name] == RawWait(exit_code=0) else "FAILED")
+                        for name in self.phase_order}
         passed = complete and self.raw_wait == RawWait(exit_code=0) and all(
             x == RawWait(exit_code=0) for x in self.phases.values()) and self.reason == "job_exited"
         raw = None if self.raw_wait is None else {
@@ -399,8 +430,10 @@ class Supervisor:
                  "boot": self.identity.boot, "invocation": self.identity.invocation,
                  "cgroup_inode": self.identity.cgroup_inode, "state": self.state,
                  "controller_reason": self.reason, "raw_job_wait": raw,
-                 "raw_phase_waits": phases, "log_bytes": self.log_bytes,
-                 "logs_complete": self.logs_complete, "evidence_complete": complete,
+                 "raw_phase_waits": phases, "phase_states": phase_states,
+                 "log_bytes": self.log_bytes,
+                 "logs_complete": self.logs_complete, "job_output_eof": self.output_closed,
+                 "receiver_verified": self.receipt_collected, "evidence_complete": complete,
                  "mock_passed": passed, "oom_events": self.oom_events,
                  "start_monotonic": self.start, "last_monotonic": self.last,
                  "work_stop_monotonic": self.work_stop, "deadline_monotonic": self.deadline,
@@ -410,31 +443,45 @@ class Supervisor:
         require(len(encoded) <= STATUS_MAX, "receipt bound")
         return encoded
 
-    def prepare_collection(self, now, returned_logs, returned_source):
+    def prepare_collection(self, now, artifacts):
         self.tick(now)
-        require(self.state == "IDLE", "receipt collection requires confirmed idle wait")
-        require(type(returned_logs) is int and 0 <= returned_logs <= self.log_bytes,
-                "collected log bound")
-        require(type(returned_source) is int and 0 <= returned_source <= 17 * MIB,
-                "source return bound")
-        # <=63MiB selected logs + <=1MiB metadata; total return <=81MiB.
-        require(returned_logs <= 63 * MIB, "log plus receipt return bound")
-        if returned_logs != self.log_bytes:
+        require(self.state == "IDLE" and self.output_closed,
+                "collection requires actual wait, empty cgroup and output EOF")
+        require(type(artifacts) is tuple and 1 <= len(artifacts) <= 2,
+                "artifact manifest, not counts")
+        for spec in artifacts:
+            require(type(spec) is Artifact, "artifact type")
+            spec.validate()
+        require(artifacts[0].name == "job.log" and
+                len({x.name for x in artifacts}) == len(artifacts), "artifact order/unique")
+        log = artifacts[0]
+        require(log.length <= self.log_bytes, "collected log bound")
+        if log.length == self.log_bytes:
+            require(log.sha256 == self.log_digest.hexdigest(), "log origin digest")
+        else:
             self.logs_complete = False
-        receipt = self.receipt()
-        self.return_bytes = returned_logs + len(receipt) + returned_source
+        if self.source_bytes or self.source_closed:
+            require(self.source_closed and len(artifacts) == 2 and
+                    artifacts[1] == Artifact("source.tar", "source", self.source_bytes,
+                                             self.source_digest.hexdigest()), "source origin")
+        else:
+            require(len(artifacts) == 1, "undeclared source bytes")
+        receipt = self.receipt()  # exported receipt NEVER reports success before ACK
+        self.return_bytes = sum(x.length for x in artifacts) + len(receipt)
         require(self.return_bytes <= RETURN_MAX, "local return bound")
-        self.source_return = returned_source
+        self.return_manifest = artifacts
+        self.source_return = self.source_bytes
         self.exported_receipt = receipt
         self.state = "EXPORTING"
         return receipt
 
-    def acknowledge_collection(self, now, acknowledged_sha256):
+    def acknowledge_collection(self, now, receiver):
         self.tick(now)
         require(self.state == "EXPORTING" and self.exported_receipt is not None,
                 "no complete exported receipt")
-        require(acknowledged_sha256 == hashlib.sha256(self.exported_receipt).hexdigest(),
-                "partial/missing/corrupt receipt acknowledgement")
+        require(type(receiver) is Receiver and
+                receiver.matches(self.return_manifest, self.exported_receipt),
+                "receiver must verify every length/digest, frame EOF and transport EOF")
         self.receipt_collected = True
         self.state = "COLLECTED"
 

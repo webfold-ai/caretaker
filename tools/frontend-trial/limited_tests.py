@@ -1,7 +1,7 @@
 """Run only the pure stdlib model tests, in-process under an existing Linux route.
 
 No child process, real unit, cgroup, namespace, transfer, network or job signals.
-Usage: python3 -I -B tools/frontend-trial/limited_tests.py RUN_ID
+Usage: python3 -I -B tools/frontend-trial/limited_tests.py RUN_ID [followup]
 Receipts/logs are exclusive-created inside this subtree; existing files are refused.
 """
 import contextlib
@@ -20,8 +20,11 @@ MIB = 1024**2
 
 
 def main():
-    if len(sys.argv) != 2 or not re.fullmatch(r"[a-z0-9-]{1,32}", sys.argv[1]):
-        raise SystemExit("expected unique bounded RUN_ID")
+    if len(sys.argv) not in (2, 3) or not re.fullmatch(r"[a-z0-9-]{1,32}", sys.argv[1]):
+        raise SystemExit("expected unique bounded RUN_ID [followup]")
+    group = sys.argv[2] if len(sys.argv) == 3 else "original"
+    if group not in {"original", "followup"}:
+        raise SystemExit("unsupported test group")
     run_id = sys.argv[1]
     # One CPU, not a quota across several CPUs. No setup/server/cgroup process.
     available = os.sched_getaffinity(0)
@@ -58,10 +61,18 @@ def main():
     start = time.monotonic()
     with output.open("x", encoding="utf-8") as log, contextlib.redirect_stdout(log), \
             contextlib.redirect_stderr(log):
-        suite = unittest.defaultTestLoader.discover(str(ROOT), pattern="test_supervisor.py")
+        if group == "followup":
+            # Load path via stdlib discover, but do not rerun unchanged transfer tests.
+            unittest.defaultTestLoader.discover(str(ROOT), pattern="test_followup.py")
+            suite = unittest.defaultTestLoader.loadTestsFromNames([
+                "test_supervisor.SupervisorTests",
+                "test_supervisor.StaticTests.test_no_os_control_or_network_imports",
+                "test_followup"])
+        else:
+            suite = unittest.defaultTestLoader.discover(str(ROOT), pattern="test_supervisor.py")
         result = unittest.TextTestRunner(stream=log, verbosity=2).run(suite)
     usage = resource.getrusage(resource.RUSAGE_SELF)
-    value = {"evidence": "MOCK_ONLY_NOT_SYSTEMD_PROOF", "run_id": run_id,
+    value = {"evidence": "MOCK_ONLY_NOT_SYSTEMD_PROOF", "run_id": run_id, "group": group,
              "task": "prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy",
              "tests_run": result.testsRun, "failures": len(result.failures),
              "errors": len(result.errors), "skipped": len(result.skipped),

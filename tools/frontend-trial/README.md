@@ -10,6 +10,31 @@ and a precise capability-blocker artifact, not a deployed/runnable Bun envelope.
 its executable entry always refuses live launch with code125. There is no bypass
 flag or approval boolean. A mock result never unlocks a live route.
 
+## e419 source-only follow-up (same PR/context)
+
+e419 accepted the precise blocker at5409f7bd, not a live route. The original50fake
+passes/log5685bytes/RSS39020KiB and its14listed blobs/5producer hashes remain historical
+evidence, cited unchanged. New changes correct P4/raw125, FIRST FAILURE STOP and
+NOT_ATTEMPTED, prevent mock success before collection, and replace count-only
+returns with actual receiver length/digest/frame+transport EOF verification.
+
+`receipt_protocol.py` is a pure bounded receiver; `tiny_harness.py` supplies frozen
+candidate real reaper/fixed-slot/4096byte/exit23 bodies but refuses default execution.
+Actual OS-shaped bodies were tested with fake APIs ONLY. The outside controller is
+not claimed to be the child's parent; trusted job reaper must directly waitpid23,
+with manager main0 separately identified. The named ctown-admin@10.0.63.10 packet
+keeps source/fixture/slot until receiver ACK and treats uncertain return as an
+owner-only hold. No live unit/SSH bridge is claimed; no control handles/signals
+are part of this next proposed probe. Aggregate memory.current is neither page
+attribution nor OOM-survival proof. Original producer retains P1–P6 custody.
+
+Changed-input controls: `timeout 60s python3 -I -B tools/frontend-trial/limited_tests.py
+e419-r2 followup` passed58tests/0failures/errors/skips, wall0.111072s, RSS23444KiB,
+log7000bytes under the same bounded pure-test route. Unchanged transfer tests were
+not rerun; both follow-up run receipts retain their exact source-change rationale
+in `validation.json`. No actual fork, remote transfer, unit/control open, signal,
+package, build or Bun invocation was performed. Full live entry still refuses.
+
 ## What exists
 
 - `source-manifest.json`: the five producer-owned attachment paths and SHA256s,
@@ -18,6 +43,8 @@ flag or approval boolean. A mock result never unlocks a live route.
   in-memory plan, **not extraction**), monotonic shared deadline, raw-vs-controller
   outcomes, bounded output accounting, receipt acknowledgement, idle-only cleanup
   order and parent retention. Every receipt says `MOCK_ONLY`.
+- `receipt_protocol.py`, `tiny_harness.py`, `test_followup.py`: proposed corrected
+  receipt contracts, immutable tiny probe bodies and fake-only follow-up tests.
 - `test_supervisor.py`, `limited_tests.py`: stdlib pure tests, bounded in-process
   Linux test route; no application/build, actual remote transfer, unit, cgroup,
   namespace, mount, job signal or network operation.
@@ -27,7 +54,7 @@ flag or approval boolean. A mock result never unlocks a live route.
 - `bun-admission.md`: full **proposed, NOT admitted** one-job Bun packet.
 - `validation.json`, `SHA256SUMS`: measured verification and exact source scope.
 
-## Verified, not inferred
+## Original verification at5409f7bd (historical, not rerun)
 
 `timeout 60s python3 -I -B tools/frontend-trial/limited_tests.py r2`:
 **50 tests, 0 failures, 0 errors, 0 skips**, 0.046038s measured test-driver wall,
@@ -97,7 +124,9 @@ to call. This artifact adds no daemon, controller service, persistence database,
 workspace dependency or admission policy. Python is source-review/test tooling,
 not a replacement service plane (house production plane remains Rust).
 
-Rust/Nix/build/deny/toolchain/mechanical merge gates and goldfish review were
-**NOT RUN**: this scope forbids builds/probes and forbids helper reviewers. Nothing
-here waives a merge gate; do not merge on these mocks. A draft source PR plus a
-precise capability blocker is the DoD's permitted alternative to control evidence.
+Local Rust/Nix/build/deny/toolchain/mechanical merge gates and goldfish review were
+**NOT RUN**: this scope forbids builds/probes and helper reviewers. Historical GitHub
+CI had10failed/1successful jobs with actual runner steps; no independently proven
+base/head causation, no billing-only diagnosis and no fixes outside source scope.
+Nothing waives a merge gate; do not merge on mocks. A draft source PR plus a precise
+capability blocker is the DoD's permitted alternative to live control evidence.

@@ -1,31 +1,39 @@
-## Item112: bounded source/mock artifact, live execution blocked
+## Item112 source-only follow-up: accepted blocker, no live route
 
-Operately: `prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy`.
-Orca session: `orca_session_id:d2ed2072-650f-4b26-97e9-d6e792157ae0`.
-Actual terminal: `structworker_dc501b23-b87a-4659-9a2f-8869518bd8e3`.
+Operately `prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy`;
+Orca session `orca_session_id:d2ed2072-650f-4b26-97e9-d6e792157ae0`,
+terminal `structworker_dc501b23-b87a-4659-9a2f-8869518bd8e3`;
+current task `task_9ff144448cfa`, dispatch `ctx_cbbffab6c6da`.
 
-New `tools/frontend-trial/` only. No existing repository files, root manifests/locks,
-Nix/devenv globals, fleetsec, shared caches, other workers' trees or producer-owned
-attachments changed. Producer attachment hashes frozen before review.
+Only task-owned `tools/frontend-trial/` changes; no pre-task repository files,
+root manifests/locks, Nix/devenv globals, fleetsec, retained roots/shared caches or
+producer attachments changed. e419 accepted the precise blocker at5409f7bd, not a
+live implementation; its original50fake passes and14blob/5attachment checks are
+cited unchanged, not recomputed.
 
-This is the task DoD's **precise capability-blocker/source-artifact alternative**,
-not an executable live envelope: the one-shot fake supervisor refuses every live
-launch. Charged receiving/extraction, bounded independent durable receipts, atomic
-immutable cgroup control, all-path/IPC/inode/network and external-service containment
-are not established. Original producer integration defects are documented for Home
-to route to its writer; custody preserved. No root action demonstrated indispensable.
+Follow-up fixes: correct P4/raw125 semantics, FIRST FAILURE STOP/NOT_ATTEMPTED,
+receiver length/digest/frame+transport EOF verification (not artifact counts or
+receipt hash only), no success before ACK, required FORMAT source output, retained
+fixture/independent fixed slot until receiver ACK. Versioned proposed phase
+interface preserves producer/controller custody and does not claim compatibility
+with a deployed API.
 
-Evidence:50 stdlib mock tests passed,0 failures/errors/skips; one-CPU affinity,
-AS256MiB,0.046038s measured driver wall,39020KiB peak RSS,5685-byte test log.
-The superseded first run's real failure and fix are retained. Exact source and
-receipt hashes in `validation.json`/`SHA256SUMS`. Mocks are NOT systemd proof.
+Immutable `tiny_harness.py` supplies signal-free synthetic child/reaper and bounded
+slot/frame/retention bodies; exact proposed packet names ctown-admin@10.0.63.10,
+one4096A-byte/raw23 child, parent/controller/job160/96/64MiB, zero swap, CPU/pids/
+bytes/inodes/log/control-plane/time/unknown-return conditions. Manager main0 is
+not child23; actual direct wait belongs to the trusted reaper. Default live entries
+still refuse; the unit/SSH bridge and EOF/retention behavior are explicit unproved
+preconditions, not hidden implementation claims. No control-handle/signal/OOM/
+actual-frontend probe is included.
 
-`review.md`, `probe-packet.md` and `bun-admission.md` provide the self-review,
-separately approvable minimum control-probe packet and full proposed INELIGIBLE
-Bun admission packet. No real transfer, cgroup/namespace/container launch, Bun
-trial, package/toolchain install, build, job signals, root or global change.
+Changed-input fake controls:58tests passed,0failures/errors/skips; one-CPU affinity,
+AS256MiB,0.111072s driver wall,23444KiB peak RSS,7000-byte log. Original unchanged
+transfer tests were not rerun; exact source/receipt hashes in validation/SHA256SUMS.
+No actual child, remote transfer/probe, unit/control open, job signal, package,
+Bun, build or global/root change. Do not execute the proposed packet or merge.
 
-Independent goldfish review and Rust/Nix/mechanical merge gates NOT RUN, not waived.
-No CI result is asserted by this description; runner startup vs code failure must
-be inspected separately. Keep draft; source review does not authorize execution.
-Do not merge.
+Historical CI has10failed/1successful jobs with runner steps per Home, not billing-
+only and with no independently proven base/head causation; no outside-scope fixes
+or manual CI reruns. No merge gate or new-head CI pass is claimed. Independent
+review of this corrected source/packet remains required before any narrow grant.

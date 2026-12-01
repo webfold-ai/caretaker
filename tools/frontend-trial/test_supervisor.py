@@ -40,13 +40,33 @@ def run(mode="gates", start=0):
 def finish(model, control, raw=s.RawWait(exit_code=0), now=10):
     control.populated, control.raw_wait = 0, raw
     model.tick(now)
+    if model.state == "IDLE":
+        model.output_eof(now)
 
 
 def collect(model, now=11, logs=None, source=0):
     if logs is None:
         logs = model.log_bytes
-    receipt = model.prepare_collection(now, logs, source)
-    model.acknowledge_collection(now, hashlib.sha256(receipt).hexdigest())
+    log_data = model.tail[-logs:] if logs else b""
+    specs = [s.Artifact("job.log", "log", logs, hashlib.sha256(log_data).hexdigest())]
+    chunk = b"x" * s.CHUNK_MAX
+    if source:
+        for offset in range(0, source, len(chunk)):
+            model.source_output(now, chunk[:min(len(chunk), source - offset)])
+        model.source_output(now, b"", eof=True)
+        specs.append(s.Artifact("source.tar", "source", source, model.source_digest.hexdigest()))
+    receipt = model.prepare_collection(now, tuple(specs))
+    receiver = s.Receiver(tuple(specs), receipt)
+    receiver.push("job.log", log_data)
+    receiver.end("job.log")
+    if source:
+        for offset in range(0, source, len(chunk)):
+            receiver.push("source.tar", chunk[:min(len(chunk), source - offset)])
+        receiver.end("source.tar")
+    receiver.push("receipt", receipt)
+    receiver.end("receipt")
+    receiver.eof()
+    model.acknowledge_collection(now, receiver)
 
 
 class TransferTests(unittest.TestCase):
@@ -343,13 +363,14 @@ class SupervisorTests(unittest.TestCase):
         control.raw_wait = s.RawWait(exit_code=0)
         model.tick(1)
         with self.assertRaises(s.Refused):
-            model.prepare_collection(2, 0, 0)
+            model.prepare_collection(2, ())
         self.assertTrue(control.job_scratch)
 
     def test_partial_receipt_no_cleanup(self):
         model, control = run()
         finish(model, control)
-        model.prepare_collection(11, 0, 0)
+        model.prepare_collection(11, (s.Artifact("job.log", "log", 0,
+                                               hashlib.sha256(b"").hexdigest()),))
         for ack in (None, "", "0" * 64):
             with self.subTest(ack=ack), self.assertRaises(s.Refused):
                 model.acknowledge_collection(11, ack)
@@ -397,15 +418,17 @@ class SupervisorTests(unittest.TestCase):
         model, control = run()
         finish(model, control)
         with self.assertRaises(s.Refused):
-            model.prepare_collection(1200, 0, 0)
+            model.prepare_collection(1200, ())
         self.assertEqual(model.state, "UNSETTLED")
         self.assertTrue(control.parent_held)
 
     def test_return_source_bound_and_metadata_margin(self):
         model, control = run()
         finish(model, control)
+        model.source_bytes = 17 * s.MIB  # boundary fixture, no large disk allocation
         with self.assertRaises(s.Refused):
-            model.prepare_collection(11, 0, 17 * s.MIB + 1)
+            model.source_output(11, b"x")
+        model.source_bytes = 0
         collect(model, source=17 * s.MIB)
         self.assertLessEqual(model.return_bytes, s.RETURN_MAX)
 
@@ -426,10 +449,16 @@ class SupervisorTests(unittest.TestCase):
             for phase in model.phase_order:
                 model.phase_start(1, phase)
                 model.phase_wait(1, phase, s.RawWait(exit_code=1 if phase == bad else 0))
+                if phase == bad:
+                    with self.assertRaises(s.Refused):
+                        model.phase_start(2, "build")
+                    break
             finish(model, control)
+            self.assertFalse(json.loads(model.receipt())["mock_passed"])
+            collect(model)
             receipt = json.loads(model.receipt())
             with self.subTest(bad=bad):
-                self.assertTrue(receipt["evidence_complete"])
+                self.assertEqual(receipt["evidence_complete"], bad is None)
                 self.assertEqual(receipt["mock_passed"], bad is None)
                 self.assertEqual(receipt["evidence"], "MOCK_ONLY")
 
@@ -440,6 +469,8 @@ class SupervisorTests(unittest.TestCase):
             model.phase_start(1, phase)
             model.phase_wait(1, phase, s.RawWait(exit_code=0))
         finish(model, control)
+        self.assertFalse(json.loads(model.receipt())["mock_passed"])
+        collect(model, source=1)
         self.assertTrue(json.loads(model.receipt())["mock_passed"])
         self.assertNotIn("test", model.phases)
 
@@ -469,7 +500,7 @@ class StaticTests(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom):
                 imports.add(node.module.split(".")[0])
         self.assertEqual(imports, {"dataclasses", "hashlib", "io", "json", "math",
-                                   "pathlib", "re", "tarfile"})
+                                   "pathlib", "re", "tarfile", "receipt_protocol"})
         self.assertNotIn("assert ", source)  # production guards survive python -O
 
     def test_frozen_manifest_metadata_only(self):
