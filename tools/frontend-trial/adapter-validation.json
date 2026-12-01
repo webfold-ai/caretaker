@@ -1,0 +1,59 @@
+{
+  "task": "prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy",
+  "orca_task": "task_834cb2f79d8d",
+  "dispatch": "ctx_ca3fa613d87f",
+  "base_head": "03bd2439f5fad51673ada4929fd5c0c9ecf2f4ca",
+  "kind": "SOURCE_FAKE_STATIC_ONLY_NOT_EXECUTION_AUTHORITY",
+  "scope": "Only tools/frontend-trial; no producer input, root/manifests/locks/global/runtime changes",
+  "remote_staged_source_bytes": 52663,
+  "proposed_remote_source_ceiling": 65536,
+  "remote_file_bytes_ceiling": 86016,
+  "actual_source_slot_fixture_bytes": 73143,
+  "remote_inodes": 13,
+  "max_literal_remote_shell_command_bytes": 19018,
+  "source_hashes": {
+    "tiny_bootstrap.py": "058d4189072a26eab93e18a4bcc8ce43b1bd73b842fcaf4fbaf995a415713907",
+    "tiny_adapter.py": "fced0acc0a2c87f5e045debaafa84dff804534f924e6871a3092d9846b6321a5",
+    "tiny_launch.py": "68449dabbdb8a2e92101b96af98f1ea4d552519e91046d690fe7364960eed3e7",
+    "tiny_harness.py": "c51a75d9cd7c81b9ad86ea37da289e22ded8f696cf012a1dbb554754c4147cfc"
+  },
+  "static_artifacts": {
+    "launch-plan.json": "1c7bb1a784c8205ccfd135a7e83d6908e80855f72acba6246c28c0b7a101731a",
+    "unit-plan.json": "88eb70164204989d88ea4fd104f481f518503d56877701399c709a1fba3f47d1"
+  },
+  "static_generation_route": "Existing python3 -I -B, one CPU affinity, AS256MiB/CPU50s/FSIZE512KiB/core0 and external timeout60s; only packet generation/JSON/AST, no remote code or process launch",
+  "distinct_controls": 45,
+  "coverage_not_a_full_suite_replay": {
+    "Session_contract_9": "adapter-r1.log: unchanged Session methods; passed, not rerun after unrelated fixture/role changes",
+    "Driver_6": "adapter-r10.log: genuine controller orchestration with every OS/manager/socket leaf fake; includes expected GC AFTER synchronous owned stop, stop denial retention, success and exact failure-stage assertions",
+    "Packet_12": "adapter-r5.log; changed readonly-bind marshalling case alone rechecked in adapter-r6",
+    "IO_9": "adapter-r3.log; changed run-root inventory predicate alone rechecked in adapter-r7",
+    "Release_8": "adapter-r8.log: normal and changed boot/invocation/inode/PID/population reject paths, no actual release",
+    "Prestage_mount_1": "adapter-r9.log: actual longest executable tmpfs predicate rejects non-tmpfs/noexec/ambiguous mounts before any source byte"
+  },
+  "runs": [
+    {"run": "adapter-r1", "group": "adapter", "tests": 23, "failures": 1, "errors": 0, "note": "Fake World fixture integer shadowed its population method; UNKNOWN was not a valid normal-path result"},
+    {"run": "adapter-r2", "group": "adapter", "tests": 23, "failures": 1, "errors": 0, "note": "Added exact bounded stage/reason diagnostics to identify same fake fixture bug; corrected integer shadow and strengthened failure-specific assertions"},
+    {"run": "adapter-r3", "group": "adapter-remaining", "tests": 23, "failures": 0, "errors": 0, "skips": 0, "wall_seconds": 0.07070678900345229, "rss_kib": 29328, "log_bytes": 3049},
+    {"run": "adapter-r4", "group": "adapter-final", "tests": 16, "failures": 0, "errors": 0, "skips": 0, "wall_seconds": 0.06679644199903123, "rss_kib": 29092, "log_bytes": 2203, "note": "Changed local bounds, Linger admission and cleanup cutoff inputs; unchanged contracts/IO omitted"},
+    {"run": "adapter-r5", "group": "adapter-packet", "tests": 12, "failures": 0, "errors": 0, "skips": 0, "wall_seconds": 0.060526895002112724, "rss_kib": 28844, "log_bytes": 1719, "note": "Changed ACK original-remote-clock binding, literal unit/profile/source/argv inputs; prior driver/IO omitted"},
+    {"run": "adapter-r6", "group": "adapter-bindings", "tests": 1, "failures": 0, "errors": 0, "skips": 0, "wall_seconds": 0.046334705999470316, "rss_kib": 26744, "log_bytes": 225, "note": "Only changed one-list readonly source binding marshalling rechecked"},
+    {"run": "adapter-r7", "group": "adapter-inventory", "tests": 1, "failures": 0, "errors": 0, "skips": 0, "wall_seconds": 0.035663779999595135, "rss_kib": 26564, "log_bytes": 244, "note": "Only changed anchored-root/path identity predicate rechecked"},
+    {"run": "adapter-r8", "group": "adapter-release", "tests": 8, "failures": 0, "errors": 0, "skips": 0, "wall_seconds": 0.04057716800889466, "rss_kib": 27204, "log_bytes": 1216},
+    {"run": "adapter-r9", "group": "adapter-mount", "tests": 1, "failures": 0, "errors": 0, "skips": 0, "wall_seconds": 0.009484230002271943, "rss_kib": 21160, "log_bytes": 254},
+    {"run": "adapter-r10", "group": "adapter-cleanup", "tests": 6, "failures": 0, "errors": 0, "skips": 0, "wall_seconds": 0.05642863300454337, "rss_kib": 26644, "log_bytes": 866, "note": "Changed owned synchronous StopUnit completion input; post-stop transient GC is expected, failed stop retains files; all other cohorts unchanged"}
+  ],
+  "all_test_invocations": "timeout 60s python3 -I -B tools/frontend-trial/limited_tests.py <run> <group>",
+  "test_bounds": "same prior audited in-process one-CPU/AS256MiB/CPU50s/alarm55s/timeout60s/nofile32/nproc32/core0 route; every actual socket/subprocess/fork/write/remove attempt is refused by audit except own exclusive receipt/log files",
+  "latest_cleanup_receipt_sha256": "70673b503a9cca24e466bd167c79cf3c470d51c032fdc831940c90296228298e",
+  "latest_cleanup_log_sha256": "38a7aa9d84b50817977d8a691a6d30b4db06d956686ed4ba491a04508442b184",
+  "latest_release_receipt_sha256": "9c97937cc5cf9a505e1c57e9011484fdb43435b5a8fd8cac5c44c0b2f5be66e9",
+  "latest_release_log_sha256": "12516002b33793d359694e1778a7167d992f4ea48a2a0cfc5594c87b99af6016",
+  "latest_predicate_receipt_sha256": "805cc014358b9cfcd7b38ccc211167765cde190413f22fb3317f9f04bed847ee",
+  "latest_predicate_log_sha256": "cdd4a8e7516420dd4234bdcbc43c5721d148ff260b02ba0b763e6ca7131d30da",
+  "unchanged_evidence": "e419 accept03bd and5409 blocker; original50/58passes and producer hashes cited unchanged, not repeated as new evidence; accepted tiny_harness source unchanged",
+  "real_os_evidence": "NONE: no actual SSH/child/unit/socket/control handle/signal/transfer/Bun/build/install; fake and AST/static output only",
+  "pending": "independent review of this frozen candidate then separate explicit fresh <=120s Home decision/window; actual user-manager/namespace/identity/retention/auth/capacity/control-plane behavior unproved",
+  "producer_v2": "Unreviewed, not opened/edited/rehashed or substituted for pinned v1; not a tiny dependency; 256vs128KiB header and added phases need later reconciliation; P5/P6 remain INELIGIBLE; GUI claimed verification not a Home/worker rerun; separate consumer_fenced dispatch not landed",
+  "ci": "Historical10failed/1successful with runner steps, no independent base/head causation or billing-only diagnosis; no new-head CI pass, local Rust gates or outside-scope repair claimed"
+}

@@ -1,0 +1,71 @@
+test_frozen_manifest_metadata_only (test_supervisor.StaticTests.test_frozen_manifest_metadata_only) ... ok
+test_no_os_control_or_network_imports (test_supervisor.StaticTests.test_no_os_control_or_network_imports) ... ok
+test_busy_again_after_collection_no_delete (test_supervisor.SupervisorTests.test_busy_again_after_collection_no_delete) ... FAIL
+test_candidate_exact_limits (test_supervisor.SupervisorTests.test_candidate_exact_limits) ... ok
+test_changed_or_swap_enabled_limits (test_supervisor.SupervisorTests.test_changed_or_swap_enabled_limits) ... ok
+test_cleanup_order_foreign_sentinel_parent_retained (test_supervisor.SupervisorTests.test_cleanup_order_foreign_sentinel_parent_retained) ... ok
+test_clock_regression_and_nan_refused (test_supervisor.SupervisorTests.test_clock_regression_and_nan_refused) ... ok
+test_collection_deadline_parent_retained (test_supervisor.SupervisorTests.test_collection_deadline_parent_retained) ... ok
+test_early_failure_gets_ten_seconds (test_supervisor.SupervisorTests.test_early_failure_gets_ten_seconds) ... ok
+test_empty_population_without_wait_is_unsettled (test_supervisor.SupervisorTests.test_empty_population_without_wait_is_unsettled) ... ok
+test_format_receipt_not_gates_acceptance (test_supervisor.SupervisorTests.test_format_receipt_not_gates_acceptance) ... ok
+test_full_tmpfs_receipt_independent (test_supervisor.SupervisorTests.test_full_tmpfs_receipt_independent) ... ok
+test_host_loss_at_final_deadline_unknown (test_supervisor.SupervisorTests.test_host_loss_at_final_deadline_unknown) ... ok
+test_identity_reuse_no_signal (test_supervisor.SupervisorTests.test_identity_reuse_no_signal) ... ok
+test_late_tick_does_not_extend_deadline_or_grace (test_supervisor.SupervisorTests.test_late_tick_does_not_extend_deadline_or_grace) ... ok
+test_live_always_blocked (test_supervisor.SupervisorTests.test_live_always_blocked) ... ok
+test_lost_parent_refuses_operations (test_supervisor.SupervisorTests.test_lost_parent_refuses_operations) ... ok
+test_missing_phase_never_complete (test_supervisor.SupervisorTests.test_missing_phase_never_complete) ... ok
+test_oom_preserves_actual_wait_not_fabricated_137 (test_supervisor.SupervisorTests.test_oom_preserves_actual_wait_not_fabricated_137) ... ok
+test_output_aggregate_bound_tail_and_incomplete (test_supervisor.SupervisorTests.test_output_aggregate_bound_tail_and_incomplete) ... ok
+test_output_read_buffer_bound (test_supervisor.SupervisorTests.test_output_read_buffer_bound) ... ok
+test_partial_receipt_no_cleanup (test_supervisor.SupervisorTests.test_partial_receipt_no_cleanup) ... ok
+test_phase_order_and_concurrency (test_supervisor.SupervisorTests.test_phase_order_and_concurrency) ... ok
+test_pids_failure_separate_from_raw_wait (test_supervisor.SupervisorTests.test_pids_failure_separate_from_raw_wait) ... ok
+test_raw_wait_does_not_prove_empty_cgroup (test_supervisor.SupervisorTests.test_raw_wait_does_not_prove_empty_cgroup) ... ok
+test_raw_wait_validation (test_supervisor.SupervisorTests.test_raw_wait_validation) ... ok
+test_reject_other_controls (test_supervisor.SupervisorTests.test_reject_other_controls) ... ok
+test_remaining_runtime_includes_staging (test_supervisor.SupervisorTests.test_remaining_runtime_includes_staging) ... ok
+test_required_phases_and_raw_nonzero (test_supervisor.SupervisorTests.test_required_phases_and_raw_nonzero) ... ok
+test_return_source_bound_and_metadata_margin (test_supervisor.SupervisorTests.test_return_source_bound_and_metadata_margin) ... ok
+test_reuse_between_collection_and_cleanup (test_supervisor.SupervisorTests.test_reuse_between_collection_and_cleanup) ... ok
+test_selected_logs_incomplete_never_pass (test_supervisor.SupervisorTests.test_selected_logs_incomplete_never_pass) ... ok
+test_staging_stops_at_inclusive_1140 (test_supervisor.SupervisorTests.test_staging_stops_at_inclusive_1140) ... ok
+test_term_grace_and_kill_do_not_prove_exit (test_supervisor.SupervisorTests.test_term_grace_and_kill_do_not_prove_exit) ... ok
+test_transport_silence_never_exit (test_supervisor.SupervisorTests.test_transport_silence_never_exit) ... ok
+test_archive_bound (test_supervisor.TransferTests.test_archive_bound) ... ok
+test_compressed_and_short_tar_rejected (test_supervisor.TransferTests.test_compressed_and_short_tar_rejected) ... ok
+test_digest (test_supervisor.TransferTests.test_digest) ... ok
+test_duplicate_tar_member (test_supervisor.TransferTests.test_duplicate_tar_member) ... ok
+test_expansion_before_read (test_supervisor.TransferTests.test_expansion_before_read) ... ok
+test_header_bound (test_supervisor.TransferTests.test_header_bound) ... ok
+test_header_cannot_approve_itself (test_supervisor.TransferTests.test_header_cannot_approve_itself) ... ok
+test_header_frame_and_duplicate_keys (test_supervisor.TransferTests.test_header_frame_and_duplicate_keys) ... ok
+test_links_devices_fifo_directories_refused (test_supervisor.TransferTests.test_links_devices_fifo_directories_refused) ... ok
+test_manifest_type_count_duplicates_prefix (test_supervisor.TransferTests.test_manifest_type_count_duplicates_prefix) ... ok
+test_missing_and_unlisted_files (test_supervisor.TransferTests.test_missing_and_unlisted_files) ... ok
+test_path_length_and_depth (test_supervisor.TransferTests.test_path_length_and_depth) ... ok
+test_pax_metadata_rejected (test_supervisor.TransferTests.test_pax_metadata_rejected) ... ok
+test_regular_positive_manifest (test_supervisor.TransferTests.test_regular_positive_manifest) ... ok
+test_traversal_and_protected_classes (test_supervisor.TransferTests.test_traversal_and_protected_classes) ... ok
+
+======================================================================
+FAIL: test_busy_again_after_collection_no_delete (test_supervisor.SupervisorTests.test_busy_again_after_collection_no_delete)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ctown/orca/workspaces/caretaker/frontend-finite-supervisor-112/tools/frontend-trial/test_supervisor.py", line 393, in test_busy_again_after_collection_no_delete
+    self.assertEqual(control.actions, [])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+AssertionError: Lists differ: ['TERM'] != []
+
+First list contains 1 additional elements.
+First extra element 0:
+'TERM'
+
+- ['TERM']
++ []
+
+----------------------------------------------------------------------
+Ran 50 tests in 0.031s
+
+FAILED (failures=1)

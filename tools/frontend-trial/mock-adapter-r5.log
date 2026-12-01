@@ -1,0 +1,17 @@
+test_absent_or_expired_decision_refuses (test_adapter.PacketTests.test_absent_or_expired_decision_refuses) ... ok
+test_default_launch_entry_refuses_without_running (test_adapter.PacketTests.test_default_launch_entry_refuses_without_running) ... ok
+test_exact_managed_ssh_route_two_exchanges_and_no_pty (test_adapter.PacketTests.test_exact_managed_ssh_route_two_exchanges_and_no_pty) ... ok
+test_inline_programs_compile_without_executing (test_adapter.PacketTests.test_inline_programs_compile_without_executing) ... ok
+test_local_limits_are_one_cpu256m_no_core32k_file (test_adapter.PacketTests.test_local_limits_are_one_cpu256m_no_core32k_file) ... ok
+test_no_arbitrary_role_or_manifest (test_adapter.PacketTests.test_no_arbitrary_role_or_manifest) ... ok
+test_no_existing_manager_lifetime_no_mutation_or_source_acceptance (test_adapter.PacketTests.test_no_existing_manager_lifetime_no_mutation_or_source_acceptance) ... ok
+test_no_signalling_or_control_handle_paths (test_adapter.PacketTests.test_no_signalling_or_control_handle_paths) ... ok
+test_properties_parent160_control96_job64_zero_swap (test_adapter.PacketTests.test_properties_parent160_control96_job64_zero_swap) ... ok
+test_received_frame_frozen_before_ack_and_no_transport_retry (test_adapter.PacketTests.test_received_frame_frozen_before_ack_and_no_transport_retry) ... ok
+test_remote_origin_shared_never_reset_to_ack_client_clock (test_adapter.PacketTests.test_remote_origin_shared_never_reset_to_ack_client_clock) ... ok
+test_total_staged_source_fits_revised64k_ceiling (test_adapter.PacketTests.test_total_staged_source_fits_revised64k_ceiling) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 0.024s
+
+OK

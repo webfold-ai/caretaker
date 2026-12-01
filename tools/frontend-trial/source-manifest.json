@@ -1,0 +1,17 @@
+{
+  "schema": "frontend-trial-source-review/1",
+  "operately_task": "prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy",
+  "session": "orca_session_id:d2ed2072-650f-4b26-97e9-d6e792157ae0",
+  "terminal": "structworker_dc501b23-b87a-4659-9a2f-8869518bd8e3",
+  "base_commit": "cd1abeb980202c5b02d53483f7f799b1cc56a2fb",
+  "custody": "Producer-owned attachments; read as untrusted source, never executed, copied, patched or substituted. Hashes frozen before source review.",
+  "inputs": [
+    {"path": "/home/ctown/.config/orca/agent-session-attachments/a6e3b0be-bb8e-49f4-b5a4-ce8a818c358f/frontend-trial-resource-packet.md", "sha256": "973f99e2f56561bfe27f7f27ebb5e27a997ebccde71182ed84183dc37259538d"},
+    {"path": "/home/ctown/.config/orca/agent-session-attachments/487b1b13-827b-4e98-9fe5-6b44eb8c192f/route-and-evidence.md", "sha256": "1f487c252aab163d2a05b773a7f4389461753e2c1d15e43ff96dd3ae6aacae91"},
+    {"path": "/home/ctown/.config/orca/agent-session-attachments/8c4b6dd3-c896-4001-8af2-b3c979849ff2/bootstrap.py", "sha256": "2906a1d1be229fbad493f59b2b0bb808f726bf3c19bf3f11b10d80b7f0ff0eb0"},
+    {"path": "/home/ctown/.config/orca/agent-session-attachments/64482dba-494e-4aa1-aed2-872ef6b121b4/job.sh", "sha256": "e9f90c3b95c095ad47e85c81a28e3e9d51612747d90b596e06d29be96128c660"},
+    {"path": "/home/ctown/.config/orca/agent-session-attachments/6f35e4d8-7d94-4375-bf2c-16987c8927e1/capture.py", "sha256": "275e4f439c77404ccae1faa761fc88cf611d521da8cf7c17f349b5f7eb73a2f9"}
+  ],
+  "runtime_adapter": "ABSENT: live launch fails closed; no capability or admission claimed",
+  "output_hash_inventory": "SHA256SUMS (excludes itself, git commit metadata and later PR metadata)"
+}

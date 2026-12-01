@@ -1,0 +1,11 @@
+test_child_closes_result_writer_before_body (test_adapter.DriverTests.test_child_closes_result_writer_before_body) ... ok
+test_cleanup_before_ack_is_refused_even_with_fake_os (test_adapter.DriverTests.test_cleanup_before_ack_is_refused_even_with_fake_os) ... ok
+test_failure_paths_retain_never_unlink_or_stop (test_adapter.DriverTests.test_failure_paths_retain_never_unlink_or_stop) ... ok
+test_peer_credentials_not_sender_claim (test_adapter.DriverTests.test_peer_credentials_not_sender_claim) ... ok
+test_real_driver_pin_go_pipe_eof_ack_then_unlink (test_adapter.DriverTests.test_real_driver_pin_go_pipe_eof_ack_then_unlink) ... ok
+test_synchronous_owned_stop_failure_retains_files (test_adapter.DriverTests.test_synchronous_owned_stop_failure_retains_files) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.008s
+
+OK

@@ -1,0 +1,9 @@
+{
+  "artifact_pin_consistency": true,
+  "decision_authorized": false,
+  "executed_os_backend": false,
+  "kind": "STATIC_CONSISTENCY_NOT_RUNTIME",
+  "proposed_ceiling": 65536,
+  "remote_staged_source_bytes": 52663,
+  "unique_adapter_controls": 45
+}

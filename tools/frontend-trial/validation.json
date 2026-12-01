@@ -1,0 +1,45 @@
+{
+  "schema": "frontend-trial-validation/1",
+  "operately_task": "prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy",
+  "session": "orca_session_id:d2ed2072-650f-4b26-97e9-d6e792157ae0",
+  "terminal": "structworker_dc501b23-b87a-4659-9a2f-8869518bd8e3",
+  "evidence_kind": "SOURCE_STATIC_AND_MOCK_ONLY",
+  "followup": {
+    "orca_task": "task_9ff144448cfa",
+    "dispatch": "ctx_cbbffab6c6da",
+    "accepted_blocker_base": "5409f7bd1ffc6a0c6919e46329f416f7a728783a",
+    "review_boundary": "e419 accepted a precise capability blocker, not live route; reported14blob/5attachment checks and original50passes cited unchanged, not repeated",
+    "command": "timeout 60s python3 -I -B tools/frontend-trial/limited_tests.py e419-r2 followup",
+    "tests": 58, "failures": 0, "errors": 0, "skips": 0,
+    "wall_seconds": 0.11107207399618346, "cpu_seconds": 0.159785,
+    "peak_rss_kib": 23444, "affinity_count": 1, "log_bytes": 7000,
+    "receipt": "mock-e419-r2.json",
+    "receipt_sha256": "9242ce06dd2e4de57848ca38ddb995a3422f336df4eb7c42c408674e37454a24",
+    "log_sha256": "2458da10408ca254094096cfe92a7bfd0bd0ce76f8776eef0081e0f19c405244",
+    "source_hashes": {
+      "tiny_harness.py": "c51a75d9cd7c81b9ad86ea37da289e22ded8f696cf012a1dbb554754c4147cfc",
+      "receipt_protocol.py": "a7eee39e6e93f0df2cf64f2e24a959e847beb3905abe311b0861bd11a831fe28",
+      "supervisor.py": "83c1c71e0a6464798af64a7aacf9017198bf09b96a50aae2d70d066c3d12018f",
+      "test_supervisor.py": "647b6da534df14e002d1016bc1e7056f4b8091a455632ea29ad7011c25f41726",
+      "test_followup.py": "9bf407e4c53486e2187dc022d72073f8614c3a5141f71c600dc37c8d9a0a1e76",
+      "limited_tests.py": "8ef46639bd4bbaa97623c393fd8e9d465d5c2104095436c34a5eb07ca36f1f27"
+    },
+    "selection": "Changed SupervisorTests plus changed static imports and new receiver/tiny-harness tests only; unchanged TransferTests/frozen-manifest tests not recomputed",
+    "superseded_followup": "e419-r1 passed58 but source subsequently changed to require FORMAT output, explicit phase_states and manager/reaper PID checks; r2 reran changed inputs, not a repeated unchanged check; r1 source was not separately inventoried",
+    "real_execution": "NONE: fake OS APIs only, including fork/wait/open-shaped bodies; no real child/remote/unit/control handle/signal/Bun",
+    "ci": "Home reports historical10failed/1successful with runner steps; no independent base/head causation established, no billing-only claim, no manual CI rerun or outside-scope fix"
+  },
+  "passing_command": "timeout 60s python3 -I -B tools/frontend-trial/limited_tests.py r2",
+  "source_at_passing_run": {
+    "supervisor.py": "571278fad2e77e5b5c293d9a9385de59aa50ff065998595128e1345bef03bccf",
+    "test_supervisor.py": "ed2250eb4db44aa6b7fec548bf10a7503282263ae2ad552a81d9d3e288080bb4",
+    "limited_tests.py": "7fa8cb5f9446a86ba115b68d3d1be86a62766e46ba91c3b875fa5030f4810c45"
+  },
+  "passing_receipt": {"path": "mock-r2.json", "sha256": "5c5d4e25f4c88bccf8d0a81e3fa3759576d62cc96d57a8dacdb12190ea4b9f44", "tests": 50, "failures": 0, "errors": 0, "skips": 0, "wall_seconds": 0.046038244996452704, "cpu_seconds": 0.085399, "peak_rss_kib": 39020, "affinity_count": 1, "log_bytes": 5685},
+  "superseded_receipt": {"path": "mock-r1.json", "tests": 50, "failures": 1, "errors": 0, "note": "Repopulation after IDLE triggered a TERM during cleanup; fixed by UNKNOWN fence, then rerun because source changed. First-run source was not separately hash-inventoried; no claim it matches the passing source."},
+  "test_scope": "bounded in-memory sources, fake transport/unit identity and fake control effects; two own-tree exclusive-created output files per run; no fixture files, children or threads",
+  "not_run": ["producer attachment execution", "Bun/download/install/application gates", "remote transfer", "actual systemd/cgroup/namespace/container launch", "actual job signals", "real-host control/capacity probes", "root/global changes", "Rust/Nix/devenv builds and mechanical merge gates", "independent goldfish review"],
+  "live_status": "BLOCKED: no live adapter, missing charged extraction, durable independent bounded receipt/control store, immutable control primitive, all-path/IPC/network/inode/service containment and fresh admission",
+  "source_scope": "Only task-owned tools/frontend-trial/ subtree; corrected own source and added protocol/probe bodies/tests, no pre-task repository file or producer source modified",
+  "hash_inventory": "SHA256SUMS"
+}

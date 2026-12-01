@@ -1,0 +1,6 @@
+test_inline_programs_compile_without_executing (test_adapter.PacketTests.test_inline_programs_compile_without_executing) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.010s
+
+OK

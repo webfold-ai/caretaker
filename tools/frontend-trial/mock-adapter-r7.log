@@ -1,0 +1,6 @@
+test_inventory_directory_size_change_not_identity_change (test_adapter_io.IOTests.test_inventory_directory_size_change_not_identity_change) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+OK
