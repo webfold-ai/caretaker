@@ -1,0 +1,13 @@
+test_changed_boot_forbids_all_release (test_adapter_release.ReleaseTests.test_changed_boot_forbids_all_release) ... ok
+test_changed_cgroup_inode_forbids_all_release (test_adapter_release.ReleaseTests.test_changed_cgroup_inode_forbids_all_release) ... ok
+test_changed_invocation_forbids_all_release (test_adapter_release.ReleaseTests.test_changed_invocation_forbids_all_release) ... ok
+test_files_remaining_forbids_all_release (test_adapter_release.ReleaseTests.test_files_remaining_forbids_all_release) ... ok
+test_missing_controller_wait_forbids_all_release (test_adapter_release.ReleaseTests.test_missing_controller_wait_forbids_all_release) ... ok
+test_parent_repopulation_never_stops_or_reverts_parent (test_adapter_release.ReleaseTests.test_parent_repopulation_never_stops_or_reverts_parent) ... ok
+test_release_empty_parent_last_only_after_all_identities (test_adapter_release.ReleaseTests.test_release_empty_parent_last_only_after_all_identities) ... ok
+test_wrong_historical_controller_pid_forbids_all_release (test_adapter_release.ReleaseTests.test_wrong_historical_controller_pid_forbids_all_release) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.003s
+
+OK

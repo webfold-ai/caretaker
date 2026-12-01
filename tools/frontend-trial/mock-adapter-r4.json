@@ -1,0 +1,21 @@
+{
+  "actual_output_bytes": 2203,
+  "affinity_count": 1,
+  "cpu_seconds": 0.105504,
+  "errors": 0,
+  "evidence": "MOCK_ONLY_NOT_SYSTEMD_PROOF",
+  "failures": 0,
+  "group": "adapter-final",
+  "limitations": "RLIMIT_AS bounds address space, not cgroup charged memory; RLIMIT_NPROC is per real UID, not a cgroup; no children/threads are created; audit hook is a regression guard, not a hostile-code sandbox",
+  "max_rss_kib": 29092,
+  "memory_limit_bytes": 268435456,
+  "new_disk_max_bytes": 1048576,
+  "process_limit": 32,
+  "route": "single process affinity + Linux rlimits + alarm + audited no-write/no-network test code",
+  "run_id": "adapter-r4",
+  "skipped": 0,
+  "success": true,
+  "task": "prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy",
+  "tests_run": 16,
+  "wall_seconds": 0.06679644199903123
+}

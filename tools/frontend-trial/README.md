@@ -10,7 +10,32 @@ and a precise capability-blocker artifact, not a deployed/runnable Bun envelope.
 its executable entry always refuses live launch with code125. There is no bypass
 flag or approval boolean. A mock result never unlocks a live route.
 
-## e419 source-only follow-up (same PR/context)
+## Fixed tiny adapter candidate (same PR/context)
+
+Source-only task task_834cb2f79d8d now supplies `tiny_bootstrap.py`,
+`tiny_adapter.py`, `tiny_launch.py` and exact `launch-plan.json`/`unit-plan.json`.
+This is ONE fixed offline exit23/4096A child, not a frontend/runtime backend.
+Remote source52663bytes requires a newly reviewed<=64KiB proposal; parent/control/
+job remain160/96/64MiB, swap0,30s observation/20s job/closing8s. Job is gated before
+fork until independent identities/limits are pinned, direct reaper pipe EOF is
+matched to historical manager PID/main0 and same empty cgroup, and two authenticated
+FETCH/ACK exchanges end in real transport EOF before guarded owner cleanup.
+
+`probe-packet.md` v0.3 is the complete next source-review candidate. Existing managed
+agent route is pinned without inspecting credentials; `decision-template.json` is
+FALSE/expired, no actual decision record exists, and default live entries refuse.
+No actual remote/process/unit/descriptor/signal/probe/build/Bun action ran. The
+adapter's real I/O leaves were exercised ONLY with fakes, not as a live backend.
+
+45distinct new controls are covered by changed-input cohorts (not one full-suite
+rerun); exact evidence and carried-forward unchanged results are in
+`adapter-validation.json`. Owner-release cohort8passed, pre-staging mount1passed and final cleanup6passed;
+no failures/errors/skips in those cohorts. The original50/58passes
+and producer hashes remain historical, not new proof. Independent review of this
+new candidate and a separately recorded fresh Home window/grant remain necessary;
+no root/global/permanent change or full frontend readiness is claimed.
+
+## Earlier03bd e419 source-only follow-up (historical)
 
 e419 accepted the precise blocker at5409f7bd, not a live route. The original50fake
 passes/log5685bytes/RSS39020KiB and its14listed blobs/5producer hashes remain historical
@@ -24,8 +49,8 @@ Actual OS-shaped bodies were tested with fake APIs ONLY. The outside controller 
 not claimed to be the child's parent; trusted job reaper must directly waitpid23,
 with manager main0 separately identified. The named ctown-admin@10.0.63.10 packet
 keeps source/fixture/slot until receiver ACK and treats uncertain return as an
-owner-only hold. No live unit/SSH bridge is claimed; no control handles/signals
-are part of this next proposed probe. Aggregate memory.current is neither page
+owner-only hold. At03bd the unit/SSH bridge was not yet implemented; v0.3 now supplies its SOURCE
+candidate, still not live-validated. No control-handle/signal test is bundled. Aggregate memory.current is neither page
 attribution nor OOM-survival proof. Original producer retains P1–P6 custody.
 
 Changed-input controls: `timeout 60s python3 -I -B tools/frontend-trial/limited_tests.py

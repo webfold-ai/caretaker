@@ -1,0 +1,28 @@
+test_child_closes_result_writer_before_body (test_adapter.DriverTests.test_child_closes_result_writer_before_body) ... ok
+test_cleanup_before_ack_is_refused_even_with_fake_os (test_adapter.DriverTests.test_cleanup_before_ack_is_refused_even_with_fake_os) ... ok
+test_failure_paths_retain_never_unlink_or_stop (test_adapter.DriverTests.test_failure_paths_retain_never_unlink_or_stop) ... ok
+test_peer_credentials_not_sender_claim (test_adapter.DriverTests.test_peer_credentials_not_sender_claim) ... ok
+test_real_driver_pin_go_pipe_eof_ack_then_unlink (test_adapter.DriverTests.test_real_driver_pin_go_pipe_eof_ack_then_unlink) ... ok
+test_absent_or_expired_decision_refuses (test_adapter.PacketTests.test_absent_or_expired_decision_refuses) ... ok
+test_default_launch_entry_refuses_without_running (test_adapter.PacketTests.test_default_launch_entry_refuses_without_running) ... ok
+test_exact_managed_ssh_route_two_exchanges_and_no_pty (test_adapter.PacketTests.test_exact_managed_ssh_route_two_exchanges_and_no_pty) ... ok
+test_inline_programs_compile_without_executing (test_adapter.PacketTests.test_inline_programs_compile_without_executing) ... ok
+test_no_arbitrary_role_or_manifest (test_adapter.PacketTests.test_no_arbitrary_role_or_manifest) ... ok
+test_no_signalling_or_control_handle_paths (test_adapter.PacketTests.test_no_signalling_or_control_handle_paths) ... ok
+test_properties_parent160_control96_job64_zero_swap (test_adapter.PacketTests.test_properties_parent160_control96_job64_zero_swap) ... ok
+test_received_frame_frozen_before_ack_and_no_transport_retry (test_adapter.PacketTests.test_received_frame_frozen_before_ack_and_no_transport_retry) ... ok
+test_total_staged_source_fits_revised64k_ceiling (test_adapter.PacketTests.test_total_staged_source_fits_revised64k_ceiling) ... ok
+test_duplicate_or_truncated_rights_fail_before_fork (test_adapter_io.IOTests.test_duplicate_or_truncated_rights_fail_before_fork) ... ok
+test_inventory_directory_size_change_not_identity_change (test_adapter_io.IOTests.test_inventory_directory_size_change_not_identity_change) ... ok
+test_one_fd_rights_and_eof_required_for_go (test_adapter_io.IOTests.test_one_fd_rights_and_eof_required_for_go) ... ok
+test_read_fd_overlong_not_success (test_adapter_io.IOTests.test_read_fd_overlong_not_success) ... ok
+test_read_fd_requires_actual_read_eof (test_adapter_io.IOTests.test_read_fd_requires_actual_read_eof) ... ok
+test_send_go_fd_once_then_shutdown_not_fake_eof (test_adapter_io.IOTests.test_send_go_fd_once_then_shutdown_not_fake_eof) ... ok
+test_no_ready_never_sends_source_or_infers_success (test_adapter_io.SSHIOTests.test_no_ready_never_sends_source_or_infers_success) ... ok
+test_no_source_byte_before_charged_ready_then_actual_eof (test_adapter_io.SSHIOTests.test_no_source_byte_before_charged_ready_then_actual_eof) ... ok
+test_nonzero_ssh_cannot_pass_even_at_eof (test_adapter_io.SSHIOTests.test_nonzero_ssh_cannot_pass_even_at_eof) ... ok
+
+----------------------------------------------------------------------
+Ran 23 tests in 0.030s
+
+OK

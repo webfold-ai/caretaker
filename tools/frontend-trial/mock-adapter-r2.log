@@ -1,0 +1,37 @@
+test_ack_binds_frame_eof_and_file_identity (test_adapter.ContractTests.test_ack_binds_frame_eof_and_file_identity) ... ok
+test_changed_boot_before_seal (test_adapter.ContractTests.test_changed_boot_before_seal) ... ok
+test_expected_tuple_not_just_shape (test_adapter.ContractTests.test_expected_tuple_not_just_shape) ... ok
+test_historical_reaper_pid_must_match_pinned_main (test_adapter.ContractTests.test_historical_reaper_pid_must_match_pinned_main) ... ok
+test_no_retry_after_uncertain_ack (test_adapter.ContractTests.test_no_retry_after_uncertain_ack) ... ok
+test_pin_precedes_seal_and_go (test_adapter.ContractTests.test_pin_precedes_seal_and_go) ... ok
+test_raw23_does_not_equal_manager_main0 (test_adapter.ContractTests.test_raw23_does_not_equal_manager_main0) ... ok
+test_raw_pipe_eof_required (test_adapter.ContractTests.test_raw_pipe_eof_required) ... ok
+test_replaced_fixture_inode_forbids_cleanup (test_adapter.ContractTests.test_replaced_fixture_inode_forbids_cleanup) ... ok
+test_child_closes_result_writer_before_body (test_adapter.DriverTests.test_child_closes_result_writer_before_body) ... ok
+test_cleanup_before_ack_is_refused_even_with_fake_os (test_adapter.DriverTests.test_cleanup_before_ack_is_refused_even_with_fake_os) ... ok
+test_failure_paths_retain_never_unlink_or_stop (test_adapter.DriverTests.test_failure_paths_retain_never_unlink_or_stop) ... ok
+test_peer_credentials_not_sender_claim (test_adapter.DriverTests.test_peer_credentials_not_sender_claim) ... ok
+test_real_driver_pin_go_pipe_eof_ack_then_unlink (test_adapter.DriverTests.test_real_driver_pin_go_pipe_eof_ack_then_unlink) ... FAIL
+test_absent_or_expired_decision_refuses (test_adapter.PacketTests.test_absent_or_expired_decision_refuses) ... ok
+test_default_launch_entry_refuses_without_running (test_adapter.PacketTests.test_default_launch_entry_refuses_without_running) ... ok
+test_exact_managed_ssh_route_two_exchanges_and_no_pty (test_adapter.PacketTests.test_exact_managed_ssh_route_two_exchanges_and_no_pty) ... ok
+test_inline_programs_compile_without_executing (test_adapter.PacketTests.test_inline_programs_compile_without_executing) ... ok
+test_no_arbitrary_role_or_manifest (test_adapter.PacketTests.test_no_arbitrary_role_or_manifest) ... ok
+test_no_signalling_or_control_handle_paths (test_adapter.PacketTests.test_no_signalling_or_control_handle_paths) ... ok
+test_properties_parent160_control96_job64_zero_swap (test_adapter.PacketTests.test_properties_parent160_control96_job64_zero_swap) ... ok
+test_received_frame_frozen_before_ack_and_no_transport_retry (test_adapter.PacketTests.test_received_frame_frozen_before_ack_and_no_transport_retry) ... ok
+test_total_staged_source_fits_revised64k_ceiling (test_adapter.PacketTests.test_total_staged_source_fits_revised64k_ceiling) ... ok
+
+======================================================================
+FAIL: test_real_driver_pin_go_pipe_eof_ack_then_unlink (test_adapter.DriverTests.test_real_driver_pin_go_pipe_eof_ack_then_unlink)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/ctown/orca/workspaces/caretaker/frontend-finite-supervisor-112/tools/frontend-trial/test_adapter.py", line 271, in test_real_driver_pin_go_pipe_eof_ack_then_unlink
+    self.assertNotIn(True, [s.startswith("UNKNOWN") for s in w.statuses], (w.statuses, w.events))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: True unexpectedly found in [False, True] : (['PINNED_BEFORE_FORK', "UNKNOWN:HISTORICAL_MANAGER_EMPTY:TypeError:'int' object is not callable"], ['open-slot', 'pipe', 'launch-gated-job', 'authenticate:frontend112pc4a112e419c541f3a8b8469042e6d923job.service', 'status:PINNED_BEFORE_FORK', 'GO', 'close-fd:21', 'close:gate', 'raw-pipe-EOF', 'close-fd:20', "status:UNKNOWN:HISTORICAL_MANAGER_EMPTY:TypeError:'int' object is not callable"])
+
+----------------------------------------------------------------------
+Ran 23 tests in 0.030s
+
+FAILED (failures=1)

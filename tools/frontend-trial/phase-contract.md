@@ -64,6 +64,19 @@ Receiver length/digest/EOF verification is integrity, NOT proof of charged
 allocation, transport authentication, page attribution, OOM survival or scope
 identity. Those remain explicit live bridge/probe capabilities. Existing
 --wait/--pipe SSH behavior cannot be assumed to provide EOF while awaiting ACK;
-separate finite FETCH/ACK transactions against a retained slot are the proposed
-integration, not established compatible code. Route concrete serialization or
-lifetime disagreements through Home before expanding to live/frontend work.
+separate finite FETCH/ACK transactions against a retained slot are now supplied as
+v0.3 tiny fixed-source adapter code, not established LIVE frontend compatibility.
+Route concrete serialization/lifetime disagreements through Home before expansion.
+
+## Producer v2 boundary (reported, unreviewed; not a tiny dependency)
+
+Home reports new source/0.2 exact per-file mode/size/hash and phase-plan/0.1 with
+explicit source/bun-fetch/bun-extract phases. These align directionally, but old
+model HEADER_MAX128KiB differs from reported v2's256KiB and its seven-name fake
+phase sequence is not a v2 adapter. Neither change is silently accepted, and
+sender-supplied manifest/plan/scripts remain non-authoritative without out-of-band
+pins. P5/P6 write/control/network/download/installation enforcement remains
+INELIGIBLE for the full frontend. No new producer input was opened, edited,
+rehashed or executed in this task. GUI's claimed hash/test checks are reported
+provenance only, not Home/this worker verification; consumer_fenced dispatch send
+is not successful delivery. The trusted tiny source has no producer dependency.

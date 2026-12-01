@@ -135,7 +135,7 @@ formatting failures must not be relabeled billing-only or waived; existing sourc
 locks and workflows remain outside allowed changes. No CI rerun was requested here.
 A successful mock run is neither a Bun gate nor a real systemd proof; no trial ran.
 
-## Source-only follow-up / proposed v0.1 interface
+## Historical03bd source-only follow-up / proposed v0.1 interface
 
 - Read Home's shared phase-interface v0.1 proposal and replied to the original
   producer: declarative phases only, trusted out-of-band subject and per-file
@@ -172,3 +172,61 @@ A successful mock run is neither a Bun gate nor a real systemd proof; no trial r
   phase states and manager/reaper PID validation); it is not a rerun of unchanged
   inputs. Original transfer/source-input tests and the accepted50-pass historical
   artifact were not recomputed. No per-file page attribution/OOM survival is inferred.
+
+## Current fixed-purpose v0.3 adapter self-review
+
+Task task_834cb2f79d8d supplies the formerly missing tiny bridge, not a generic or
+full frontend controller. Complete literal SSH/service argv, budgets and execution
+preconditions are in probe-packet/launch-plan/unit-plan; actual source52663bytes
+requires separately reviewed64KiB ceiling, not an implicit extension of16KiB.
+
+- Controller allocation is an aggregate96MiB child SLICE for the finite stage,
+  controller and ACK helpers, alongside job64 under parent160, all swap0/CPU.1+
+  .1/tasks12+12. An active-exited true anchor pins finite ancestry BEFORE receiving
+  any source; it does not introduce an unbounded process or permanent service.
+- First source byte is accepted only after charged scope/limit readback, executable
+  tmpfs and uid/inode/free-space checks, independent16KiB allocation and authenticated
+  readiness. Inline bootstrap is explicit bounded PUBLIC control-plane overhead,
+  not ordinary temp/SSH staging or an all-host charging claim. Every compiled tail
+  is generated from fixed approved bytes and strict subject fields, not job text.
+- Reaper is held before fork. Kernel peer credentials plus real manager MainPID,
+  invocation and cgroup inode/ancestry/effective limits are independently pinned;
+  only then GO/fd rights authorize the one fixed child. Raw direct wait23 and actual
+  pipe EOF are separate from reaper-main0 and historical manager PID/status. Child
+  closes result writer so exit cannot be inferred from a leaked pipe handle.
+- Sealing compares OBSERVED to the independently stored EXPECTED identity tuple;
+  absent group, mismatched boot/invocation/inode/PID, unknown wait or populated
+  cgroup cannot pass. Retained fixture bytes/identity are read before sealing and
+  rechecked after ACK. Full positive inventory, source hash and root-path/anchored
+  fd identity checks guard only-owned unlink; no foreign tree/slot is pruned.
+- FETCH and ACK are two real short SSH commands/scopes; the held controller is
+  independent and never waits for an SSH-wrapper EOF as child proof. The existing
+  managed agent/strict-host route is pinned; no auth values are copied and kernel
+  peer/cgroup checks are not job assertions. ACK's origin is the original REMOTE T
+  from verified FETCH, not a new client clock. Local verified frame is fsynced
+  BEFORE ACK. Parent release requires actual cleanup client exit and independently
+  revalidated controller historical wait, then empty CONTROL/PARENT LAST.
+- Unknown paths checkpoint exact stage and retain surviving bounded state; no
+  retry, signal, fabricated raw status, cleanup/handoff/reservation reuse on silence.
+  Finite observation is NOT a hard process lifetime. Parent hold across disconnect,
+  unprivileged namespace/bind/fd-transfer and manager property/history behavior
+  remain assumptions to test only after review and a fresh narrow Home decision.
+- This is trusted fixed synthetic code, not a hostile same-UID actor sandbox,
+  immutable signal handle, OOM-survival or per-file page-attribution proof. No
+  demonstrated need for root/global/fleet changes, new mount/image or full Bun
+  enforcement is asserted. Existing Linger required, never enabled here.
+- 45 distinct new controls are evidenced across changed-input cohorts; 9 unchanged
+  Session controls retain r1 results, 6 Driver r10, 12 Packet r5 (changed bind case r6),
+  9 I/O r3 (changed root case r7), 8 Release r8 and 1 new mount predicate r9.
+  The final cleanup input covers synchronous StopUnit raw0 and expected transient
+  GC AFTER owned empty-stop, never absence as pre-seal exit proof; stop denial
+  retains all files. It no longer requires an explicitly stopped object to survive. First two
+  runs each exposed a fake fixture shadowing its population method; the corrected
+  driver verifies exact failure reasons, so false-positive UNKNOWN cannot count
+  as the successful normal path. No unchanged legacy suite/hash check is new proof.
+
+Independent review of THIS frozen adapter and a new narrow Home window/decision
+remain required; no actual probe/SSH/transfer/unit/child/handle/signal/Bun/build ran.
+No new CI pass, baseline causation or merge-gate waiver is claimed. Producer v2 is
+reported/unreviewed with header/phase contract differences, not edited/substituted
+or used as a tiny dependency; source ownership and delivery warnings are preserved.

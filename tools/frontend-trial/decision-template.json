@@ -1,0 +1,16 @@
+{
+  "authorized": false,
+  "task": "prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy",
+  "host": "ctown-admin@10.0.63.10",
+  "nonce": "c4a112e419c541f3a8b8469042e6d923",
+  "reviewed_head": "REQUIRES_SEPARATELY_REVIEWED_FROZEN_HEAD",
+  "home_record": "NO NARROW EXECUTION DECISION EXISTS",
+  "not_before": 0,
+  "not_after": 0,
+  "launcher_sha256": "68449dabbdb8a2e92101b96af98f1ea4d552519e91046d690fe7364960eed3e7",
+  "source_hashes": {
+    "tiny_bootstrap.py": [17977, "058d4189072a26eab93e18a4bcc8ce43b1bd73b842fcaf4fbaf995a415713907"],
+    "tiny_adapter.py": [23355, "fced0acc0a2c87f5e045debaafa84dff804534f924e6871a3092d9846b6321a5"],
+    "tiny_harness.py": [11331, "c51a75d9cd7c81b9ad86ea37da289e22ded8f696cf012a1dbb554754c4147cfc"]
+  }
+}

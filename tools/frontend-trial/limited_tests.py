@@ -1,7 +1,7 @@
 """Run only the pure stdlib model tests, in-process under an existing Linux route.
 
 No child process, real unit, cgroup, namespace, transfer, network or job signals.
-Usage: python3 -I -B tools/frontend-trial/limited_tests.py RUN_ID [followup]
+Usage: python3 -I -B tools/frontend-trial/limited_tests.py RUN_ID [followup|adapter]
 Receipts/logs are exclusive-created inside this subtree; existing files are refused.
 """
 import contextlib
@@ -21,9 +21,9 @@ MIB = 1024**2
 
 def main():
     if len(sys.argv) not in (2, 3) or not re.fullmatch(r"[a-z0-9-]{1,32}", sys.argv[1]):
-        raise SystemExit("expected unique bounded RUN_ID [followup]")
+        raise SystemExit("expected unique bounded RUN_ID [followup|adapter]")
     group = sys.argv[2] if len(sys.argv) == 3 else "original"
-    if group not in {"original", "followup"}:
+    if group not in {"original", "followup", "adapter", "adapter-remaining", "adapter-final", "adapter-packet", "adapter-bindings", "adapter-inventory", "adapter-release", "adapter-mount", "adapter-cleanup"}:
         raise SystemExit("unsupported test group")
     run_id = sys.argv[1]
     # One CPU, not a quota across several CPUs. No setup/server/cgroup process.
@@ -61,7 +61,35 @@ def main():
     start = time.monotonic()
     with output.open("x", encoding="utf-8") as log, contextlib.redirect_stdout(log), \
             contextlib.redirect_stderr(log):
-        if group == "followup":
+        if group == "adapter-cleanup":
+            unittest.defaultTestLoader.discover(str(ROOT), pattern="test_adapter.py")
+            suite = unittest.defaultTestLoader.loadTestsFromName("test_adapter.DriverTests")
+        elif group == "adapter-mount":
+            suite = unittest.defaultTestLoader.discover(str(ROOT), pattern="test_adapter_mount.py")
+        elif group == "adapter-release":
+            suite = unittest.defaultTestLoader.discover(str(ROOT), pattern="test_adapter_release.py")
+        elif group == "adapter-inventory":
+            unittest.defaultTestLoader.discover(str(ROOT), pattern="test_adapter_io.py")
+            suite = unittest.defaultTestLoader.loadTestsFromName(
+                "test_adapter_io.IOTests.test_inventory_directory_size_change_not_identity_change")
+        elif group == "adapter-bindings":
+            unittest.defaultTestLoader.discover(str(ROOT), pattern="test_adapter.py")
+            suite = unittest.defaultTestLoader.loadTestsFromName(
+                "test_adapter.PacketTests.test_inline_programs_compile_without_executing")
+        elif group == "adapter-packet":
+            unittest.defaultTestLoader.discover(str(ROOT), pattern="test_adapter.py")
+            suite = unittest.defaultTestLoader.loadTestsFromName("test_adapter.PacketTests")
+        elif group == "adapter-final":
+            unittest.defaultTestLoader.discover(str(ROOT), pattern="test_adapter.py")
+            suite = unittest.defaultTestLoader.loadTestsFromNames([
+                "test_adapter.DriverTests", "test_adapter.PacketTests"])
+        elif group == "adapter-remaining":
+            unittest.defaultTestLoader.discover(str(ROOT), pattern="test_adapter*.py")
+            suite = unittest.defaultTestLoader.loadTestsFromNames([
+                "test_adapter.DriverTests", "test_adapter.PacketTests", "test_adapter_io"])
+        elif group == "adapter":
+            suite = unittest.defaultTestLoader.discover(str(ROOT), pattern="test_adapter.py")
+        elif group == "followup":
             # Load path via stdlib discover, but do not rerun unchanged transfer tests.
             unittest.defaultTestLoader.discover(str(ROOT), pattern="test_followup.py")
             suite = unittest.defaultTestLoader.loadTestsFromNames([
