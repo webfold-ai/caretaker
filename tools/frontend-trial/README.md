@@ -1,0 +1,103 @@
+# Item112 — finite frontend trial: SOURCE REVIEW ONLY
+
+Operately `prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy`.
+Session `orca_session_id:d2ed2072-650f-4b26-97e9-d6e792157ae0`;
+terminal `structworker_dc501b23-b87a-4659-9a2f-8869518bd8e3`.
+
+**Live execution is blocked. This is a bounded, executable MOCK decision kernel
+and a precise capability-blocker artifact, not a deployed/runnable Bun envelope.**
+`supervisor.py` has no systemd, process, filesystem-write or network backend;
+its executable entry always refuses live launch with code125. There is no bypass
+flag or approval boolean. A mock result never unlocks a live route.
+
+## What exists
+
+- `source-manifest.json`: the five producer-owned attachment paths and SHA256s,
+  frozen before review; no producer code is copied or modified.
+- `supervisor.py`: one-job fake controls, positive-manifest tar validation (an
+  in-memory plan, **not extraction**), monotonic shared deadline, raw-vs-controller
+  outcomes, bounded output accounting, receipt acknowledgement, idle-only cleanup
+  order and parent retention. Every receipt says `MOCK_ONLY`.
+- `test_supervisor.py`, `limited_tests.py`: stdlib pure tests, bounded in-process
+  Linux test route; no application/build, actual remote transfer, unit, cgroup,
+  namespace, mount, job signal or network operation.
+- `mock-r*.{json,log}`: actual test receipts, including the superseded first failure.
+- `review.md`: producer integration defects, self-review and precise live blockers.
+- `probe-packet.md`: separately approvable tiny real-host control probe proposal.
+- `bun-admission.md`: full **proposed, NOT admitted** one-job Bun packet.
+- `validation.json`, `SHA256SUMS`: measured verification and exact source scope.
+
+## Verified, not inferred
+
+`timeout 60s python3 -I -B tools/frontend-trial/limited_tests.py r2`:
+**50 tests, 0 failures, 0 errors, 0 skips**, 0.046038s measured test-driver wall,
+0.085399 CPU seconds, 39020KiB peak RSS, one-CPU affinity, 5685-byte test log.
+The driver sets AS256MiB, CPU50s, NPROC32, NOFILE32, file512KiB, core0, alarm55s;
+the existing outer `timeout` bounds the invocation at60s. Tests are single-threaded,
+create no children, write only two exclusive-created own-tree files (log<=512KiB,
+receipt<=16KiB), and forbid network/process/signal/other write operations through
+an audit guard. Total generated output including the summary is <1MiB. No fixture
+files are written; tar/log workloads are bounded memory objects. RLIMIT_AS and
+NPROC are not cgroup memory/tree guarantees, and the audit hook is not a sandbox
+for hostile Python: this route is only for the inspected pure tests.
+
+First run:50 tests,1 failure,0 errors; its repopulated-cgroup cleanup regression
+found a real model defect. Fixed by fencing a population change after proven idle
+as UNKNOWN, without signals or deletion. Unchanged passing inputs are not rerun.
+
+To repeat **after a source change only**, choose a fresh run id; the driver refuses
+existing output names. This command never runs producer attachments or Bun:
+
+```sh
+timeout 60s python3 -I -B tools/frontend-trial/limited_tests.py unique-run-id
+```
+
+## Safety boundary / runbook
+
+1. Preserve producer custody and validate frozen hashes; request corrected producer
+   versions through Home rather than patching/repackaging these attachments.
+2. Review `review.md`. Missing charged extraction, independent durable control
+   allocation, atomic scope identity and no-escape/control-service containment are
+   live blockers, not options a launcher may waive.
+3. Separately review the exact tiny probe packet and harness before **any** real
+   host capability/control action. Its success would not be Bun admission.
+4. Only then engineer/review a live adapter and producer fixes. A real adapter must
+   not inherit `FakeControl` or satisfy fake booleans; this kernel explicitly rejects
+   substitute controls. Neither receiving a hash nor setting redirects proves
+   charged allocation, mount confinement, IPC isolation or termination authority.
+5. Obtain a fresh named-lane capacity/admission decision for the exact immutable Bun
+   packet. No K12 contact/control, global policy, root change or install is authorized.
+6. On uncertainty, preserve owned charged files and finite parent; report UNKNOWN
+   or UNSETTLED. Do not retry, hand off a slot, delete scratch, or stop another lane.
+
+## House integration, by reference only
+
+Read `../../docs/FEATURES.md`, `../../docs/architecture.md`,
+`../../docs/capability-map.md`, `../../docs/plan-format.md`,
+`../../docs/security-policy.md`, and `../../AGENTS.md` from the repository root
+(the actual paths are `docs/...` and `AGENTS.md`; relative to this directory use
+`../../docs/...`). No existing file is changed to wire this experimental subtree.
+The features map is intentionally unchanged under this task's scope; this tool is
+**not registered, scheduled, installed or an accepted house entry point**.
+
+Caretaker's existing house reference is `nix/README.md`, `nix/flake.nix`,
+`nix/lib/default.nix`: locked Crane Rust builds/gates, no consumer-added trusted
+substituters/keys, Nix sandbox and pinned inputs; developer-shell caches are not
+hermetic build outputs. There is no root devenv/flake configuration here to extend.
+Do not add arbitrary PATH/env hooks, fetch a toolchain, invoke Nix/devenv, or change
+shared stores/global settings for this source review. Future house packaging must
+use that existing managed stack by reference, not a vendored build orchestrator.
+
+`caretaker-gates/src/bin/cargo-slot.rs` is for Cargo build/check/test/clippy and
+uses a different (swap-enabled) allocation; it is **not** this zero-swap envelope.
+`caretaker-verification/src/qa/producer.rs` explicitly limits its timeout handling
+to a direct child; do not relabel it as immutable whole-tree termination. Searches
+of domain/cargo/datasource/verification found no reviewed frontend finite adapter
+to call. This artifact adds no daemon, controller service, persistence database,
+workspace dependency or admission policy. Python is source-review/test tooling,
+not a replacement service plane (house production plane remains Rust).
+
+Rust/Nix/build/deny/toolchain/mechanical merge gates and goldfish review were
+**NOT RUN**: this scope forbids builds/probes and forbids helper reviewers. Nothing
+here waives a merge gate; do not merge on these mocks. A draft source PR plus a
+precise capability blocker is the DoD's permitted alternative to control evidence.

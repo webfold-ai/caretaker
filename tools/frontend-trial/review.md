@@ -1,0 +1,130 @@
+# Source review and live blockers
+
+Task `prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy`.
+Disposition: **BLOCK LIVE EXECUTION**. Static self-review only; not an independent
+review, not goldfish convergence, not source approval on behalf of Home/owner.
+No fresh reviewer was started because dispatch expressly forbids helpers. Goldfish
+practice requires fresh contexts; its gate is NOT RUN, not a fabricated clean round.
+
+## Frozen producer source findings — route to Home/original writer
+
+Hashes and original attachment paths are in `source-manifest.json`. Line ranges
+below refer to those exact immutable versions. No producer file was rewritten,
+executed or repackaged; our stronger validator is a separate mock contract, not an
+updated producer bootstrap. Application source/lock correctness was not audited:
+no application bundle was attached, and hashes of the proposed bundle are absent.
+
+| ID | Finding / consequence | Producer integration required |
+|---|---|---|
+| P1 (blocker) | `bootstrap.py` lines17–61 uses `assert` for security checks, trusts the header's own revision/path list/tar digest as its approval, and ignores tar directories before validating them; the source manifest is not authenticated against an independently approved bundle. Parent path/base checks follow links. Tar `getmembers()` constructs metadata before checking count; implicit directories have no explicit depth/inode bound. | Keep checks active under optimization, validate an out-of-band approved manifest, all entry types, canonical names and prefix/depth/inode budgets; open owned scratch via anchored non-following directory handles. Bound metadata before expansion. Approval must include harness and package/bun lock hashes, not just a claimed revision. |
+| P2 (blocker) | `job.sh` lines18–21 downloads/checks/unpacks/chmods Bun outside `capture()`; raw stdout/stderr for these operations is not in its64MiB phase ledger and has no raw phase status. Failures under `set -e` can leave no independent phase receipt. ZIP central directory/count/size limits are planning checks, not complete hostile-archive/name/type/collision/streamed-output enforcement. | Capture preparation as first-class phases with raw wait outcomes; independently validate exact approved ZIP bytes and positive tool paths, reject duplicates/type/path collisions and bound streamed expansion; preserve raw download/hash/unpack failures. Do not silently add a different tool version. |
+| P3 (blocker) | `capture.py` lines25–51 performs blocking reads/writes, creates a log after starting the child, and writes raw status only after log/ledger writes succeed. ENOSPC/OOM/exception can destroy the only raw wait evidence. A blocked/full sink can prevent timely draining. `killpg(p.pid, ...)` after a lookup/wait is neither immutable cgroup identity nor whole-descendant control; escaped sessions/grandchildren can survive. A successful leader wait does not prove empty cgroup or pipe EOF. | Original writer must use reviewed outer control protocol; independent bounded receipt channel, exclusive preopened bounded log sinks and nonblocking drain with the common deadline. Never treat process-group cancellation as sufficient. Record separate actual phase wait vs wrapper exit125/1. |
+| P4 (major) | `capture.py` returns1 for any nonzero command (raw signal recorded only if its final status write succeeds). It reports JSON to parent stdout, which the proposed `--pipe`/SSH path has no independently implemented bounded collector for. `job.sh` maps an actual phase exit125 to output/supervision failure and continues ordinary failing gates. | Reserve protocol fields for raw child exits/signals vs controller reason. A command returning125 is not by itself output-limit evidence. If policy remains stop-on-first-nonzero as proposed below, obtain producer agreement; do not quietly run a changed job. |
+| P5 (blocker) | `ProtectHome=tmpfs` plus one writable bind was probed, not a complete sandbox. The reconstructed runtime parent was writable. Job service has no established PID/IPC/network isolation, denial of abstract sockets/host process access/cgroup escape or bounded writable private runtime mounts. `PrivateUsers=yes` is not proof that same-real-UID host processes/control sockets cannot be reached. | Validate exact mount map and path/IPC/process/control-socket denial; remove inherited descriptors, service credentials and manager-bus access. Environment redirects and advisory locks are not confinement. Do not enumerate personal/configuration/secret contents to test denial: use synthetic owned public sentinels. |
+| P6 (major) | Network allowance is open curl redirects plus Bun acquisition; no enforced domain/byte/port ceiling or approved package endpoint list was supplied. `--network-concurrency=8` and two-worker flags have not been validated for the pinned tool. Archive and package expansion can OOM charged RAM. | Producer supplies exact frozen dependency acquisition manifest, HTTPS redirect destinations, integrity and flag-support evidence. No credentials/browser/Nix/BFF/API traffic. Network must be denied during gates or explicitly reviewed with a finite route. Unsupported flags fail, never drop the flags. |
+
+Source line anchors are approximate read ranges, not claims of executed traces.
+The protected producer paths remain untouched. These findings are the Home-facing
+integration report; a Home coordinator must route fixes to the original writer.
+
+## Why the existing candidate cannot yet be safely enforced
+
+The supplied evidence changed the earlier no-substrate finding: executable existing
+`/run/user/1000` tmpfs, systemd255 user cgroups and one specific ProtectHome/bind
+combination were demonstrated by the producer's tiny probes. Those observations
+are explicitly **reported evidence**, not probes independently repeated here.
+No new fixed2GiB disk image, quota package, root mount or privileged provisioning
+is required by the proposal. Free/tmpfs/RAM snapshots are not capacity reservations.
+
+1. **C1 — charged receiving/extraction is absent.** The model only validates an
+   in-memory tar plan. There is no admitted charged receiver, safe extractor or
+   positive bound on transport queues before it. Source must not be staged in an
+   ordinary SSH/scp/controller process and later moved into job scratch: tmpfs
+   pages could already be charged to an unbounded/swap-enabled ancestor. A live
+   receiver must begin inside job6144MiB/swap0 before reading byte1, including
+   metadata/tool caches, with bounded stdin transport and all file opens anchored.
+2. **C2 — retained parent and independent durable receipt are unproved.** Fake
+   controls retain the parent until files are removed, but no actual systemd
+   lifetime/GC/OOM/charge-reparenting behavior has been established. A16MiB store
+   requires enforced bytes+inodes (or fixed preallocated bounded slots with no
+   arbitrary-write path), inaccessible to job, inside controller256MiB. A fresh
+   tmpfs directory, statfs free space, `du` or a finite cgroup alone is not a16MiB
+   filesystem cap. The controller must survive job OOM/full scratch, and finite
+   zero-swap ancestry must persist even if the controller exits unexpectedly.
+   Controller/host loss is UNKNOWN, never a guess of job exit or permission to GC.
+3. **C3 — immutable control capability is missing.** A `systemctl show NAME` /
+   compare InvocationID / `systemctl kill NAME` sequence has a name-reuse TOCTOU.
+   Standard CLI flags do not supply an atomic compare-invocation-and-kill. A live
+   design needs an already-authorized pinned cgroup-directory FD plus verified
+   boot/invocation/cgroup identity for each operation, with removal/reuse failing
+   harmlessly; TERM membership requires stable scoped membership/pidfds or an
+   equivalent reviewed primitive, then force via that pinned cgroup at most10s
+   later. No PID/name/UID-wide signal fallback. Whether current delegation permits
+   those operations safely is unmeasured. `FakeControl.effect()` is an in-memory
+   atomic oracle, not an implementation or evidence of this capability.
+4. **C4 — no-escape sandbox is unproved.** Root readonly, hidden home and one bind
+   do not exclude all writes: private runtime/tmp mounts, `/dev`, inherited FDs,
+   `/proc/<pid>/root`, abstract AF_UNIX/control IPC, other shared writable mounts,
+   namespace escapes/descendant migration and manager/socket effects must be
+   evaluated. Hostile same-UID application code cannot be admitted on redirects.
+   A bounded mount/PID/IPC/net route using existing facilities may suffice, but
+   creating or testing it was not authorized now. No claim that root is inherently
+   necessary; an untested unprivileged route is not an admitted substitute either.
+5. **C5 — external control-plane side effects remain operator capabilities.** User
+   manager metadata, system logs/audit, coredump services, SSH buffers/logs, Nix
+   daemon or orchestration logging are outside job cgroups. `LimitCORE=0`,
+   `StandardOutput=null`, Restart=no and bounded pipes help but do not bound every
+   global service. Obtain an explicit existing operator policy/finite isolation
+   guarantee for this job, or reject the stronger ALL-host-writes guarantee and
+   do not admit under it. No unlimited journal/SSH/tee/crash queue is acceptable.
+6. **C6 — exact immutable job packet and network authority remain missing.** The
+   producer's format/gates staged protocol has no final approved public tar digest
+   or package endpoint/expansion manifest. Formatting changes source; gates need a
+   separately admitted returned/pinned revision. Current quoted commits are not
+   proof of source identity or capacity. Do not package a different local checkout.
+
+These are precise engineering/capability blockers, not a request that the owner
+manually write routine code. Next engineering is charged I/O, pinned-handle control,
+fixed-slot receipts, namespace/IPC denial tests and producer protocol corrections.
+Only their exact tiny probes need owner/coordinator authorization; a new permanent
+service/global admission layer does not. No indispensable privileged/global action
+was demonstrated, so **none is requested or presumed**. If delegation/namespace
+probes later fail, return the exact denied operation and propose the smallest
+one-job operator grant separately; never ask for blanket root/container privileges.
+
+## Self-review of this new subtree
+
+- Guards use explicit exceptions, not production asserts; source input is compared
+  to an out-of-band approved revision/manifest/digest. Regular-only extraction plans
+  refuse links/traversal/duplicates/PAX/sparse/special members, bound header128KiB,
+  tar+expanded data16MiB, files700, name240bytes, depth12, inodes8401. No extraction
+  occurs and no producer code is imported. Memory objects stay bounded; no full
+ 64MiB logs are accumulated in controller memory.
+- Per-read64KiB, combined tail256KiB, receipt<=1MiB, seven fixed phase names, fake
+  action ledger<=8. Full fake output accounting is64MiB aggregate; live charged log
+  sink is explicitly missing. Selected return<=63MiB logs+1MiB metadata+17MiB source
+  (<=81MiB); if any log is omitted, evidence is incomplete, never a mock pass.
+- Phase ordering/concurrency is serial. Child runtime is1140minus staging elapsed;
+  stop inclusive1140, TERM grace<=10, force by1150, common1200 deadline. A delayed
+  tick never grants a fresh grace window. A model is not a scheduling guarantee:
+  a real independent timer/watchdog is absent. Uninterruptible I/O can be UNSETTLED.
+- Job raw wait, phase raw wait and controller reason are separate; OOM never
+  fabricates137. Empty population without actual wait is UNSETTLED; actual leader
+  wait without population0 is not idle. No recovery from UNKNOWN/UNSETTLED, no
+  cleanup on partial receipt, no new invocation after release. Fake cleanup checks
+  immutable identity and idle state again, preserves foreign sentinel and retains
+  finite parent until both job and control charged files are removed.
+- Actual first test run found repopulation after IDLE caused a TERM request during
+  cleanup. Fixed by fencing repopulation as UNKNOWN. The second run passed all50;
+  receipts/logs retain both results. No future real syscall behavior is inferred.
+- Bounds are model invariants, not resource enforcement certificates. JSON receipts
+  and Python dataclasses are non-production diagnostic shapes within this isolated
+  prototype, not additions to caretaker persistence/API. A production service-plane
+  implementation must use domain types and the existing house Rust conventions.
+
+## Review remaining
+
+Independent fresh-context review, mechanical merge gates and real control evidence
+are NOT RUN. This branch is suitable to inspect as a **draft blocker/source artifact**,
+not as an approved runnable supervisor. A successful mock run is neither a Bun gate
+result nor a real systemd proof, and no trial was launched.

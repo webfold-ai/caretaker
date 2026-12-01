@@ -1,0 +1,20 @@
+{
+  "schema": "frontend-trial-validation/1",
+  "operately_task": "prepare-a-reviewed-finite-C4LrGZ99tW4ALnBRkoQTUy",
+  "session": "orca_session_id:d2ed2072-650f-4b26-97e9-d6e792157ae0",
+  "terminal": "structworker_dc501b23-b87a-4659-9a2f-8869518bd8e3",
+  "evidence_kind": "SOURCE_STATIC_AND_MOCK_ONLY",
+  "passing_command": "timeout 60s python3 -I -B tools/frontend-trial/limited_tests.py r2",
+  "source_at_passing_run": {
+    "supervisor.py": "571278fad2e77e5b5c293d9a9385de59aa50ff065998595128e1345bef03bccf",
+    "test_supervisor.py": "ed2250eb4db44aa6b7fec548bf10a7503282263ae2ad552a81d9d3e288080bb4",
+    "limited_tests.py": "7fa8cb5f9446a86ba115b68d3d1be86a62766e46ba91c3b875fa5030f4810c45"
+  },
+  "passing_receipt": {"path": "mock-r2.json", "sha256": "5c5d4e25f4c88bccf8d0a81e3fa3759576d62cc96d57a8dacdb12190ea4b9f44", "tests": 50, "failures": 0, "errors": 0, "skips": 0, "wall_seconds": 0.046038244996452704, "cpu_seconds": 0.085399, "peak_rss_kib": 39020, "affinity_count": 1, "log_bytes": 5685},
+  "superseded_receipt": {"path": "mock-r1.json", "tests": 50, "failures": 1, "errors": 0, "note": "Repopulation after IDLE triggered a TERM during cleanup; fixed by UNKNOWN fence, then rerun because source changed. First-run source was not separately hash-inventoried; no claim it matches the passing source."},
+  "test_scope": "bounded in-memory sources, fake transport/unit identity and fake control effects; two own-tree exclusive-created output files per run; no fixture files, children or threads",
+  "not_run": ["producer attachment execution", "Bun/download/install/application gates", "remote transfer", "actual systemd/cgroup/namespace/container launch", "actual job signals", "real-host control/capacity probes", "root/global changes", "Rust/Nix/devenv builds and mechanical merge gates", "independent goldfish review"],
+  "live_status": "BLOCKED: no live adapter, missing charged extraction, durable independent bounded receipt/control store, immutable control primitive, all-path/IPC/network/inode/service containment and fresh admission",
+  "source_scope": "NEW tools/frontend-trial/ only; no existing file or producer source modified",
+  "hash_inventory": "SHA256SUMS"
+}
