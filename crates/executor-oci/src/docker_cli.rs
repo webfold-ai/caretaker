@@ -13,7 +13,7 @@ use runner_protocol::{JobSpec, NetworkPolicy};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-use runner_core::docker_ref::is_safe_docker_identifier;
+use runner_core::docker_ref::is_digest_pinned_image;
 use runner_core::{EventSink, OutputStream};
 
 /// Fixed non-root uid:gid every job's container runs as — the practical, achievable form of
@@ -21,8 +21,32 @@ use runner_core::{EventSink, OutputStream};
 /// root (making it truly rootless is a host-level configuration this crate doesn't control), but
 /// the job's own process never runs as root inside its container. A named limitation, not
 /// silently ignored: a job that needs to write outside `/tmp` or expects a real `HOME` may fail
-/// under this default — a per-job uid override is a natural follow-up, not yet built.
+/// under this default. Source is read-only; tools must direct output and HOME to `/tmp`.
 const NONROOT_USER: &str = "65534:65534";
+
+// Executor-owned policy: jobs cannot omit these protections or request unlimited budgets.
+const DEFAULT_MEMORY: u64 = 512 * 1024 * 1024;
+const MAX_MEMORY: u64 = 4 * 1024 * 1024 * 1024;
+const DEFAULT_CPUS: f32 = 1.0;
+const MAX_CPUS: f32 = 4.0;
+const PIDS_LIMIT: &str = "256";
+const SCRATCH: &str = "/tmp:rw,nosuid,nodev,size=67108864,mode=1777";
+
+/// Validate before checkout/proxy setup, and again at the only argv boundary.
+pub(crate) fn validate_spec(spec: &JobSpec) -> Result<(), DockerCliError> {
+    spec.validate().map_err(|e| DockerCliError::InvalidSpec(e.to_string()))?;
+    if !is_digest_pinned_image(&spec.image) {
+        return Err(DockerCliError::UnsafeImage(spec.image.clone()));
+    }
+    let memory = spec.resources.memory_limit_bytes.unwrap_or(DEFAULT_MEMORY);
+    let cpus = spec.resources.cpu_limit.unwrap_or(DEFAULT_CPUS);
+    if !(6 * 1024 * 1024..=MAX_MEMORY).contains(&memory)
+        || !cpus.is_finite() || cpus < 0.01 || cpus > MAX_CPUS
+        || spec.resources.cpuset_cpus.is_some_and(|(start, end)| start > end) {
+        return Err(DockerCliError::InvalidSpec("invalid or excessive OCI resource budget".to_string()));
+    }
+    Ok(())
+}
 
 /// Where the checked-out source appears inside the container.
 pub(crate) const WORKSPACE_MOUNT: &str = "/workspace";
@@ -44,8 +68,10 @@ fn container_workdir(spec: &JobSpec) -> String {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DockerCliError {
-    #[error("image {0:?} is not a safe docker identifier")]
+    #[error("image {0:?} must be a valid digest-pinned reference (name@sha256:<64 lowercase hex>)")]
     UnsafeImage(String),
+    #[error("invalid OCI job: {0}")]
+    InvalidSpec(String),
     #[error("failed to spawn docker: {0}")]
     Spawn(#[source] std::io::Error),
     #[error("docker {command} failed: {stderr}")]
@@ -68,12 +94,8 @@ async fn run_capture(args: &[String]) -> Result<String, DockerCliError> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// `docker create` args for `spec` — the mount/limit/network flag mapping rustwide's
-/// `SandboxBuilder::create` does, minus mounts (this crate's v1 has no source-checkout concept
-/// yet — see the crate doc's "what's not here" section) plus the rootless `--user` default
-/// rustwide doesn't need (it uses the *host* user, not a fixed non-root one, since it trusts the
-/// sandboxed Rust build; this crate's jobs are less trusted by default).
 /// Where an `Allowlist` job attaches: the per-job `--internal` network and the proxy on its gateway.
+/// Container lifecycle reuses rustwide's CLI pattern; policy is enforced centrally below.
 #[derive(Debug, Clone)]
 pub(crate) struct EgressAttach {
     pub network: String,
@@ -82,20 +104,25 @@ pub(crate) struct EgressAttach {
 
 #[cfg(test)]
 fn create_args(spec: &JobSpec, workspace: Option<&std::path::Path>) -> Vec<String> {
-    create_args_with(spec, workspace, None)
+    create_args_with(spec, workspace, None).expect("valid test spec")
 }
 
-fn create_args_with(spec: &JobSpec, workspace: Option<&std::path::Path>, egress: Option<&EgressAttach>) -> Vec<String> {
-    let mut args = vec!["create".to_string()];
-
-    if let Some(bytes) = spec.resources.memory_limit_bytes {
-        args.push("-m".to_string());
-        args.push(bytes.to_string());
+fn create_args_with(spec: &JobSpec, workspace: Option<&std::path::Path>, egress: Option<&EgressAttach>) -> Result<Vec<String>, DockerCliError> {
+    validate_spec(spec)?;
+    if let Some(dir) = workspace {
+        // Bind syntax must not be able to smuggle additional mount options.
+        if !dir.is_absolute() || dir.to_str().is_none() || dir.to_string_lossy().contains([':', ',']) {
+            return Err(DockerCliError::InvalidSpec("unsafe workspace path".to_string()));
+        }
     }
-    if let Some(cpu) = spec.resources.cpu_limit {
-        args.push("--cpus".to_string());
-        args.push(cpu.to_string());
-    }
+    let memory = spec.resources.memory_limit_bytes.unwrap_or(DEFAULT_MEMORY);
+    let cpu = spec.resources.cpu_limit.unwrap_or(DEFAULT_CPUS);
+    let mut args: Vec<String> = ["create", "--cap-drop", "ALL", "--security-opt",
+        "no-new-privileges:true", "--read-only", "--pids-limit", PIDS_LIMIT,
+        "--tmpfs", SCRATCH, "--user", NONROOT_USER]
+        .into_iter().map(str::to_string).collect();
+    args.extend(["-m".to_string(), memory.to_string(), "--memory-swap".to_string(),
+        memory.to_string(), "--cpus".to_string(), cpu.to_string()]);
     if let Some((start, end)) = spec.resources.cpuset_cpus {
         args.push("--cpuset-cpus".to_string());
         args.push(format!("{start}-{end}"));
@@ -124,14 +151,11 @@ fn create_args_with(spec: &JobSpec, workspace: Option<&std::path::Path>, egress:
         NetworkPolicy::Unrestricted => {}
     }
 
-    args.push("--user".to_string());
-    args.push(NONROOT_USER.to_string());
-
-    // The pinned source, checked out on the host by `runner_core::source`, is the only mount:
-    // read-write so builds can write `target/`/`node_modules`, and nothing else from the host.
+    // Pinned source is read-only. Writable job state belongs in the bounded `/tmp` tmpfs;
+    // builds that previously mutated source must explicitly direct their output there.
     if let Some(dir) = workspace {
         args.push("-v".to_string());
-        args.push(format!("{}:{WORKSPACE_MOUNT}", dir.display()));
+        args.push(format!("{}:{WORKSPACE_MOUNT}:ro", dir.display()));
         args.push("-w".to_string());
         args.push(container_workdir(spec));
     }
@@ -159,7 +183,7 @@ fn create_args_with(spec: &JobSpec, workspace: Option<&std::path::Path>, egress:
     // never runs as PID 1 this way, matching rustwide's own reasoning for the same pattern.
     args.push("sleep".to_string());
     args.push("infinity".to_string());
-    args
+    Ok(args)
 }
 
 /// Create and start a container for `spec`. Returns the new container's id.
@@ -168,18 +192,8 @@ pub(crate) async fn create_and_start(
     workspace: Option<&std::path::Path>,
     egress: Option<&EgressAttach>,
 ) -> Result<String, DockerCliError> {
-    if !is_safe_docker_identifier(&spec.image) {
-        return Err(DockerCliError::UnsafeImage(spec.image.clone()));
-    }
-    if let Some(dir) = workspace {
-        // `-v host:container[:opts]` splits on `:` and `,`; a path containing either would let a
-        // crafted directory name smuggle mount options.
-        let d = dir.to_string_lossy();
-        if d.contains([':', ',']) {
-            return Err(DockerCliError::UnsafeImage(format!("workspace path {d}")));
-        }
-    }
-    let id = run_capture(&create_args_with(spec, workspace, egress)).await?;
+    let args = create_args_with(spec, workspace, egress)?;
+    let id = run_capture(&args).await?;
     run_capture(&["start".to_string(), id.clone()]).await?;
     Ok(id)
 }
@@ -304,7 +318,7 @@ mod tests {
         JobSpec {
             job_id: JobId::new(),
             executor: "oci".to_string(),
-            image: "alpine:3.20".to_string(),
+            image: format!("alpine@sha256:{}", "a".repeat(64)),
             command: vec!["echo".to_string(), "hi".to_string()],
             env: vec![("FOO".to_string(), "bar".to_string())],
             workdir: None,
@@ -314,6 +328,83 @@ mod tests {
             timeout_secs: None,
             source: None,
         }
+    }
+
+    // Independent literal oracle: do not share production constants, otherwise a policy
+    // mutation could weaken both the implementation and its expected values together.
+    fn hardening_present(args: &[String]) -> bool {
+        let pair = |flag: &str, value: &str| args.windows(2).any(|p| p[0] == flag && p[1] == value);
+        pair("--cap-drop", "ALL")
+            && pair("--security-opt", "no-new-privileges:true")
+            && args.iter().any(|a| a == "--read-only")
+            && pair("--user", "65534:65534")
+            && pair("--pids-limit", "256")
+            && pair("-m", "536870912")
+            && pair("--memory-swap", "536870912")
+            && pair("--cpus", "1")
+            && pair("--tmpfs", "/tmp:rw,nosuid,nodev,size=67108864,mode=1777")
+            && pair("--network", "none")
+            && args.iter().any(|a| a == &format!("alpine@sha256:{}", "a".repeat(64)))
+    }
+
+    #[test]
+    fn omitted_limits_still_get_every_required_protection() {
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
+        assert!(hardening_present(&args), "{args:?}");
+    }
+
+    #[test]
+    fn inert_mutations_of_each_protection_are_detected() {
+        let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
+        assert!(hardening_present(&args));
+        for flag in ["--cap-drop", "--security-opt", "--read-only", "--user", "--pids-limit",
+            "-m", "--memory-swap", "--cpus", "--tmpfs", "--network"] {
+            let mut mutant = args.clone();
+            let i = mutant.iter().position(|a| a == flag).unwrap();
+            mutant.remove(i);
+            assert!(!hardening_present(&mutant), "undetected loss of {flag}");
+        }
+        let mut mutant = args;
+        let image = mutant.iter_mut().find(|a| a.contains("@sha256:")).unwrap();
+        *image = "alpine:3.20".to_string();
+        assert!(!hardening_present(&mutant), "undetected digest removal");
+        println!("inert negative mutations rejected: 11 (10 argv protections + digest pin)");
+    }
+
+    // Explicitly selected by the admitted negative-control job; this test MUST fail.
+    // It edits only an in-memory argv, never starts a container or weakens production.
+    #[test]
+    #[ignore = "intentional failing negative control; run only in the admitted evidence job"]
+    fn negative_control_cap_drop_removal_must_fail() {
+        let mut args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
+        args.retain(|arg| arg != "--cap-drop");
+        assert!(hardening_present(&args), "negative control: missing cap-drop detected");
+    }
+
+    #[test]
+    fn invalid_images_and_budgets_are_rejected_at_the_argv_boundary() {
+        let mut s = spec(NetworkPolicy::None, ResourceLimits::default());
+        for image in ["alpine:3.20", "--privileged", "alpine@sha256:abc", ""] {
+            s.image = image.to_string();
+            assert!(create_args_with(&s, None, None).is_err(), "{image}");
+        }
+        s.image = format!("alpine@sha256:{}", "a".repeat(64));
+        for memory in [0, 1, 6 * 1024 * 1024 - 1, MAX_MEMORY + 1, u64::MAX] {
+            s.resources.memory_limit_bytes = Some(memory);
+            assert!(create_args_with(&s, None, None).is_err(), "memory={memory}");
+        }
+        s.resources.memory_limit_bytes = None;
+        for cpu in [0.0, 0.001, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, MAX_CPUS + 1.0] {
+            s.resources.cpu_limit = Some(cpu);
+            assert!(create_args_with(&s, None, None).is_err(), "cpu={cpu}");
+        }
+        s.resources.cpu_limit = None;
+        s.resources.cpuset_cpus = Some((2, 1));
+        assert!(create_args_with(&s, None, None).is_err());
+        s.resources.cpuset_cpus = None;
+        s.trust_class = TrustClass::Untrusted;
+        s.network = NetworkPolicy::Unrestricted;
+        assert!(create_args_with(&s, None, None).is_err());
     }
 
     #[test]
@@ -330,7 +421,7 @@ mod tests {
     #[test]
     fn allowlist_without_a_proxy_or_with_no_hosts_is_network_none() {
         for (net, att) in [(allow(&["registry.example.com"]), None), (allow(&[]), Some(&att()))] {
-            let args = create_args_with(&spec(net, ResourceLimits::default()), None, att);
+            let args = create_args_with(&spec(net, ResourceLimits::default()), None, att).unwrap();
             let idx = args.iter().position(|a| a == "--network").expect("--network present");
             assert_eq!(args[idx + 1], "none");
             assert!(!args.iter().any(|a| a.starts_with("HTTPS_PROXY")));
@@ -344,7 +435,7 @@ mod tests {
     #[test]
     fn allowlist_with_a_proxy_joins_the_internal_network_and_points_every_tool_at_it() {
         let a = att();
-        let args = create_args_with(&spec(allow(&["registry.example.com"]), ResourceLimits::default()), None, Some(&a));
+        let args = create_args_with(&spec(allow(&["registry.example.com"]), ResourceLimits::default()), None, Some(&a)).unwrap();
         let idx = args.iter().position(|x| x == "--network").unwrap();
         assert_eq!(args[idx + 1], "lore-job-x");
         for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
@@ -421,7 +512,7 @@ mod tests {
         let args = create_args(&with_source("", None), Some(dir));
         let mounts: Vec<_> = args.iter().enumerate().filter(|(_, a)| *a == "-v").collect();
         assert_eq!(mounts.len(), 1, "exactly one mount");
-        assert_eq!(args[mounts[0].0 + 1], "/tmp/lore-ws-abc:/workspace");
+        assert_eq!(args[mounts[0].0 + 1], "/tmp/lore-ws-abc:/workspace:ro");
         let w = args.iter().position(|a| a == "-w").expect("-w present");
         assert_eq!(args[w + 1], "/workspace");
         assert!(!args.iter().any(|a| a.contains("docker.sock")));
@@ -433,16 +524,14 @@ mod tests {
         let args = create_args(&with_source("apps/web", Some("packages/ui")), Some(dir));
         let w = args.iter().position(|a| a == "-w").expect("-w present");
         assert_eq!(args[w + 1], "/workspace/apps/web/packages/ui");
-        let args = create_args(&with_source("/apps/web/", None), Some(dir));
-        let w = args.iter().position(|a| a == "-w").expect("-w present");
-        assert_eq!(args[w + 1], "/workspace/apps/web");
+        assert!(create_args_with(&with_source("/apps/web/", None), Some(dir), None).is_err());
     }
 
     #[tokio::test]
     async fn a_workspace_path_that_could_smuggle_mount_options_is_refused() {
         for bad in ["/tmp/a:b", "/tmp/a,b"] {
             let r = create_and_start(&with_source("", None), Some(std::path::Path::new(bad)), None).await;
-            assert!(matches!(r, Err(DockerCliError::UnsafeImage(_))), "{bad}");
+            assert!(matches!(r, Err(DockerCliError::InvalidSpec(_))), "{bad}");
         }
     }
 

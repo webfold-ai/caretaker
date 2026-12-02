@@ -6,10 +6,11 @@
 //!   (`docker_cli::NONROOT_USER`), never root — see that constant's doc for the exact scope and
 //!   named limitation (the Docker *daemon* may still run as root; this crate controls what the
 //!   job's own process runs as, not the daemon's own privilege level).
-//! - **No Docker socket ever mounted into the job** — this crate's v1 has no mount-building logic
-//!   at all yet (see "what's not here" below), so there is nothing to mount by omission; enforced
-//!   further by a direct test (`docker_cli::tests::no_argument_anywhere_ever_mounts_the_docker_socket`)
-//!   so a future change that adds mounts can't silently regress it.
+//! - **Immutable inputs, bounded writes**: images require a full SHA-256 digest; source mounts
+//!   and the container root are read-only. `/tmp` is an explicit 64 MiB writable tmpfs.
+//! - **Least privilege and finite budgets**: all capabilities dropped, no-new-privileges,
+//!   256 PIDs, memory/swap and CPU ceilings always applied, including when omitted by a job.
+//! - **No Docker socket ever mounted into the job**, asserted directly by argv tests.
 //! - **No egress by default**: [`runner_protocol::NetworkPolicy::None`] → `--network none`.
 //!   [`runner_protocol::NetworkPolicy::Allowlist`] is enforced by `egress-proxy`: the container joins a
 //!   per-job `--internal` Docker network (no route out) whose only reachable peer is a CONNECT proxy on
@@ -35,8 +36,10 @@
 //!
 //! A job with `JobSpec::source` gets its pinned commit fetched by `runner_core::source` (https
 //! only, hooks off, HEAD verified against the pin) into a fresh directory that is mounted at
-//! `/workspace` and made the working directory. It is the only host path ever mounted. A job
-//! without `source` runs against the image's own filesystem as before.
+//! `/workspace` read-only and made the working directory. It is the only host path ever mounted.
+//! Jobs must direct writable output and HOME into `/tmp`; builds that require in-tree writes
+//! must adapt rather than disabling the protection. Scratch permits executable build outputs,
+//! but is nosuid/nodev and consumes the container memory budget.
 //!
 //! ## What's not here yet
 //!
@@ -65,7 +68,7 @@ struct ContainerHandle {
     _workspace: Option<tempfile::TempDir>,
 }
 
-/// Fetch `job.source` into a fresh directory the container's fixed non-root user can write to.
+/// Fetch `job.source` into a fresh directory readable by the fixed non-root container user.
 async fn checkout_workspace(job: &runner_protocol::JobSpec) -> Result<Option<tempfile::TempDir>, ExecutorError> {
     let Some(src) = &job.source else { return Ok(None) };
     runner_core::source::checkout_to_tempdir(src, true)
@@ -100,9 +103,7 @@ impl Executor for OciExecutor {
     }
 
     async fn prepare(&self, lease: &JobLease) -> Result<PreparedJob, ExecutorError> {
-        lease
-            .job
-            .validate()
+        docker_cli::validate_spec(&lease.job)
             .map_err(|e| ExecutorError::InvalidSpec(e.to_string()))?;
 
         let workspace = checkout_workspace(&lease.job).await?;
@@ -206,6 +207,8 @@ mod tests {
 
     fn lease_running(command: Vec<&str>) -> JobLease {
         let mut lease = runner_core::testing::test_lease("oci");
+        // Alpine 3.20 index observed from mirror.gcr.io on 2026-12-02; no mutable tag.
+        lease.job.image = "alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc".to_string();
         lease.job.command = command.into_iter().map(str::to_string).collect();
         lease
     }
@@ -309,6 +312,22 @@ mod tests {
             Err(e) => assert!(matches!(e, ExecutorError::InvalidSpec(_))),
             Ok(_) => panic!("expected InvalidSpec"),
         }
+    }
+
+    #[tokio::test]
+    async fn invalid_oci_inputs_are_rejected_before_touching_docker() {
+        let executor = OciExecutor::new();
+        for image in ["alpine:3.20", "alpine@sha256:abc", "--privileged"] {
+            let mut lease = lease_running(vec!["true"]);
+            lease.job.image = image.to_string();
+            assert!(matches!(executor.prepare(&lease).await, Err(ExecutorError::InvalidSpec(_))));
+        }
+        let mut lease = lease_running(vec!["true"]);
+        lease.job.resources.cpu_limit = Some(f32::NAN);
+        assert!(matches!(executor.prepare(&lease).await, Err(ExecutorError::InvalidSpec(_))));
+        lease.job.resources.cpu_limit = None;
+        lease.job.resources.memory_limit_bytes = Some(0);
+        assert!(matches!(executor.prepare(&lease).await, Err(ExecutorError::InvalidSpec(_))));
     }
 
     #[test]
