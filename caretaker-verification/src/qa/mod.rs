@@ -11,6 +11,7 @@ pub mod gate;
 pub mod ingest;
 pub mod merge_base;
 pub mod producer;
+pub mod task;
 
 pub use check::{
     effective_policy_digest, errored_outcome, evidence_for, outcome_from_report, run_qa_check,

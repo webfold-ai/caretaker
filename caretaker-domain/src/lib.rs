@@ -27,6 +27,7 @@ pub mod qa_store;
 pub mod queue;
 pub mod redact;
 pub mod review;
+pub mod task_qa;
 
 pub use change::{
     Change, ChangeKind, ChangeMetadata, ChangeOrigin, MergeState, NativeChangeRef, ProviderRef,
