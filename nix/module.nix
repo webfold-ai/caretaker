@@ -28,7 +28,7 @@ in
       after = [ "network-online.target" cfg.credentialUnit ];
       requires = [ cfg.credentialUnit ];
       serviceConfig = {
-        ExecStart = "${lib.getExe' cfg.package "freighter"} --config %d/config.yaml";
+        ExecStart = "${lib.getExe' cfg.package "freighter"} --private-registry --config %d/config.yaml";
         LoadCredential = "config.yaml:${cfg.credentialFile}";
         DynamicUser = true;
         StateDirectory = "webfold-freighter";

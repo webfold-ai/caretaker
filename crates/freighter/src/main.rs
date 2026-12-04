@@ -48,6 +48,17 @@ async fn main() -> anyhow::Result<()> {
         store,
     } = config;
 
+    if args.private_registry {
+        anyhow::ensure!(
+            service.address.ip().is_loopback() && service.metrics_address.ip().is_loopback(),
+            "private registry requires loopback registry and metrics listeners"
+        );
+        anyhow::ensure!(
+            service.auth_required,
+            "private registry requires authenticated index and download access"
+        );
+    }
+
     PrometheusBuilder::new()
         .with_http_listener(service.metrics_address)
         .set_buckets(&[

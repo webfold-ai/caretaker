@@ -9,7 +9,9 @@ Set `credentialUnit` and `credentialFile` to the enrolled configuration
 producer and its protected runtime output. The rendered YAML is a systemd
 credential. Keep its values out of Git, Nix evaluation and logs. Point
 `index_path` at `/var/lib/webfold-freighter/index` and bind the service and
-metrics addresses to loopback. The managed private ingress owns TLS and the
+metrics addresses to loopback. The service starts with `--private-registry`
+and refuses either a non-loopback listener or disabled authentication.
+The managed private ingress owns TLS and the
 registry routes. Bind the published download and API URLs to that registry
 origin.
 

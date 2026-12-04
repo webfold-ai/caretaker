@@ -7,4 +7,8 @@ pub struct FreighterArgs {
     /// Path to the config file.
     #[arg(short, long)]
     pub config: PathBuf,
+
+    /// Require authenticated registry access and loopback-only listeners.
+    #[arg(long)]
+    pub private_registry: bool,
 }
