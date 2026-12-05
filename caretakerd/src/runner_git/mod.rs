@@ -46,6 +46,9 @@ use lease::{check_lease, is_identifier, lease_scope, read_secret_file, AuthFailu
 pub const DEFAULT_MAX_PUSH_BYTES: usize = 16 * 1024 * 1024;
 /// Requests served at once across all runners; the rest are shed with 503.
 pub const DEFAULT_MAX_IN_FLIGHT: usize = 16;
+/// Requests that have not yet authenticated, served at once; a separate, small lane so that
+/// unauthenticated traffic cannot starve authenticated runners of the global lane.
+pub const DEFAULT_MAX_PRE_AUTH: usize = 4;
 /// Requests served at once for one lease (one run of one repo); the rest are shed with 429.
 pub const DEFAULT_MAX_PER_LEASE: usize = 2;
 /// Largest upload-pack request body (wants and haves).
@@ -62,6 +65,7 @@ pub const ENV_UPSTREAM_TOKEN_FILE: &str = "CARETAKER_RUNNER_GIT_UPSTREAM_TOKEN_F
 pub const ENV_UPSTREAM_USER: &str = "CARETAKER_RUNNER_GIT_UPSTREAM_USER";
 pub const ENV_MAX_PUSH_BYTES: &str = "CARETAKER_RUNNER_GIT_MAX_PUSH_BYTES";
 pub const ENV_MAX_IN_FLIGHT: &str = "CARETAKER_RUNNER_GIT_MAX_IN_FLIGHT";
+pub const ENV_MAX_PRE_AUTH: &str = "CARETAKER_RUNNER_GIT_MAX_PRE_AUTH";
 pub const ENV_MAX_PER_LEASE: &str = "CARETAKER_RUNNER_GIT_MAX_PER_LEASE";
 pub const ENV_MAX_RESOLVES: &str = "CARETAKER_RUNNER_GIT_MAX_RESOLVES";
 pub const ENV_NEGATIVE_TTL_SECS: &str = "CARETAKER_RUNNER_GIT_NEGATIVE_TTL_SECS";
@@ -94,6 +98,7 @@ pub struct Limits {
     pub max_push_bytes: usize,
     pub max_fetch_request_bytes: usize,
     pub max_in_flight: usize,
+    pub max_pre_auth: usize,
     pub max_per_lease: usize,
     pub max_resolves: usize,
     pub negative_ttl: Duration,
@@ -105,6 +110,7 @@ impl Default for Limits {
             max_push_bytes: DEFAULT_MAX_PUSH_BYTES,
             max_fetch_request_bytes: DEFAULT_MAX_FETCH_REQUEST_BYTES,
             max_in_flight: DEFAULT_MAX_IN_FLIGHT,
+            max_pre_auth: DEFAULT_MAX_PRE_AUTH,
             max_per_lease: DEFAULT_MAX_PER_LEASE,
             max_resolves: lease::DEFAULT_MAX_RESOLVES,
             negative_ttl: lease::DEFAULT_NEGATIVE_TTL,
@@ -124,7 +130,8 @@ pub struct RunnerGitState {
     sink: Option<Arc<dyn EventSink>>,
 }
 
-/// Admission control, taken BEFORE a body is buffered: a global lane and one lane per lease. A
+/// Admission control, all taken BEFORE a body is buffered: a small pre-auth lane (held only while a
+/// request authenticates), then, once a lease is verified, a global lane and one lane per lease. A
 /// request that finds its lane full is shed at once (never queued), so the memory a burst can pin is
 /// bounded by `max_in_flight x max body`, and one leaked key can hold at most `max_per_lease` lanes.
 /// Permits cover reading the request and the upstream round trip; a streamed fetch response is relayed
@@ -132,6 +139,7 @@ pub struct RunnerGitState {
 #[derive(Debug)]
 struct Admission {
     global: Arc<Semaphore>,
+    pre_auth: Arc<Semaphore>,
     per_lease: parking_lot::Mutex<HashMap<String, Arc<Semaphore>>>,
     per_lease_max: usize,
 }
@@ -142,9 +150,14 @@ impl Admission {
     fn new(limits: &Limits) -> Self {
         Self {
             global: Arc::new(Semaphore::new(limits.max_in_flight.max(1))),
+            pre_auth: Arc::new(Semaphore::new(limits.max_pre_auth.max(1))),
             per_lease: parking_lot::Mutex::default(),
             per_lease_max: limits.max_per_lease.max(1),
         }
+    }
+
+    fn pre_auth(&self) -> Option<OwnedSemaphorePermit> {
+        self.pre_auth.clone().try_acquire_owned().ok()
     }
 
     fn global(&self) -> Option<OwnedSemaphorePermit> {
@@ -242,6 +255,7 @@ pub fn router_from_env() -> Result<Option<Router>> {
         }
     };
     limits.max_in_flight = parse(ENV_MAX_IN_FLIGHT, limits.max_in_flight)?;
+    limits.max_pre_auth = parse(ENV_MAX_PRE_AUTH, limits.max_pre_auth)?;
     limits.max_per_lease = parse(ENV_MAX_PER_LEASE, limits.max_per_lease)?;
     limits.max_resolves = parse(ENV_MAX_RESOLVES, limits.max_resolves)?;
     limits.negative_ttl =
@@ -563,12 +577,18 @@ async fn info_refs(
         Service::Receive => "info_refs_receive_pack",
     };
     let mut audit = Audit::new(operation, &tenant, &work_order, &repo);
-    let Some(_global) = state.admission.global() else {
-        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "busy");
+    // Pre-auth lane: unauthenticated traffic can only ever occupy this small lane.
+    let Some(pre_auth) = state.admission.pre_auth() else {
+        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "pre_auth_busy");
     };
     let authorized = match authorize(&state, &headers, &mut audit, &tenant, &work_order, &repo).await {
         Ok(a) => a,
         Err(failure) => return denied_by(&state, audit, failure),
+    };
+    drop(pre_auth);
+    // Authenticated: the global lane (and so the body buffer) is only reachable with a valid lease.
+    let Some(_global) = state.admission.global() else {
+        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "busy");
     };
     let Some(_lane) = state.admission.lease(&authorized.lease) else {
         return deny(&state, audit, StatusCode::TOO_MANY_REQUESTS, "lease_busy");
@@ -611,12 +631,18 @@ async fn upload_pack(
 ) -> Response {
     let service = Service::Upload;
     let mut audit = Audit::new("upload_pack", &tenant, &work_order, &repo);
-    let Some(_global) = state.admission.global() else {
-        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "busy");
+    // Pre-auth lane: unauthenticated traffic can only ever occupy this small lane.
+    let Some(pre_auth) = state.admission.pre_auth() else {
+        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "pre_auth_busy");
     };
     let authorized = match authorize(&state, &headers, &mut audit, &tenant, &work_order, &repo).await {
         Ok(a) => a,
         Err(failure) => return denied_by(&state, audit, failure),
+    };
+    drop(pre_auth);
+    // Authenticated: the global lane (and so the body buffer) is only reachable with a valid lease.
+    let Some(_global) = state.admission.global() else {
+        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "busy");
     };
     let Some(_lane) = state.admission.lease(&authorized.lease) else {
         return deny(&state, audit, StatusCode::TOO_MANY_REQUESTS, "lease_busy");
@@ -687,12 +713,18 @@ async fn receive_pack(
 ) -> Response {
     let service = Service::Receive;
     let mut audit = Audit::new("receive_pack", &tenant, &work_order, &repo);
-    let Some(_global) = state.admission.global() else {
-        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "busy");
+    // Pre-auth lane: unauthenticated traffic can only ever occupy this small lane.
+    let Some(pre_auth) = state.admission.pre_auth() else {
+        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "pre_auth_busy");
     };
     let authorized = match authorize(&state, &headers, &mut audit, &tenant, &work_order, &repo).await {
         Ok(a) => a,
         Err(failure) => return denied_by(&state, audit, failure),
+    };
+    drop(pre_auth);
+    // Authenticated: the global lane (and so the body buffer) is only reachable with a valid lease.
+    let Some(_global) = state.admission.global() else {
+        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "busy");
     };
     let Some(_lane) = state.admission.lease(&authorized.lease) else {
         return deny(&state, audit, StatusCode::TOO_MANY_REQUESTS, "lease_busy");
