@@ -655,6 +655,17 @@ dependencies = [
 [[package]]
 name = "executor-microvm"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "libc",
+ "runner-core",
+ "runner-protocol",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "executor-oci"
@@ -1282,6 +1293,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "executor-buildkit",
+ "executor-microvm",
  "executor-oci",
  "lease-client-iotadb",
  "runner-core",
