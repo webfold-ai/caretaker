@@ -28,6 +28,7 @@ nix/deploy/vendor.sh <repo-root> <new-vendor-dir>      # on a host with access t
 and checks the directory against the checkout it is building: it must carry `.cargo-lock.sha256` equal to the sha256 of this `Cargo.lock`, and must contain a
 directory for every locked package, otherwise evaluation fails. `build.sh` prints `nix hash path` of the vendor directory in the receipt. The check binds the
 directory to the `Cargo.lock` (and therefore the locked rev) as recorded by `vendor.sh`; it does not re-derive the git revision from the directory contents.
+`.cargo-lock.sha256` is written by whoever runs `vendor.sh`, so it is **self-attested**: anyone who can write the directory can write a matching record. The only handle on the vendor contents themselves is the `nix hash path` value in the build receipt; compare it with the value you expect before trusting a build.
 
 ## Commands
 ```sh

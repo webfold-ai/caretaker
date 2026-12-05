@@ -68,6 +68,25 @@ w v16 "# nothing relevant"
 want "v16 neither placeholder nor proof" refuse "$T/v16" staging
 ln -s "$T/p1" "$T/v17"
 want "v17 symlink to a placeholder" refuse "$T/v17" staging
+# second review round: merge keys / anchors / aliases / flow mappings, and CRLF with EXACT placeholder values
+w a1 '# SELF-MINTED AUTH PROOF config (filesystem-auth-backend), not the Cloudflare Access production config' 'auth_path: /var/lib/x/auth' 'auth_tokens_pepper: "AAAAAAAAAAAAAAAAAAAAAAAA"' '<<: {auth_team_base_url: "https://team.cloudflareaccess.com"}'
+want "a1 proof marker + fs keys + merge key smuggling a real team URL" refuse "$T/a1" staging
+w a2 '# SELF-MINTED AUTH PROOF config (filesystem-auth-backend), not the Cloudflare Access production config' 'auth_path: /var/lib/x/auth' 'auth_tokens_pepper: "AAAAAAAAAAAAAAAAAAAAAAAA"' 'base: &b' '  auth_team_base_url: "https://team.cloudflareaccess.com"' '<<: *b'
+want "a2 anchor + alias merge" refuse "$T/a2" staging
+w a3 "auth_team_base_url: $PH_URL" "auth_audience: $PH_AUD" "auth_publish_access_ids: $PH_PUB" 'extra: &a "x"'
+want "a3 an anchor anywhere" refuse "$T/a3" staging
+w a4 "auth_team_base_url: $PH_URL" "auth_audience: $PH_AUD" "auth_publish_access_ids: $PH_PUB" 'copy: *a'
+want "a4 an alias anywhere" refuse "$T/a4" staging
+w a5 "auth_team_base_url: $PH_URL" "auth_audience: $PH_AUD" "auth_publish_access_ids: $PH_PUB" 'note: "auth_team_base_url is mentioned here"'
+want "a5 a watched key name inside a non-key line" refuse "$T/a5" staging
+w a6 "auth_team_base_url: $PH_URL auth_audience: $PH_AUD" "auth_publish_access_ids: $PH_PUB"
+want "a6 two watched keys on one line" refuse "$T/a6" staging
+w a7 "auth_team_base_url: $PH_URL" "auth_audience: $PH_AUD" "auth_publish_access_ids: $PH_PUB" 'other: {a: 1}'
+want "a7 a flow mapping outside quotes" refuse "$T/a7" staging
+printf '%sauth_team_base_url: %s\r\nauth_audience: %s\r\nauth_publish_access_ids: %s\r\n' "$head_part" "$PH_URL" "$PH_AUD" "$PH_PUB" > "$T/a8"
+want "a8 CRLF file with the EXACT placeholder values" refuse "$T/a8" staging
+w a9 "auth_team_base_url: $PH_URL" "auth_audience: $PH_AUD" "auth_publish_access_ids: $PH_PUB" 'download_endpoint: "http://127.0.0.1:3000/downloads/{crate}/{version}"'
+want "a9 braces INSIDE a quoted string are fine (positive control)" placeholder "$T/a9" staging
 want "absent file (may be created)" absent "$T/does-not-exist" staging
 # promoted marker: file, dangling symlink, absent
 : > "$T/m1"; ln -s /nonexistent/target "$T/m2"
