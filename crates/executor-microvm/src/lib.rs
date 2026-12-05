@@ -18,7 +18,7 @@ pub mod bridge;
 mod agent;
 mod fc_api;
 
-pub use admission::{Admission, AdmissionError, VmClass};
+pub use admission::{lock_owner_exclusive, Admission, AdmissionError, VmClass};
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -41,6 +41,8 @@ pub struct MicrovmConfig {
     /// Guest RAM of a build VM (lazily committed by the host; admission charges `admission.build_charge_mb`).
     pub build_mem_mib: u32,
     pub light_mem_mib: u32,
+    /// Guest RAM of the agent VM (charged 3072 MB, its real size).
+    pub agent_mem_mib: u32,
     /// Size of the per-job sparse ext4 `work` drive (label `work`).
     pub work_size_mb: u64,
     /// Where guest-initiated vsock traffic to port 5253 goes (the loopback forwarder to caretaker). `None` = no bridge.
@@ -67,6 +69,7 @@ impl Default for MicrovmConfig {
             vcpu: 2,
             build_mem_mib: 8192,
             light_mem_mib: 1024,
+            agent_mem_mib: 3072,
             work_size_mb: 16384,
             caretaker_addr: Some("127.0.0.1:7879".into()),
             ready_timeout: Duration::from_secs(60),
@@ -80,6 +83,7 @@ impl Default for MicrovmConfig {
                 slots_dir: format!("{root}/slots").into(),
                 build_charge_mb: 4096,
                 light_charge_mb: 1024,
+                agent_charge_mb: 3072,
                 max_build: 2,
                 budget_pct: 75,
                 lock_wait: Duration::from_secs(30),
@@ -151,6 +155,8 @@ struct Vm {
     _lock: admission::SlotLock,
     /// Relay task for guest -> caretaker vsock traffic; aborted with the VM.
     bridge: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+    /// Exclusive flock on `<homes_root>/owner.lock` while the owner volume is attached (see `lock_owner_exclusive`).
+    _owner_lock: Option<std::fs::File>,
 }
 
 /// Which admission class a job is: `M1_VM_CLASS=light` in the job env, otherwise a build VM.
@@ -204,14 +210,14 @@ impl MicrovmExecutor {
             .spawn()
             .map_err(|e| ExecutorError::PrepareFailed(format!("spawn {}: {e}", self.cfg.firecracker.display())))?;
         if let Some(pid) = child.id() { lock.set_pid(pid); } // the slot now lives and dies with the VMM itself
-        let mut vm = Vm { child, run: run.clone(), vsock: vsock.clone(), ready_ms: 0, restored: false, _lock: lock, bridge: None };
+        let mut vm = Vm { child, run: run.clone(), vsock: vsock.clone(), ready_ms: 0, restored: false, _lock: lock, bridge: None, _owner_lock: None };
         // Listen for guest -> caretaker traffic BEFORE the guest can run (it may connect right after resume).
         if let Some(target) = &self.cfg.caretaker_addr {
             let uds = bridge::bridge_socket_path(&vsock, bridge::CARETAKER_VSOCK_PORT);
             vm.bridge = Some(tokio::spawn(bridge::serve(uds, target.clone())));
         }
         let class = class_of(job);
-        let mem_mib = if class == VmClass::Light { self.cfg.light_mem_mib } else { self.cfg.build_mem_mib };
+        let mem_mib = match class { VmClass::Light => self.cfg.light_mem_mib, VmClass::Agent => self.cfg.agent_mem_mib, VmClass::Build => self.cfg.build_mem_mib };
         let work = run.join("work.img");
         let res = async {
             make_work_img(&work, self.cfg.work_size_mb).await?;
@@ -259,6 +265,12 @@ impl Executor for MicrovmExecutor {
                 return Err(ExecutorError::PrepareFailed(format!("refused: {} is the owner home volume (set LORE_MICROVM_ALLOW_OWNER_HOME=1 only for the owner login)", h.display())));
             }
         }
+        // The owner volume (only reachable with the explicit allow flag) is attached under an EXCLUSIVE flock on
+        // homes/owner.lock; M1's launcher takes it SHARED only while copying owner.img to a per-run copy.
+        let owner_lock = match &self.cfg.home_img {
+            Some(h) if is_owner_home(h, &self.cfg.homes_root) => Some(admission::lock_owner_exclusive(&self.cfg.homes_root).map_err(|e| ExecutorError::PrepareFailed(format!("owner volume busy: {e}")))?),
+            _ => None,
+        };
         validate_spec(&lease.job).map_err(ExecutorError::InvalidSpec)?;
         if let Some(target) = &self.cfg.caretaker_addr {
             bridge::probe(target).await.map_err(|e| ExecutorError::PrepareFailed(format!("failing closed: {e}")))?;
@@ -269,7 +281,8 @@ impl Executor for MicrovmExecutor {
             .admit(class_of(&lease.job), &lease.job.job_id.to_string())
             .await
             .map_err(|e| ExecutorError::PrepareFailed(e.to_string()))?;
-        let vm = self.boot(lease, lock).await?;
+        let mut vm = self.boot(lease, lock).await?;
+        vm._owner_lock = owner_lock;
         Ok(PreparedJob::new(lease.clone(), vm))
     }
 

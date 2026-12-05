@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 pub enum VmClass {
     Build,
     Light,
+    /// The 3 GiB agent VM (M1 `m1-agent-run`): charged its real size.
+    Agent,
 }
 
 impl VmClass {
@@ -22,6 +24,7 @@ impl VmClass {
         match self {
             VmClass::Build => "build",
             VmClass::Light => "light",
+            VmClass::Agent => "agent",
         }
     }
     #[must_use]
@@ -29,6 +32,7 @@ impl VmClass {
         match s {
             "build" => Some(VmClass::Build),
             "light" => Some(VmClass::Light),
+            "agent" => Some(VmClass::Agent),
             _ => None,
         }
     }
@@ -44,6 +48,7 @@ pub struct Admission {
     pub slots_dir: PathBuf,
     pub build_charge_mb: u64,
     pub light_charge_mb: u64,
+    pub agent_charge_mb: u64,
     pub max_build: usize,
     /// Node budget: the summed charges of live VMs plus this one must stay within this percent of MemAvailable (70-80;
     /// default 75). Guests are lazily committed, so the charge, not the guest size, is what is budgeted: a guest that
@@ -106,6 +111,7 @@ impl Admission {
         match class {
             VmClass::Build => self.build_charge_mb,
             VmClass::Light => self.light_charge_mb,
+            VmClass::Agent => self.agent_charge_mb,
         }
     }
 
@@ -231,6 +237,7 @@ mod tests {
             slots_dir: dir.to_path_buf(),
             build_charge_mb: 4096,
             light_charge_mb: 1024,
+            agent_charge_mb: 3072,
             max_build: 2,
             budget_pct: 75,
             lock_wait: Duration::from_secs(2),
@@ -308,6 +315,7 @@ mod budget_and_release_tests {
             slots_dir: dir.to_path_buf(),
             build_charge_mb: 4096,
             light_charge_mb: 1024,
+            agent_charge_mb: 3072,
             max_build: 2,
             budget_pct: 75,
             lock_wait: Duration::from_secs(2),
@@ -399,5 +407,92 @@ mod budget_and_release_tests {
             assert_eq!(m & 0o022, 0, "{f} mode {m:o} must not be group/world writable");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Take an EXCLUSIVE, non-blocking flock on `<homes_root>/owner.lock` and hold it for as long as the returned file lives.
+/// Anything that attaches `homes/owner*` (fc-console, the executor with the explicit allow flag) takes this; M1's launcher
+/// takes it SHARED only while copying `owner.img` to a per-run copy, so an attach and a copy never overlap. Fails (does
+/// not wait) when it is held.
+pub fn lock_owner_exclusive(homes_root: &Path) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let p = homes_root.join("owner.lock");
+    let f = OpenOptions::new().create(true).append(true).mode(0o644).open(&p).map_err(|e| format!("open {}: {e}", p.display()))?;
+    // SAFETY: flock(2) on a fd we own.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        Ok(f)
+    } else {
+        Err(format!("{} is locked (an owner-volume copy or another attach is in progress)", p.display()))
+    }
+}
+
+#[cfg(test)]
+mod agent_and_owner_lock_tests {
+    use super::*;
+
+    fn adm(dir: &Path) -> Admission {
+        Admission {
+            min_mem_mb: 6144,
+            min_disk_mb: 0,
+            disk_path: ".".into(),
+            slots_dir: dir.to_path_buf(),
+            build_charge_mb: 4096,
+            light_charge_mb: 1024,
+            agent_charge_mb: 3072,
+            max_build: 2,
+            budget_pct: 75,
+            lock_wait: Duration::from_secs(2),
+            queue_wait: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn the_agent_class_is_charged_3072_and_is_budgeted_not_capped() {
+        let a = adm(Path::new("."));
+        assert_eq!(VmClass::parse("agent"), Some(VmClass::Agent));
+        assert_eq!(a.charge_mb(VmClass::Agent), 3072);
+        // floor 6144 + 3072 = 9216
+        assert_eq!(a.check(VmClass::Agent, 0, 0, 9216, 99999), Ok(()));
+        assert_eq!(a.check(VmClass::Agent, 0, 0, 9215, 99999), Err(AdmissionError::Memory { have: 9215, need: 9216, charge: 3072 }));
+        // MemAvailable 14000 -> budget 10500: with two builds live (8192) an agent (11264) is refused; with one build (4096) it fits (7168)
+        assert!(matches!(a.check(VmClass::Agent, 0, 8192, 14_000, 99999), Err(AdmissionError::Budget { charge: 3072, budget: 10500, .. })));
+        assert_eq!(a.check(VmClass::Agent, 0, 4096, 14_000, 99999), Ok(()));
+        // three agents (9216) still fit; the fourth (12288 > 10500) does not
+        assert_eq!(a.check(VmClass::Agent, 2, 6144, 14_000, 99999), Ok(()));
+        assert!(matches!(a.check(VmClass::Agent, 3, 9216, 14_000, 99999), Err(AdmissionError::Budget { .. })));
+    }
+
+    #[tokio::test]
+    async fn agent_entries_are_written_and_counted_in_the_ledger() {
+        let dir = std::env::temp_dir().join(format!("mvm-adm3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut a = adm(&dir);
+        a.min_mem_mb = 0;
+        let mem = mem_available_mb().unwrap();
+        a.agent_charge_mb = mem * 75 / 100 / 2 + 1; // one agent fits the budget, two do not
+        let s = a.admit(VmClass::Agent, "a1").await.expect("agent admitted");
+        assert!(dir.join("agent.a1").exists());
+        assert!(matches!(a.admit(VmClass::Agent, "a2").await, Err(AdmissionError::Budget { .. })));
+        drop(s);
+        assert!(!dir.join("agent.a1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn owner_lock_is_exclusive_and_blocked_by_a_shared_copy_in_progress() {
+        let d = std::env::temp_dir().join(format!("mvm-ol-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let first = lock_owner_exclusive(&d).expect("free lock is taken");
+        assert!(lock_owner_exclusive(&d).is_err(), "a second attach is refused while the first holds it");
+        drop(first);
+        // M1's launcher: SHARED while copying owner.img -> attach must be refused, then allowed after the copy
+        let shared = OpenOptions::new().read(true).open(d.join("owner.lock")).unwrap();
+        // SAFETY: flock(2) on a fd we own.
+        assert_eq!(unsafe { libc::flock(shared.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) }, 0);
+        assert!(lock_owner_exclusive(&d).is_err(), "attach waits out a copy in progress (refused)");
+        drop(shared);
+        lock_owner_exclusive(&d).expect("free again after the copy ended");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
