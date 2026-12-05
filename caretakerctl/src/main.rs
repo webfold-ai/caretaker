@@ -450,8 +450,31 @@ async fn verify(
     if failed {
         bail!("verification profile {} failed", profile.id.0);
     }
-    println!("caretakerctl verify: {} passed", profile.id.0);
+    println!("{}", final_line(&profile.id.0, &records));
     Ok(())
+}
+
+/// The last line of a green run. A gate that checked nothing says `VACUOUS`; a run where none did
+/// anything must not read as "passed".
+fn final_line(profile: &str, records: &[VerifyRecord]) -> String {
+    let vacuous: Vec<&str> = records
+        .iter()
+        .filter(|r| r.summary.contains("VACUOUS"))
+        .map(|r| r.kind.as_str())
+        .collect();
+    if !records.is_empty() && vacuous.len() == records.len() {
+        format!(
+            "caretakerctl verify: {profile} VACUOUS: nothing was checked ({})",
+            vacuous.join(", ")
+        )
+    } else if vacuous.is_empty() {
+        format!("caretakerctl verify: {profile} passed")
+    } else {
+        format!(
+            "caretakerctl verify: {profile} passed; VACUOUS (nothing checked): {}",
+            vacuous.join(", ")
+        )
+    }
 }
 
 fn evidence(cmd: EvidenceCmd) -> Result<()> {
@@ -658,4 +681,41 @@ fn ossf(rt: tokio::runtime::Runtime, cmd: OssfCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod final_line_tests {
+    use super::{final_line, VerifyRecord};
+
+    fn rec(kind: &str, summary: &str) -> VerifyRecord {
+        VerifyRecord {
+            kind: kind.to_owned(),
+            status: "Passed".to_owned(),
+            summary: summary.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_run_where_every_gate_was_vacuous_says_vacuous_not_passed() {
+        let l = final_line(
+            "publish",
+            &[rec("PublishTarball", "VACUOUS: no publishable package")],
+        );
+        assert!(l.contains("VACUOUS") && !l.contains(" passed"), "{l}");
+    }
+
+    #[test]
+    fn a_mixed_run_names_the_vacuous_gate() {
+        let l = final_line("p", &[rec("Pins", "ok"), rec("PublishTarball", "VACUOUS: x")]);
+        assert!(
+            l.contains("passed") && l.contains("VACUOUS") && l.contains("PublishTarball"),
+            "{l}"
+        );
+    }
+
+    #[test]
+    fn a_fully_checked_run_says_passed_only() {
+        let l = final_line("p", &[rec("Pins", "ok")]);
+        assert_eq!(l, "caretakerctl verify: p passed");
+    }
 }

@@ -711,6 +711,156 @@ mod tests {
         assert_eq!(st, EvidenceStatus::Failed, "{msg}");
     }
 
+    // ---- one test per refusal, each killed by switching that refusal off (see the PR body) ------
+
+    use tar::EntryType;
+
+    /// `(full path, type, link name, bytes)`.
+    type Raw<'a> = (&'a str, EntryType, &'a str, &'a [u8]);
+
+    /// A `.crate` whose header name bytes are written directly: `Header::set_path` refuses `..` and
+    /// absolute paths, and a hostile tarball does not use it.
+    fn raw_crate(entries: &[Raw<'_>]) -> Vec<u8> {
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut b = tar::Builder::new(gz);
+        for (name, ty, link, data) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(*ty);
+            h.set_mode(0o644);
+            h.set_size(data.len() as u64);
+            h.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name.as_bytes());
+            if !link.is_empty() {
+                h.set_link_name(link).unwrap();
+            }
+            h.set_cksum();
+            b.append(&h, *data).unwrap();
+        }
+        b.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// The good members plus `extra`, as problems.
+    fn problems_with(extra: &[Raw<'_>]) -> Vec<String> {
+        let good = good();
+        let names: Vec<String> = good.iter().map(|(p, _)| format!("widget-0.2.0/{p}")).collect();
+        let mut raw: Vec<Raw<'_>> = Vec::new();
+        for (i, (_, d)) in good.iter().enumerate() {
+            raw.push((names[i].as_str(), EntryType::Regular, "", d.as_slice()));
+        }
+        raw.extend_from_slice(extra);
+        inspect_crate(&raw_crate(&raw), &expected())
+    }
+
+    fn has(p: &[String], what: &str) -> bool {
+        p.iter().any(|x| x.contains(what))
+    }
+
+    #[test]
+    fn refusal_1_absolute_dotdot_and_backslash_paths() {
+        for name in [
+            "widget-0.2.0/../evil.rs",
+            "/etc/cron.d/evil",
+            "widget-0.2.0\\evil.rs",
+        ] {
+            let p = problems_with(&[(name, EntryType::Regular, "", b"x")]);
+            assert!(has(&p, "absolute, `..` or backslash path"), "{name}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn refusal_2_duplicate_members() {
+        let p = problems_with(&[("widget-0.2.0/src/lib.rs", EntryType::Regular, "", b"second")]);
+        assert!(has(&p, "duplicate member"), "{p:?}");
+    }
+
+    #[test]
+    fn refusal_3_links_devices_and_fifos() {
+        for (ty, link) in [
+            (EntryType::Symlink, "/etc/passwd"),
+            (EntryType::Link, "src/lib.rs"),
+            (EntryType::Char, ""),
+            (EntryType::Block, ""),
+            (EntryType::Fifo, ""),
+        ] {
+            let p = problems_with(&[("widget-0.2.0/src/odd", ty, link, b"")]);
+            assert!(has(&p, "not a regular file or directory"), "{ty:?}: {p:?}");
+        }
+    }
+
+    #[test]
+    fn refusal_4_forbidden_directories() {
+        for name in [
+            "widget-0.2.0/.git/config",
+            "widget-0.2.0/target/debug/x",
+            "widget-0.2.0/node_modules/x/index.js",
+        ] {
+            let p = problems_with(&[(name, EntryType::Regular, "", b"x")]);
+            assert!(has(&p, "forbidden directory"), "{name}: {p:?}");
+        }
+        // The directory entry itself, not only a file below it.
+        let p = problems_with(&[("widget-0.2.0/.git/", EntryType::Directory, "", b"")]);
+        assert!(has(&p, "forbidden directory"), "{p:?}");
+    }
+
+    #[test]
+    fn refusal_5_packaged_manifest_names_another_package() {
+        let mut m = good();
+        m[0].1 = manifest("0.2.0").replace("widget", "gadget").into_bytes();
+        let p = inspect_crate(&build("0.2.0", &m), &expected());
+        assert!(has(&p, "package name Some(\"gadget\")"), "{p:?}");
+    }
+
+    #[test]
+    fn refusal_5b_the_tarball_directory_names_another_package() {
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut b = tar::Builder::new(gz);
+        for (path, data) in good() {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, format!("gadget-0.2.0/{path}"), data.as_slice())
+                .unwrap();
+        }
+        let bytes = b.into_inner().unwrap().finish().unwrap();
+        let p = inspect_crate(&bytes, &expected());
+        assert!(has(&p, "the tarball is `gadget-0.2.0`"), "{p:?}");
+    }
+
+    #[test]
+    fn refusal_6_key_and_secret_file_names() {
+        for name in [
+            "server.pem",
+            "tls.key",
+            "id_rsa",
+            "id_ed25519",
+            "id_ecdsa",
+            "id_rsa.pub.bak",
+            ".env.production",
+            "deep/dir/id_ed25519",
+        ] {
+            let full = format!("widget-0.2.0/{name}");
+            let p = problems_with(&[(full.as_str(), EntryType::Regular, "", b"x")]);
+            assert!(has(&p, "forbidden file name"), "{name}: {p:?}");
+        }
+        // Control: a look-alike is fine.
+        let p = problems_with(&[("widget-0.2.0/keyboard.rs", EntryType::Regular, "", b"x")]);
+        assert!(!has(&p, "forbidden file name"), "{p:?}");
+    }
+
+    #[test]
+    fn refusal_7_github_tokens() {
+        let classic = format!("t = \"ghs_{}\"\n", "A".repeat(36));
+        let fine_grained = format!("t = \"github_pat_{}\"\n", "B".repeat(45));
+        for (n, body) in [("a.txt", classic), ("b.txt", fine_grained)] {
+            let full = format!("widget-0.2.0/{n}");
+            let p = problems_with(&[(full.as_str(), EntryType::Regular, "", body.as_bytes())]);
+            assert!(has(&p, "GitHub token"), "{n}: {p:?}");
+        }
+        // Control: a short look-alike is not a token.
+        let p = problems_with(&[("widget-0.2.0/c.txt", EntryType::Regular, "", b"ghs_short")]);
+        assert!(!has(&p, "GitHub token"), "{p:?}");
+    }
+
     #[test]
     fn packages_with_publish_false_are_skipped_and_registry_lists_are_kept() {
         let meta = serde_json::json!({"packages": [
