@@ -1085,6 +1085,7 @@ async fn per_lease_cap_sheds_one_lease_and_leaves_the_others_alone() {
         harness(Limits {
             max_in_flight: 8,
             max_per_lease: 1,
+            max_pre_auth: 16,
             ..Limits::default()
         })
         .await,
