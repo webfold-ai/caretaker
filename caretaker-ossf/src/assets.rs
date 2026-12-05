@@ -121,12 +121,21 @@ pub fn unrendered_placeholders(text: &str) -> Vec<String> {
     while let Some(off) = text[from..].find("{{") {
         let at = from + off;
         let after = &text[at + 2..];
+        // Whitespace after the braces is the usual GitHub spelling (`${{ CRATE_NAME }}`): skip it.
+        let lead = after.len() - after.trim_start().len();
+        let named = &after[lead..];
         let known = KNOWN_PLACEHOLDERS.iter().find(|n| {
-            after.starts_with(**n)
-                && !after[n.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            named.starts_with(**n)
+                && !named[n.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
         });
         if let Some(name) = known {
-            let mut end = at + 2 + name.len();
+            let mut end = at + 2 + lead + name.len();
+            // Whitespace before the closing braces belongs to it only when braces follow.
+            let tail = &text[end..];
+            let gap = tail.len() - tail.trim_start().len();
+            if tail[gap..].starts_with('}') {
+                end += gap;
+            }
             for _ in 0..2 {
                 if text[end..].starts_with('}') {
                     end += 1;
@@ -423,6 +432,18 @@ mod tests {
                 "{v:?}: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_known_name_without_closing_braces_does_not_swallow_following_text() {
+        assert_eq!(
+            unrendered_placeholders("x {{ CRATE_NAME and more"),
+            ["{{ CRATE_NAME"]
+        );
+        assert_eq!(
+            unrendered_placeholders("x ${{ CRATE_NAME }} y"),
+            ["${{ CRATE_NAME }}"]
+        );
     }
 
     #[test]
