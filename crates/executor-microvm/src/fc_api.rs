@@ -44,7 +44,7 @@ async fn call(sock: &Path, method: &str, path: &str, body: &serde_json::Value) -
 }
 
 /// Configure and start a guest from `<img>/{vmlinux,rootfs.squashfs|rootfs.ext4[,cache.img]}`. No NIC.
-pub async fn cold_boot(api: &Path, img: &Path, vsock: &Path, vcpu: u8, mem_mib: u32) -> Result<(), String> {
+pub async fn cold_boot(api: &Path, img: &Path, vsock: &Path, vcpu: u8, mem_mib: u32, home: Option<&Path>) -> Result<(), String> {
     use serde_json::json;
     call(api, "PUT", "/machine-config", &json!({"vcpu_count": vcpu, "mem_size_mib": mem_mib})).await?;
     call(api, "PUT", "/boot-source", &json!({"kernel_image_path": img.join("vmlinux"), "boot_args": BOOT_ARGS})).await?;
@@ -54,6 +54,9 @@ pub async fn cold_boot(api: &Path, img: &Path, vsock: &Path, vcpu: u8, mem_mib: 
     let cache = img.join("cache.img");
     if cache.is_file() {
         call(api, "PUT", "/drives/cache", &json!({"drive_id": "cache", "path_on_host": cache, "is_root_device": false, "is_read_only": true})).await?;
+    }
+    if let Some(h) = home {
+        call(api, "PUT", "/drives/home", &json!({"drive_id": "home", "path_on_host": h, "is_root_device": false, "is_read_only": false})).await?;
     }
     call(api, "PUT", "/vsock", &json!({"guest_cid": 3, "uds_path": vsock})).await?;
     call(api, "PUT", "/actions", &json!({"action_type": "InstanceStart"})).await

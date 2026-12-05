@@ -40,6 +40,8 @@ pub struct MicrovmConfig {
     pub vcpu: u8,
     pub mem_mib: u32,
     pub ready_timeout: Duration,
+    /// Personal persistent worker volume (ext4, 0600) attached as drive_id `home`; the guest mounts it. `None` = no home drive.
+    pub home_img: Option<PathBuf>,
     pub admission: Admission,
 }
 
@@ -55,13 +57,14 @@ impl Default for MicrovmConfig {
             vcpu: 2,
             mem_mib: 2048,
             ready_timeout: Duration::from_secs(60),
+            home_img: None,
             admission: Admission { min_mem_mb: 6144, min_disk_mb: 20480, disk_path: root.into(), lock_wait: Duration::from_secs(3600) },
         }
     }
 }
 
 impl MicrovmConfig {
-    /// Defaults overridden by `LORE_MICROVM_{FIRECRACKER,IMAGES_DIR,SNAP_DIR,RUN_DIR,LOCK,VCPU,MEM_MIB,MIN_MEM_MB,MIN_DISK_MB}`.
+    /// Defaults overridden by `LORE_MICROVM_{FIRECRACKER,IMAGES_DIR,SNAP_DIR,RUN_DIR,LOCK,HOME_IMG,VCPU,MEM_MIB,MIN_MEM_MB,MIN_DISK_MB}`.
     #[must_use]
     pub fn from_env() -> Self {
         let mut c = Self::default();
@@ -72,6 +75,7 @@ impl MicrovmConfig {
         if let Some(v) = var("RUN_DIR") { c.run_dir = v.into(); }
         if let Some(v) = var("LOCK") { c.lock_path = v.into(); }
         if let Some(v) = var("VCPU").and_then(|v| v.parse().ok()) { c.vcpu = v; }
+        if let Some(v) = var("HOME_IMG") { c.home_img = Some(v.into()); }
         if let Some(v) = var("MEM_MIB").and_then(|v| v.parse().ok()) { c.mem_mib = v; }
         if let Some(v) = var("MIN_MEM_MB").and_then(|v| v.parse().ok()) { c.admission.min_mem_mb = v; }
         if let Some(v) = var("MIN_DISK_MB").and_then(|v| v.parse().ok()) { c.admission.min_disk_mb = v; }
@@ -162,7 +166,7 @@ impl MicrovmExecutor {
                 }
                 None => {
                     let img = self.cfg.images_dir.join(&job.image);
-                    fc_api::cold_boot(&api, &img, &vsock, self.cfg.vcpu, self.cfg.mem_mib).await?;
+                    fc_api::cold_boot(&api, &img, &vsock, self.cfg.vcpu, self.cfg.mem_mib, self.cfg.home_img.as_deref()).await?;
                 }
             }
             agent::wait_ready(&vsock, self.cfg.ready_timeout).await
