@@ -245,3 +245,56 @@ pub fn rust_service_files(identity: &RepoIdentity) -> Result<Vec<FileWrite>, Oss
     }
     Ok(files)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    const SUBS: [(&str, &str); 2] = [("CRATE_NAME", "widget"), ("REPO_PATH", "org/widget")];
+
+    #[test]
+    fn render_substitutes_known_names_including_adjacent_ones() {
+        let out = render("a {{CRATE_NAME}}{{REPO_PATH}} b {{CRATE_NAME}}", &SUBS, "p").unwrap();
+        assert_eq!(out, "a widgetorg/widget b widget");
+    }
+
+    #[test]
+    fn render_refuses_an_unknown_name_and_names_it() {
+        let err = render("x {{NOPE}} y", &SUBS, "f.yml").unwrap_err();
+        assert!(
+            matches!(&err, OssfError::UnresolvedPlaceholder { placeholder, path }
+                if placeholder == "{{NOPE}}" && path == "f.yml"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn render_leaves_github_expressions_alone() {
+        let t = "run: echo ${{ github.ref_name }} ${{CRATE_NAME}}";
+        // `${{CRATE_NAME}}` is a GitHub expression, not our placeholder: kept as is, not an error.
+        assert_eq!(render(t, &SUBS, "p").unwrap(), t);
+    }
+
+    #[test]
+    fn render_never_rescans_a_substituted_value() {
+        // A value that spells another placeholder is not expanded a second time; it is left over
+        // and refused (validate() refuses it earlier, this is the second line of defence).
+        let subs = [("CRATE_NAME", "{{REPO_PATH}}"), ("REPO_PATH", "org/widget")];
+        let err = render("{{CRATE_NAME}}", &subs, "p").unwrap_err();
+        assert!(matches!(err, OssfError::UnresolvedPlaceholder { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn detector_finds_every_placeholder_in_order_and_skips_dollar_expressions() {
+        assert_eq!(unrendered_placeholders("{{A}}"), ["{{A}}"]);
+        assert_eq!(
+            unrendered_placeholders("x{{A}}{{B}} {{ c }}"),
+            ["{{A}}", "{{B}}", "{{ c }}"]
+        );
+        assert_eq!(unrendered_placeholders("${{ x }} a${{B}} {{C}}"), ["{{C}}"]);
+        assert!(unrendered_placeholders("nothing here").is_empty());
+        // An unterminated `{{` is not a placeholder and must not panic or loop.
+        assert!(unrendered_placeholders("a {{ never closed").is_empty());
+    }
+}

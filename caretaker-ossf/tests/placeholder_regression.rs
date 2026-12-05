@@ -113,3 +113,75 @@ fn a_template_with_a_placeholder_cannot_be_copied_raw_under_a_live_name() {
         "placeholder-bearing templates under live names: {live:?}"
     );
 }
+
+// ---- validate(): one test per rule, each killed by switching that rule off ----------------------
+
+fn with(f: impl FnOnce(&mut RepoIdentity)) -> RepoIdentity {
+    let mut id = identity();
+    f(&mut id);
+    id
+}
+
+#[test]
+fn every_identity_field_refuses_an_opening_or_closing_brace_pair() {
+    for (field, bad) in [
+        ("repo_path", with(|i| i.repo_path = "o/{{X}}".to_owned())),
+        ("crate_name", with(|i| i.crate_name = "a{{X}}".to_owned())),
+        ("import_entry", with(|i| i.import_entry = "a::{{X}}".to_owned())),
+        (
+            "code_owners",
+            with(|i| i.code_owners = "@a/b @c/d {{X}}".to_owned()),
+        ),
+        ("repo_path", with(|i| i.repo_path = "o/x}}".to_owned())),
+        ("import_entry", with(|i| i.import_entry = "a::b}}".to_owned())),
+    ] {
+        assert!(rust_service_files(&bad).is_err(), "{field}: {bad:?} was accepted");
+    }
+}
+
+#[test]
+fn repo_path_must_be_owner_slash_repo() {
+    for p in ["widget", "a/b/c", "/b", "a/", "a b/c", "a/b c", ""] {
+        let id = with(|i| i.repo_path = p.to_owned());
+        assert!(rust_service_files(&id).is_err(), "repo_path {p:?} was accepted");
+    }
+}
+
+#[test]
+fn crate_name_is_non_empty_and_limited_to_cargo_safe_characters() {
+    for n in ["", "a b", "a/b", "wïdget", "a.b", "a;rm"] {
+        let id = with(|i| i.crate_name = n.to_owned());
+        assert!(rust_service_files(&id).is_err(), "crate_name {n:?} was accepted");
+    }
+    for n in ["a", "a-b", "a_b", "A9-z_0"] {
+        let id = with(|i| i.crate_name = n.to_owned());
+        assert!(rust_service_files(&id).is_ok(), "crate_name {n:?} was refused");
+    }
+}
+
+#[test]
+fn validate_itself_names_the_field_and_the_placeholder_rule() {
+    // Not via rust_service_files(): the renderer's own leftover scan and the character-set rule
+    // would catch some of these later, which hides a validate() that stopped checking.
+    for (field, id) in [
+        ("repo_path", with(|i| i.repo_path = "o/{{X}}".to_owned())),
+        ("crate_name", with(|i| i.crate_name = "a{{X}}".to_owned())),
+        ("import_entry", with(|i| i.import_entry = "a::{{X}}".to_owned())),
+        (
+            "code_owners",
+            with(|i| i.code_owners = "@a/b @c/d {{X}}".to_owned()),
+        ),
+        // Only an opening or only a closing pair, no complete placeholder.
+        ("import_entry", with(|i| i.import_entry = "a::{{open".to_owned())),
+        ("import_entry", with(|i| i.import_entry = "close}}::a".to_owned())),
+    ] {
+        match id.validate() {
+            Err(caretaker_ossf::OssfError::InvalidIdentity { field: f, reason }) => {
+                assert_eq!(f, field);
+                assert!(reason.contains("placeholder"), "{field}: {reason}");
+            }
+            other => panic!("{field}: expected InvalidIdentity about a placeholder, got {other:?}"),
+        }
+    }
+    assert!(identity().validate().is_ok());
+}
