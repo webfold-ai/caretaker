@@ -365,6 +365,67 @@ mod tests {
     }
 
     #[test]
+    fn spaced_known_names_after_a_dollar_are_ours_and_unrendered() {
+        // The spaced spelling is the usual GitHub style the templates themselves use, so a known
+        // name inside it must not be a way past the detector. Whitespace after the braces and
+        // before the closing braces is skipped; one or two dollars do not excuse it.
+        for t in [
+            "${{ CRATE_NAME }}",
+            "$${{ CRATE_NAME }}",
+            "${{  REPO_PATH  }}",
+            "${{\tCRATE_NAME}}",
+            "${{\nCRATE_NAME}}",
+        ] {
+            let found = unrendered_placeholders(&format!("a {t} b"));
+            assert_eq!(found, [t], "detector on {t:?}");
+            let err = render(&format!("a {t} b"), &SUBS, "f.yml").unwrap_err();
+            assert!(
+                matches!(err, OssfError::UnresolvedPlaceholder { .. }),
+                "{t:?}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn github_contexts_that_merely_mention_a_known_name_stay_alone() {
+        for t in [
+            "${{ github.ref }}",
+            "${{ matrix.CRATE_NAME }}",
+            "${{ env.CRATE_NAME }}",
+            "${{ secrets.CODE_OWNERS }}",
+            "${{CRATE_NAME_X}}",
+            "${{ CRATE_NAME_X }}",
+        ] {
+            assert!(unrendered_placeholders(t).is_empty(), "{t} was flagged");
+            assert_eq!(render(t, &SUBS, "p").unwrap(), t, "{t} was changed");
+        }
+    }
+
+    #[test]
+    fn identifier_boundary_includes_the_underscore() {
+        // `CRATE_NAME_X` is not `CRATE_NAME`: unknown, so flagged as an unknown complete placeholder
+        // (no dollar), left alone after a dollar. Not the known name followed by `_X}}`.
+        assert_eq!(unrendered_placeholders("{{CRATE_NAME_X}}"), ["{{CRATE_NAME_X}}"]);
+        let err = render("{{CRATE_NAME_X}}", &SUBS, "p").unwrap_err();
+        assert!(
+            matches!(&err, OssfError::UnresolvedPlaceholder { placeholder, .. } if placeholder == "{{CRATE_NAME_X}}"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn render_refuses_a_value_that_carries_only_one_half_of_a_brace_pair() {
+        for v in ["a{{b", "a}}b", "{{", "}}"] {
+            let subs = [("CRATE_NAME", v)];
+            let err = render("x {{CRATE_NAME}} y", &subs, "p").unwrap_err();
+            assert!(
+                matches!(err, OssfError::UnresolvedPlaceholder { .. }),
+                "{v:?}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn known_placeholder_list_matches_what_is_substituted() {
         let id = RepoIdentity::new("o/r", "c", "a::b", "@a/b @c/d");
         let mut subs: Vec<&str> = id.substitutions().iter().map(|(n, _)| *n).collect();
