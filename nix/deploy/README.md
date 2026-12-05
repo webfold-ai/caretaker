@@ -1,71 +1,81 @@
 # Managed Freighter deployment: build, copy, run, prove
 
-This directory builds the repo's own `nix/package.nix` with Crane on pinned nixpkgs / crane / rust-overlay, runs the unit that
-`nix/module.nix` defines on a host that is **not** NixOS, and records a staging proof. Everything here was executed once for
-item 182 (mini1 CT595 + mini2 build host, 2026-12-06); the sections "Proven" and "Not proven" are exact.
+This directory builds the repo's own `nix/package.nix` with Crane on pinned nixpkgs / crane / rust-overlay, renders and runs the
+unit that `nix/module.nix` defines on a host that is **not** NixOS, and records a staging proof with self-minted authentication.
+Host names, paths and credentials are parameters (environment variables with generic defaults); nothing here names a deployment.
 
 ## Files
 | File | Purpose |
 | --- | --- |
-| `flake.nix`, `flake.lock` | Packages `freighter` (module features `filesystem-index-backend` + `cloudflare-auth-backend`) and `freighter-proof` (same source, `filesystem-auth-backend`, **self-minted proof only**), plus `lib.unitDefinition` (the module evaluated alone). |
-| `build.sh` | `nix build` of either package, prints the store path. |
-| `copy-closure.sh` | Read-only `/nix/store` tar-pipe of the runtime closure into a container that has no Nix. |
-| `unit-from-module.sh` | Renders the module's systemd unit from `nix eval` (needs `jq`). |
-| `credential-unit.service` | Stand-in for the managed "credential unit" the module requires (copies the rendered 0600 YAML to `/run`). |
-| `proof-staging.sh` | Staging proof with **self-minted auth**; refuses to run against a production-promoted configuration. |
+| `flake.nix`, `flake.lock` | Packages `freighter` (the module's features: `filesystem-index-backend` + `cloudflare-auth-backend`) and `freighter-proof` (same source, `filesystem-auth-backend`, **self-minted proof only**); `lib.unitDefinition` (the module evaluated alone); `lib.cargoLockSha`. |
+| `vendor.sh` | Makes the vendor directory (see below) and records the `Cargo.lock` hash in it. |
+| `build.sh` | Builds a package and prints a build receipt (store path, binary sha256, `Cargo.lock` sha256, `nix hash path` of the vendor directory). |
+| `copy-closure.sh` | Copies a package's runtime closure into a host without Nix as a tar pipe. |
+| `unit-from-module.sh` | Renders the module's systemd unit from `nix eval`; fails on any non-scalar value or unrendered attribute. |
+| `credential-unit.service` | Stand-in for the managed "credential unit" the module requires. |
+| `proof-staging.sh`, `lib.sh`, `classify-cfg.awk`, `test-guard.sh` | The staging proof, its configuration classifier (the guard) and the guard's tests. |
 
-## Pins and credentials
-`flake.lock` pins only public inputs: nixpkgs `nixos-26.05` (c56a87d8), crane `v0.24.0` (32daa78a), rust-overlay (51c6dc40), rustc 1.99.0.
-It was produced with `nix flake lock` on a host with **no GitHub credentials** and resolves there; re-check with
-`nix flake metadata` (add `--no-update-lock-file` to fail on drift).
+## Pins and the private dependency
+`flake.lock` pins only public inputs: nixpkgs `nixos-26.05` (c56a87d8), crane `v0.24.0` (32daa78a), rust-overlay (51c6dc40); rustc 1.99.0.
+It was made with `nix flake lock` on a host with no GitHub credentials and resolves there.
 
-## The private dependency (Tasmanian-Cloud/lore)
-`Cargo.lock` has one private git source. The Nix daemon has no credential, so the flake does not fetch it. Supply it as a
-`cargo vendor` directory made on a host that does have GitHub access (the build box, or a CT with the forwarded agent):
-
+`Cargo.lock` records a private git dependency that the Nix daemon cannot fetch. It is supplied as a vendor directory:
 ```sh
-CARGO_NET_GIT_FETCH_WITH_CLI=true cargo vendor --locked vendor      # download only; run where the credentials are
-tar -C <dir> -c vendor | ssh <nix-host> 'tar -C /srv/freighter-src -x'   # pipe it; do not build where you vendor
-export FREIGHTER_VENDOR_DIR=/srv/freighter-src/vendor
+nix/deploy/vendor.sh <repo-root> <new-vendor-dir>      # on a host with access to every Cargo.lock source; download only
+# pipe/copy the directory to the Nix host; then build with FREIGHTER_VENDOR_DIR=<dir> (impure)
 ```
-
-`flake.nix` reads `FREIGHTER_VENDOR_DIR` (so builds need `--impure`; `build.sh` passes it) and writes the matching
-source-replacement `config.toml` for Crane's `cargoVendorDir`. If the lore rev in `Cargo.lock` changes, update the `rev` in `flake.nix`'s `vendored` block.
+`flake.nix` reads `FREIGHTER_VENDOR_DIR`, generates the git source-replacement config **from `Cargo.lock`** (url and rev are not written a second time),
+and checks the directory against the checkout it is building: it must carry `.cargo-lock.sha256` equal to the sha256 of this `Cargo.lock`, and must contain a
+directory for every locked package, otherwise evaluation fails. `build.sh` prints `nix hash path` of the vendor directory in the receipt. The check binds the
+directory to the `Cargo.lock` (and therefore the locked rev) as recorded by `vendor.sh`; it does not re-derive the git revision from the directory contents.
 
 ## Commands
 ```sh
-# 1. build (on the Nix host)
-FREIGHTER_VENDOR_DIR=/srv/freighter-src/vendor nix/deploy/build.sh freighter         # module package
-FREIGHTER_VENDOR_DIR=/srv/freighter-src/vendor nix/deploy/build.sh freighter-proof   # proof package (never production)
-# on a host without git: FLAKE_REF="tarball+file:///path/repo.tar.gz?dir=nix/deploy" nix/deploy/build.sh freighter
+# build (on the Nix host); FREIGHTER_NIX_WRAPPER = command taking nix's arguments (default `nix`), FLAKE_REF overrides the checkout reference
+FREIGHTER_VENDOR_DIR=<dir> nix/deploy/build.sh freighter          # module package
+FREIGHTER_VENDOR_DIR=<dir> nix/deploy/build.sh freighter-proof    # proof package, never for a promoted environment
 
-# 2. copy the closure into a container without Nix (read-only store, no Nix install)
-nix/deploy/copy-closure.sh /nix/store/<hash>-freighter-2.0.1 ssh root@<host> pct exec <CT> -- tar -C / -x
+# copy the closure into a host without Nix (plain tree; see copy-closure.sh)
+nix/deploy/copy-closure.sh /nix/store/<hash>-freighter-2.0.1 ssh root@<host> tar -C / -x
 
-# 3. render the module's unit and the credential unit on the container
-nix/deploy/unit-from-module.sh | ssh root@<host> 'pct exec <CT> -- sh -c "cat > /etc/systemd/system/webfold-freighter.service"'
-install -m 0644 nix/deploy/credential-unit.service /etc/systemd/system/freighter-credential.service   # on the container
-# render /etc/freighter/nix-staging.yaml (0600, never printed), then:
+# on the registry host: render the module's unit, install the credential unit, render the YAML (0600, never printed), start
+nix/deploy/unit-from-module.sh > /etc/systemd/system/webfold-freighter.service        # needs nix + jq where it runs
+install -m 0644 nix/deploy/credential-unit.service /etc/systemd/system/freighter-credential.service
 systemctl daemon-reload && systemctl enable --now freighter-credential webfold-freighter
 
-# 4. staging proof, self-minted auth (NOT Cloudflare Access)
-FREIGHTER_PROOF_SELF_MINTED_AUTH=yes PROOF_BIN=/nix/store/<proof-hash>-freighter-2.0.1/bin/freighter \
-  PLAIN_BIN=/opt/freighter/releases/<previous>/freighter nix/deploy/proof-staging.sh
+# staging proof, self-minted auth (NOT Cloudflare Access); see the header of proof-staging.sh for the layout and every variable
+FREIGHTER_PROOF_SELF_MINTED_AUTH=yes PROOF_BIN=<proof package>/bin/freighter PLAIN_BIN=<previous binary> nix/deploy/proof-staging.sh
+bash nix/deploy/test-guard.sh                                       # the guard's tests
 ```
-Run `nix` through your host's queueing wrapper if builds share a machine (on mini2: `NIX=/usr/local/bin/m1-nix`).
 
-## Proven (2026-12-06, source e1b9383, tests/results in the item 182 report)
-- The package builds under Crane with the module's exact features (Crane's check phase ran).
-- `nix/module.nix` evaluates; its unit (ExecStart = the store path, `LoadCredential`, `DynamicUser`, `StateDirectory`,
-  `ProtectSystem=strict`, empty `CapabilityBoundingSet`) was rendered from that evaluation and ran from the store path on Debian systemd.
-- With the **self-minted** proof package: authenticated `cargo publish` of a synthetic crate, resolve, download; refusal of the
-  other environment's token (publish, index, download) and of no token; restart durability of the registry and of the S3 backend plus registry; rollback to the previous plain build and forward again.
+## The proof script's guards
+`proof-staging.sh` changes nothing unless: `FREIGHTER_PROOF_SELF_MINTED_AUTH=yes`; the production-promoted marker (`$FREIGHTER_CONF_DIR/PRODUCTION-PROMOTED`) is absent
+(file **or** symlink, dangling included); and each configuration file it would rewrite is absent or **positively** classified by `classify-cfg.awk` as the exact
+placeholder configuration for its environment or as a proof configuration it wrote itself. Anything else is refused, including: a real or look-alike team URL
+(a prefix match is not accepted), a quoted key, a space before the colon, an indented or duplicated key, audience/publisher keys without a team URL, the
+open-access key, an unparsable value, CRLF endings, a symlink. Past the guards it runs with `set -e`, asserts each expected result and exits non-zero on any failure.
+Limits: the classifier understands top-level `key: value` lines; flow-style documents, anchors or multi-line scalars for the watched keys are refused, not interpreted.
+
+## Results, by artefact (source: freighter main e1b9383 plus this directory)
+Store paths and binary hashes identify what each result belongs to.
+
+**This flake** (the artefact in this pull request):
+- Module package `4a1wjkki3280d3nc77lblam2997bspjw-freighter-2.0.1`, binary sha256 `af6cd296eb0b7769ccd046538b65041477f7412026088314d109a35fe6bf7871`;
+  proof package `8zbfd16cq1n2iq2ypw21rlqjv1721vha-freighter-2.0.1`, sha256 `4e98bd4dd8bb56c79c4b32d7c6ff20fe14bb2db21f8d06a467ea1c8e6102ceb4`.
+  Both built by `build.sh` (Crane's check phase ran), receipt: `Cargo.lock` sha256 `25ad7de5…ec2`, vendor directory `nix hash path` `sha256-7Dik7Ye3hoJ9wowiGnpZ243Wi3Up98UwzdG0LFkaR+E=`, Nix 2.35.6.
+- Vendor checks, negative controls: no marker, wrong marker and a directory lacking locked packages each fail evaluation; no `FREIGHTER_VENDOR_DIR` fails; the real directory evaluates.
+- `copy-closure.sh` copied both closures to a host without Nix; the binaries' hashes there match.
+- `unit-from-module.sh` rendered the unit from this flake's `lib.unitDefinition` (ExecStart is the module package's store path). Negative controls: an array-valued option, an unrendered attribute and a null each make it fail.
+- The unit ran from the store path with `LoadCredential`: active, listening on loopback, unauthenticated index/download refused (401), `/healthcheck` 500 with placeholder Cloudflare values (expected).
+- `test-guard.sh`: all variants pass; `proof-staging.sh` refused a dangling-symlink marker, a look-alike team URL (file untouched), keys without a team URL, and a missing opt-in.
+- `proof-staging.sh` run once on the proof package: healthcheck 200 on both environments; publish, `cargo fetch` resolve + download, direct download 200; the other environment's token refused for publish (401), index and download; no token 401; downloads still 200 after a registry restart and after a backend + registry restart; rollback to the previous plain binary and forward again each read back by process, executable path and listeners; configurations restored to the placeholder classification.
+
+**Earlier build from the precursor flake** (inline scripts, not in this repository; module `53hmvsmr6si4mp0xd2wxmadifzdp5fy6-freighter-2.0.1` sha256 `973bfa00…e056`, proof `sn794ssgsgivj3kikx3c5d12j9dp3jgs-freighter-2.0.1` sha256 `d61bd084…a7f9`): the first run of the same steps by hand. Superseded by the results above.
 
 ## Not proven
-- **The module was evaluated with a stub `systemd.services` option, not activated on a NixOS host.** Crane/systemd semantics ran under Debian systemd.
-- **The production Cloudflare Access path.** The module's backend verifies Cloudflare Access JWTs; with placeholder `auth_team_base_url`,
-  `auth_audience`, `auth_publish_access_ids` the service starts, refuses unauthenticated index/download (401), and `/healthcheck`
-  returns 500 (the team's keys cannot be fetched). Per environment these four owner-held values are needed: `auth_team_base_url`,
-  `auth_audience`, `auth_publish_access_ids` and the publisher's Access JWT. Promotion, rollback rehearsal with real values and a real-token publish/resolve/download are not done.
-- The self-minted proof says nothing about production authentication. `proof-staging.sh` refuses to run if `/etc/freighter/PRODUCTION-PROMOTED` exists or a YAML carries a non-placeholder Cloudflare team URL.
-- Freighter's own unit tests were not run outside Crane's check phase; no CI covers this directory.
+- **The module was evaluated with a stub `systemd.services` option, not activated on a NixOS host.** Crane builds and systemd semantics ran on a non-NixOS build host and a Debian systemd host.
+- **The production Cloudflare Access path.** With placeholder `auth_team_base_url`, `auth_audience`, `auth_publish_access_ids` the service starts and refuses unauthenticated requests, but `/healthcheck` fails (the team's keys cannot be fetched). Per environment these four owner-held values are needed: `auth_team_base_url`, `auth_audience`, `auth_publish_access_ids` and the publisher's Access JWT. Promotion, a real-token publish/resolve/download and a rollback rehearsal with real values are not done. The self-minted proof says nothing about production authentication.
+- `vendor.sh` was not run in this form: the vendor directory used had been made earlier with the same `cargo vendor --locked` command and its `.cargo-lock.sha256` was written with `sha256sum Cargo.lock`, which is what `vendor.sh` does.
+- The default `git+file` flake reference of `build.sh` was not exercised (the checkout was built through a tarball flake reference).
+- `copy-closure.sh` produces a plain directory tree under `/nix/store` (store modes 0444/0555, nothing registered or verified), not a read-only Nix store.
+- Freighter's own unit tests ran only inside Crane's check phase; no CI covers this directory.

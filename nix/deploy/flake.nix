@@ -1,8 +1,12 @@
 # Managed Freighter deployment build: the repo's own nix/package.nix and nix/module.nix on pinned nixpkgs / crane / rust-overlay.
 #
-# The only private dependency is a git crate (Tasmanian-Cloud/lore). The Nix daemon holds no GitHub credential, so that
-# source is supplied as a directory produced by `cargo vendor --locked` on a host that has GitHub access
-# (see README.md). Its path is read from FREIGHTER_VENDOR_DIR, which makes evaluation impure: build with `--impure`.
+# Private git dependencies recorded in Cargo.lock are not fetched by Nix (the Nix daemon holds no credential). They are supplied
+# as a directory produced by `cargo vendor --locked` on a host that has access (see vendor.sh and README.md); its path is read from
+# FREIGHTER_VENDOR_DIR, which makes evaluation impure: build with `--impure`.
+#
+# The vendor directory is bound to this checkout's Cargo.lock: vendor.sh records the Cargo.lock sha256 in the directory, this flake
+# refuses a directory whose record differs from the Cargo.lock it is building, and refuses one that lacks a locked package.
+# The git source-replacement stanzas below are generated from Cargo.lock, so no revision is written twice.
 # flake.lock pins only public inputs and resolves without credentials.
 {
   description = "Freighter private registry (managed deployment build)";
@@ -18,33 +22,68 @@
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; };
+      lib = pkgs.lib;
       baseLib = (crane.mkLib pkgs).overrideToolchain (p: p.rust-bin.stable."1.99.0".minimal);
+
+      cargoLockPath = ../../Cargo.lock;
+      cargoLock = builtins.fromTOML (builtins.readFile cargoLockPath);
+      cargoLockSha = builtins.hashFile "sha256" cargoLockPath;
+      lockedPackages = builtins.filter (p: p ? source) cargoLock.package;
+
+      # Git sources from Cargo.lock (single source of truth for url and rev): "git+<url>?rev=<rev>#<rev>".
+      gitSources = lib.unique (map (p: p.source) (builtins.filter (p: lib.hasPrefix "git+" p.source) lockedPackages));
+      gitStanza = source:
+        let
+          noFrag = builtins.head (lib.splitString "#" source);
+          parts = lib.splitString "?rev=" (lib.removePrefix "git+" noFrag);
+        in
+        if builtins.length parts != 2
+        then throw "unsupported git source in Cargo.lock (only ?rev= is handled): ${source}"
+        else ''
+          [source."${noFrag}"]
+          git = "${builtins.elemAt parts 0}"
+          rev = "${builtins.elemAt parts 1}"
+          replace-with = "vendored-sources"
+        '';
 
       vendorEnv = builtins.getEnv "FREIGHTER_VENDOR_DIR";
       vendorSrc =
         if vendorEnv == ""
-        then throw "set FREIGHTER_VENDOR_DIR to the output directory of `cargo vendor --locked` and build with --impure (see nix/deploy/README.md)"
+        then throw "set FREIGHTER_VENDOR_DIR to the directory made by vendor.sh (cargo vendor --locked) and build with --impure (see nix/deploy/README.md)"
         else builtins.path { path = vendorEnv; name = "freighter-vendor-src"; };
 
-      # `cargo vendor` source-replacement config for this repo's Cargo.lock (one private git source).
-      vendored = pkgs.runCommand "freighter-vendored-deps" { } ''
+      # The vendor directory must be the one made for THIS Cargo.lock.
+      recorded = vendorSrc + "/.cargo-lock.sha256";
+      vendorChecked =
+        if !(builtins.pathExists recorded)
+        then throw "vendor directory has no .cargo-lock.sha256: make it with nix/deploy/vendor.sh"
+        else if lib.removeSuffix "\n" (builtins.readFile recorded) != cargoLockSha
+        then throw "vendor directory was made for a different Cargo.lock (recorded ${lib.removeSuffix "\n" (builtins.readFile recorded)}, this checkout ${cargoLockSha}); re-run vendor.sh"
+        else
+          let
+            # cargo vendor names a crate directory `name`, or `name-version` when several versions are vendored
+            missing = builtins.filter
+              (p: !(builtins.pathExists (vendorSrc + "/${p.name}") || builtins.pathExists (vendorSrc + "/${p.name}-${p.version}")))
+              lockedPackages;
+          in
+          if missing != [ ]
+          then throw "vendor directory lacks locked packages: ${lib.concatMapStringsSep ", " (p: "${p.name} ${p.version}") missing}"
+          else vendorSrc;
+
+      vendored = pkgs.runCommand "freighter-vendored-deps" { passAsFile = [ "stanzas" ]; stanzas = lib.concatMapStrings gitStanza gitSources; } ''
         mkdir -p $out
-        cat > $out/config.toml <<EOT
-        [source.crates-io]
-        replace-with = "vendored-sources"
-
-        [source."git+https://github.com/Tasmanian-Cloud/lore.git?rev=4bffa76bc782a6ed7354111ac3e733db2aec50c9"]
-        git = "https://github.com/Tasmanian-Cloud/lore.git"
-        rev = "4bffa76bc782a6ed7354111ac3e733db2aec50c9"
-        replace-with = "vendored-sources"
-
-        [source.vendored-sources]
-        directory = "${vendorSrc}"
-        EOT
+        {
+          echo '[source.crates-io]'
+          echo 'replace-with = "vendored-sources"'
+          echo
+          cat "$stanzasPath"
+          echo '[source.vendored-sources]'
+          echo 'directory = "${vendorChecked}"'
+        } > $out/config.toml
       '';
-      withVendor = extra: lib: lib // {
-        buildPackage = a: lib.buildPackage (a // { cargoVendorDir = vendored; } // extra);
-        buildDepsOnly = a: lib.buildDepsOnly (a // { cargoVendorDir = vendored; } // extra);
+      withVendor = extra: l: l // {
+        buildPackage = a: l.buildPackage (a // { cargoVendorDir = vendored; } // extra);
+        buildDepsOnly = a: l.buildDepsOnly (a // { cargoVendorDir = vendored; } // extra);
       };
 
       freighter = pkgs.callPackage ../package.nix { craneLib = withVendor { } baseLib; };
@@ -59,10 +98,10 @@
 
       # nix/module.nix evaluated alone with a stub `systemd.services` option, so the unit it defines can be read out and
       # run on a host that is not NixOS (see unit-from-module.sh). This is NOT a NixOS activation.
-      unitDefinition = (pkgs.lib.evalModules {
+      unitDefinition = (lib.evalModules {
         modules = [
           ../module.nix
-          { options.systemd.services = pkgs.lib.mkOption { type = pkgs.lib.types.attrsOf pkgs.lib.types.anything; default = { }; }; }
+          { options.systemd.services = lib.mkOption { type = lib.types.attrsOf lib.types.anything; default = { }; }; }
           {
             config = {
               _module.args = { inherit pkgs; };
@@ -78,6 +117,6 @@
       }).config.systemd.services.webfold-freighter;
     in {
       packages.${system} = { default = freighter; inherit freighter freighter-proof; };
-      lib = { inherit unitDefinition; };
+      lib = { inherit unitDefinition cargoLockSha; };
     };
 }
