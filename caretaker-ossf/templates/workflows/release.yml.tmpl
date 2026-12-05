@@ -50,7 +50,7 @@ jobs:
             cosign sign-blob --yes \
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
               --certificate-identity-regexp \
-                "^https://github.com/{{REPO_PATH}}/\.github/workflows/release\.yml@refs/tags/${TAG_NAME//./\\.}$" \
+                "^https://github.com/{{REPO_PATH_RE}}/\.github/workflows/release\.yml@refs/tags/${TAG_NAME//./\\.}$" \
               --output-signature "${f}.sig" \
               --output-certificate "${f}.cert" \
               "$f"

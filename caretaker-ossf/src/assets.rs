@@ -91,8 +91,18 @@ impl RepoIdentity {
         }
         let mut parts = self.repo_path.split('/');
         let (owner, name, rest) = (parts.next(), parts.next(), parts.next());
-        let segment_ok =
-            |s: Option<&str>| s.is_some_and(|s| !s.is_empty() && !s.chars().any(char::is_whitespace));
+        // GitHub owner and repository names: [A-Za-z0-9_.-], never empty, never `.` or `..`. The
+        // value is spliced into a double-quoted bash argument that is also a regular expression, so
+        // nothing outside this set (dollar, backtick, pipe, quotes, `;`, backslash, bidi or
+        // zero-width characters) may reach it.
+        let segment_ok = |s: Option<&str>| {
+            s.is_some_and(|s| {
+                s != "."
+                    && s != ".."
+                    && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+                    && !s.is_empty()
+            })
+        };
         if !(segment_ok(owner) && segment_ok(name) && rest.is_none()) {
             return Err(bad("repo_path", "must be `owner/repo`"));
         }
@@ -124,6 +134,11 @@ impl RepoIdentity {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c))
         };
+        // Owners are separated by plain ASCII spaces: another Unicode space would join two handles
+        // into one token for GitHub.
+        if self.code_owners.chars().any(|c| c.is_whitespace() && c != ' ') {
+            return Err(bad("code_owners", "must be separated by ASCII spaces only"));
+        }
         if !self.code_owners.split_whitespace().all(owner_ok) {
             return Err(bad(
                 "code_owners",
@@ -265,7 +280,10 @@ pub fn rust_service_files(identity: &RepoIdentity) -> Result<Vec<FileWrite>, Oss
         return Err(OssfError::TooFewCodeOwners(owner_count as u32));
     }
     identity.validate()?;
-    let subs = identity.substitutions();
+    // `{{REPO_PATH_RE}}` is the repo path for a regular expression: the dot is a wildcard there.
+    let repo_re = identity.repo_path.replace('.', "\\.");
+    let mut subs = identity.substitutions().to_vec();
+    subs.push(("REPO_PATH_RE", repo_re.as_str()));
     let mut files = Vec::new();
     for (template_path, repo_path) in TEMPLATE_FILES.iter().copied() {
         let content = render(template_source(template_path), &subs, repo_path)?;

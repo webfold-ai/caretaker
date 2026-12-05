@@ -330,6 +330,8 @@ fn repo_path_segments_are_limited_to_the_github_charset() {
         "o/..",
         "./r",
         "o/r\u{a0}x",
+        "o/r\u{e9}",
+        "o/\u{ff52}",
     ] {
         let id = with(|i| i.repo_path = bad.to_owned());
         assert!(
