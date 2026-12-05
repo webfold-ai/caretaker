@@ -81,6 +81,7 @@ impl Default for MicrovmConfig {
                 build_charge_mb: 4096,
                 light_charge_mb: 1024,
                 max_build: 2,
+                budget_pct: 75,
                 lock_wait: Duration::from_secs(30),
                 queue_wait: Duration::ZERO,
             },
@@ -106,6 +107,7 @@ impl MicrovmConfig {
         if let Some(v) = var("WORK_SIZE_MB").and_then(|v| v.parse().ok()) { c.work_size_mb = v; }
         if let Some(v) = var("QUEUE_WAIT_S").and_then(|v| v.parse().ok()) { c.admission.queue_wait = Duration::from_secs(v); }
         if let Some(v) = var("CARETAKER_ADDR") { c.caretaker_addr = if v == "off" { None } else { Some(v) }; }
+        if let Some(v) = var("BUDGET_PCT").and_then(|v| v.parse().ok()) { c.admission.budget_pct = v; }
         if let Some(v) = var("MIN_MEM_MB").and_then(|v| v.parse().ok()) { c.admission.min_mem_mb = v; }
         if let Some(v) = var("MIN_DISK_MB").and_then(|v| v.parse().ok()) { c.admission.min_disk_mb = v; }
         c
@@ -201,6 +203,7 @@ impl MicrovmExecutor {
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| ExecutorError::PrepareFailed(format!("spawn {}: {e}", self.cfg.firecracker.display())))?;
+        if let Some(pid) = child.id() { lock.set_pid(pid); } // the slot now lives and dies with the VMM itself
         let mut vm = Vm { child, run: run.clone(), vsock: vsock.clone(), ready_ms: 0, restored: false, _lock: lock, bridge: None };
         // Listen for guest -> caretaker traffic BEFORE the guest can run (it may connect right after resume).
         if let Some(target) = &self.cfg.caretaker_addr {
@@ -364,7 +367,7 @@ mod tests {
     }
 }
 
-/// Lexical normalisation (`.` and `..` resolved without touching the filesystem), so `homes/x/../owner.img` cannot hide.
+/// Lexical normalisation (`.` and `..` resolved without touching the filesystem).
 fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
@@ -377,17 +380,52 @@ fn normalize(p: &Path) -> PathBuf {
     out
 }
 
-/// Is `p` the owner's personal home volume: anything under `<homes_root>/owner*` (after lexical and, if it exists,
-/// symlink resolution)?
+/// Absolute, `..`-free and symlink-resolved as far as the path exists (a missing tail is appended unresolved), so a
+/// relative path or a symlinked alias of `/srv` cannot hide. Relative paths resolve against the current directory.
+fn canon(p: &Path) -> PathBuf {
+    let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(p) };
+    let mut existing = normalize(&abs);
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        match existing.file_name() {
+            Some(f) => { tail.push(f.to_owned()); existing.pop(); }
+            None => break,
+        }
+    }
+    let mut c = std::fs::canonicalize(&existing).unwrap_or(existing);
+    for t in tail.iter().rev() { c.push(t); }
+    c
+}
+
+/// Is `p` the owner's personal home volume? True when, with BOTH sides canonicalised, it is under `<homes_root>/owner*`,
+/// or when it is the same file (device + inode) as any `owner*` image there, which catches hard links and bind-mounted
+/// aliases under another name. This guards against MISTAKES (a default, an env override, a copied path), not an
+/// adversary: a byte-for-byte copy is a different file, and root can always attach anything.
 #[must_use]
 pub fn is_owner_home(p: &Path, homes_root: &Path) -> bool {
-    let check = |q: &Path| q.strip_prefix(homes_root).ok().and_then(|r| r.components().next()).is_some_and(|c| c.as_os_str().to_string_lossy().starts_with("owner"));
-    check(&normalize(p)) || std::fs::canonicalize(p).map(|c| check(&c)).unwrap_or(false)
+    use std::os::unix::fs::MetadataExt;
+    let root = canon(homes_root);
+    let under_owner = |q: &Path| q.strip_prefix(&root).ok().and_then(|r| r.components().next()).is_some_and(|c| c.as_os_str().to_string_lossy().starts_with("owner"));
+    if under_owner(&canon(p)) || under_owner(&canon(&normalize(p))) {
+        return true;
+    }
+    let Ok(cand) = std::fs::metadata(p) else { return false };
+    let Ok(rd) = std::fs::read_dir(&root) else { return false };
+    rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("owner")).any(|e| {
+        std::fs::metadata(e.path()).is_ok_and(|m| m.dev() == cand.dev() && m.ino() == cand.ino())
+    })
 }
 
 #[cfg(test)]
 mod owner_home_tests {
     use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mvm-oh-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
 
     #[test]
     fn no_home_drive_by_default_and_owner_flag_off() {
@@ -403,12 +441,51 @@ mod owner_home_tests {
         assert!(is_owner_home(Path::new("/usr/local/lib/m1-fc/homes/owner-2.img"), root));
         assert!(is_owner_home(Path::new("/usr/local/lib/m1-fc/homes/x/../owner.img"), root));
         assert!(is_owner_home(Path::new("/usr/local/lib/m1-fc/homes/./owner.img"), root));
-        assert!(!is_owner_home(Path::new("/usr/local/lib/m1-fc/homes/scratch.img"), root));
+        assert!(!is_owner_home(Path::new("/usr/local/lib/m1-fc/homes/sandbox.img"), root));
         assert!(!is_owner_home(Path::new("/tmp/owner.img"), root));
     }
 
+    #[test]
+    fn a_symlinked_alias_of_the_parent_does_not_hide_the_owner_volume() {
+        let t = tmp("alias");
+        let homes = t.join("real/homes");
+        std::fs::create_dir_all(&homes).unwrap();
+        std::fs::write(homes.join("owner.img"), b"x").unwrap();
+        std::os::unix::fs::symlink(t.join("real"), t.join("alias")).unwrap(); // like a /srv alias
+        // candidate through the alias, root real
+        assert!(is_owner_home(&t.join("alias/homes/owner.img"), &homes));
+        // root through the alias, candidate real
+        assert!(is_owner_home(&homes.join("owner.img"), &t.join("alias/homes")));
+        // both through the alias, and a not-yet-existing owner name
+        assert!(is_owner_home(&t.join("alias/homes/owner-new.img"), &t.join("alias/homes")));
+        assert!(!is_owner_home(&t.join("alias/homes/sandbox.img"), &t.join("alias/homes")));
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn relative_candidate_paths_are_resolved_not_skipped() {
+        let cwd = std::env::current_dir().unwrap();
+        let root = cwd.join("homes-rel-test-root");
+        assert!(is_owner_home(Path::new("homes-rel-test-root/owner.img"), &root));
+        assert!(is_owner_home(Path::new("./homes-rel-test-root/x/../owner.img"), &root));
+        assert!(!is_owner_home(Path::new("homes-rel-test-root/other.img"), &root));
+    }
+
+    #[test]
+    fn a_hard_link_to_the_owner_image_under_another_name_is_refused_but_a_copy_is_a_different_file() {
+        let t = tmp("hl");
+        let homes = t.join("homes");
+        std::fs::create_dir_all(&homes).unwrap();
+        std::fs::write(homes.join("owner.img"), b"login state").unwrap();
+        std::fs::hard_link(homes.join("owner.img"), homes.join("work-home.img")).unwrap();
+        std::fs::copy(homes.join("owner.img"), homes.join("copy.img")).unwrap();
+        assert!(is_owner_home(&homes.join("work-home.img"), &homes), "same dev+inode");
+        assert!(!is_owner_home(&homes.join("copy.img"), &homes), "a copy is a different file (guards mistakes, not an adversary)");
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
     #[tokio::test]
-    async fn prepare_refuses_the_owner_volume_without_the_flag_and_allows_scratch() {
+    async fn prepare_refuses_the_owner_volume_without_the_flag_and_allows_a_non_owner_path() {
         let mut cfg = MicrovmConfig::default();
         cfg.caretaker_addr = None;
         cfg.home_img = Some("/usr/local/lib/m1-fc/homes/owner.img".into());
@@ -416,8 +493,7 @@ mod owner_home_tests {
         let lease = runner_core::testing::test_lease("microvm");
         let err = ex.prepare(&lease).await.err().expect("refused").to_string();
         assert!(err.contains("owner home volume"), "{err}");
-        // a scratch home passes the guard (it then fails later, on the missing firecracker/image, not on the guard)
-        cfg.home_img = Some("/usr/local/lib/m1-fc/homes/scratch.img".into());
+        cfg.home_img = Some("/usr/local/lib/m1-fc/homes/sandbox.img".into());
         let err = MicrovmExecutor::new(cfg).prepare(&lease).await.err().map(|e| e.to_string()).unwrap_or_default();
         assert!(!err.contains("owner home volume"), "{err}");
     }

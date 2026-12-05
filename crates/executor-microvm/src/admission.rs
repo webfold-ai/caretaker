@@ -45,6 +45,10 @@ pub struct Admission {
     pub build_charge_mb: u64,
     pub light_charge_mb: u64,
     pub max_build: usize,
+    /// Node budget: the summed charges of live VMs plus this one must stay within this percent of MemAvailable (70-80;
+    /// default 75). Guests are lazily committed, so the charge, not the guest size, is what is budgeted: a guest that
+    /// touches far more than its charge can still pressure the node (the slice MemoryMax is the hard ceiling).
+    pub budget_pct: u64,
     /// How long to wait for the ledger lock itself.
     pub lock_wait: Duration,
     /// How long to queue when the class is at capacity (0 = refuse at once).
@@ -59,15 +63,34 @@ pub enum AdmissionError {
     Capacity { class: &'static str, live: usize, max: usize },
     #[error("refused: MemAvailable {have} MB < {need} MB (floor + {charge} MB charge)")]
     Memory { have: u64, need: u64, charge: u64 },
+    #[error("refused: budget: live charges {live_charge} MB + {charge} MB > {budget} MB ({pct}% of MemAvailable)")]
+    Budget { live_charge: u64, charge: u64, budget: u64, pct: u64 },
     #[error("refused: free disk {have} MB < {need} MB")]
     Disk { have: u64, need: u64 },
     #[error("admission: {0}")]
     Io(String),
 }
 
-/// A registered ledger entry; the slot is released (file removed) when this is dropped.
+/// A registered ledger entry; the slot is released (file removed) when this is dropped, on every exit path (cleanup,
+/// a failed boot, a panic that unwinds). The entry holds the pid whose death frees the slot: it starts as the
+/// runner's pid and is re-pointed at the VM's OWN pid (`set_pid`) once the VMM exists, so a VM that dies while the
+/// runner lives is reaped by the next admission instead of occupying a slot until the runner exits.
 #[derive(Debug)]
 pub struct SlotLock(PathBuf);
+
+impl SlotLock {
+    pub fn set_pid(&self, pid: u32) {
+        let _ = write_entry(&self.0, pid);
+    }
+}
+
+/// Ledger files are 0644 owned by the writer (m1-fc); never world-writable.
+fn write_entry(path: &Path, pid: u32) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).open(path)?;
+    f.write_all(pid.to_string().as_bytes())
+}
 
 impl Drop for SlotLock {
     fn drop(&mut self) {
@@ -87,7 +110,7 @@ impl Admission {
     }
 
     /// Pure check, testable without touching the host.
-    pub fn check(&self, class: VmClass, live_of_class: usize, mem_avail_mb: u64, free_disk_mb: u64) -> Result<(), AdmissionError> {
+    pub fn check(&self, class: VmClass, live_of_class: usize, live_charge_mb: u64, mem_avail_mb: u64, free_disk_mb: u64) -> Result<(), AdmissionError> {
         if class == VmClass::Build && live_of_class >= self.max_build {
             return Err(AdmissionError::Capacity { class: class.as_str(), live: live_of_class, max: self.max_build });
         }
@@ -95,6 +118,10 @@ impl Admission {
         let need = self.min_mem_mb + charge;
         if mem_avail_mb < need {
             return Err(AdmissionError::Memory { have: mem_avail_mb, need, charge });
+        }
+        let budget = mem_avail_mb * self.budget_pct / 100;
+        if live_charge_mb + charge > budget {
+            return Err(AdmissionError::Budget { live_charge: live_charge_mb, charge, budget, pct: self.budget_pct });
         }
         if free_disk_mb < self.min_disk_mb {
             return Err(AdmissionError::Disk { have: free_disk_mb, need: self.min_disk_mb });
@@ -112,14 +139,15 @@ impl Admission {
             let n = live.iter().filter(|(c, _)| *c == class).count();
             let mem = mem_available_mb().map_err(AdmissionError::Io)?;
             let disk = free_disk_mb(&self.disk_path).map_err(AdmissionError::Io)?;
-            match self.check(class, n, mem, disk) {
+            let live_charge: u64 = live.iter().map(|(c, _)| self.charge_mb(*c)).sum();
+            match self.check(class, n, live_charge, mem, disk) {
                 Ok(()) => {
                     let path = self.slots_dir.join(format!("{}.{owner}", class.as_str()));
-                    std::fs::write(&path, std::process::id().to_string()).map_err(|e| AdmissionError::Io(format!("{}: {e}", path.display())))?;
+                    write_entry(&path, std::process::id()).map_err(|e| AdmissionError::Io(format!("{}: {e}", path.display())))?;
                     drop(guard);
                     return Ok(SlotLock(path));
                 }
-                Err(e @ (AdmissionError::Capacity { .. } | AdmissionError::Memory { .. })) if start.elapsed() < self.queue_wait => {
+                Err(e @ (AdmissionError::Capacity { .. } | AdmissionError::Memory { .. } | AdmissionError::Budget { .. })) if start.elapsed() < self.queue_wait => {
                     drop(guard);
                     let _ = e;
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -131,7 +159,8 @@ impl Admission {
 
     async fn lock_ledger(&self) -> Result<LedgerLock, AdmissionError> {
         let p = self.slots_dir.join(".lock");
-        let f = OpenOptions::new().create(true).append(true).open(&p).map_err(|e| AdmissionError::Io(format!("open {}: {e}", p.display())))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let f = OpenOptions::new().create(true).append(true).mode(0o644).open(&p).map_err(|e| AdmissionError::Io(format!("open {}: {e}", p.display())))?;
         let start = Instant::now();
         loop {
             // SAFETY: flock(2) on a fd we own.
@@ -203,6 +232,7 @@ mod tests {
             build_charge_mb: 4096,
             light_charge_mb: 1024,
             max_build: 2,
+            budget_pct: 75,
             lock_wait: Duration::from_secs(2),
             queue_wait: Duration::ZERO,
         }
@@ -218,13 +248,13 @@ mod tests {
     fn floors_include_the_per_class_charge_and_the_build_cap() {
         let a = adm(Path::new("."));
         // floor 6144 + build charge 4096 = 10240; light = 6144 + 1024 = 7168
-        assert_eq!(a.check(VmClass::Build, 0, 10239, 99999), Err(AdmissionError::Memory { have: 10239, need: 10240, charge: 4096 }));
-        assert_eq!(a.check(VmClass::Build, 0, 10240, 99999), Ok(()));
-        assert_eq!(a.check(VmClass::Light, 0, 7168, 99999), Ok(()));
-        assert!(matches!(a.check(VmClass::Light, 0, 7167, 99999), Err(AdmissionError::Memory { .. })));
-        assert_eq!(a.check(VmClass::Build, 2, 99999, 99999), Err(AdmissionError::Capacity { class: "build", live: 2, max: 2 }));
-        assert_eq!(a.check(VmClass::Light, 9, 99999, 99999), Ok(()), "the cap is for build VMs");
-        assert_eq!(a.check(VmClass::Build, 0, 99999, 20479), Err(AdmissionError::Disk { have: 20479, need: 20480 }));
+        assert_eq!(a.check(VmClass::Build, 0, 0, 10239, 99999), Err(AdmissionError::Memory { have: 10239, need: 10240, charge: 4096 }));
+        assert_eq!(a.check(VmClass::Build, 0, 0, 10240, 99999), Ok(()));
+        assert_eq!(a.check(VmClass::Light, 0, 0, 7168, 99999), Ok(()));
+        assert!(matches!(a.check(VmClass::Light, 0, 0, 7167, 99999), Err(AdmissionError::Memory { .. })));
+        assert_eq!(a.check(VmClass::Build, 2, 0, 99999, 99999), Err(AdmissionError::Capacity { class: "build", live: 2, max: 2 }));
+        assert_eq!(a.check(VmClass::Light, 9, 0, 99999, 99999), Ok(()), "the cap is for build VMs");
+        assert_eq!(a.check(VmClass::Build, 0, 0, 99999, 20479), Err(AdmissionError::Disk { have: 20479, need: 20480 }));
     }
 
     #[tokio::test]
@@ -262,5 +292,112 @@ mod tests {
     fn host_probes_read_real_values() {
         assert!(mem_available_mb().unwrap() > 0);
         assert!(free_disk_mb(Path::new(".")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod budget_and_release_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn adm(dir: &Path) -> Admission {
+        Admission {
+            min_mem_mb: 6144,
+            min_disk_mb: 0,
+            disk_path: ".".into(),
+            slots_dir: dir.to_path_buf(),
+            build_charge_mb: 4096,
+            light_charge_mb: 1024,
+            max_build: 2,
+            budget_pct: 75,
+            lock_wait: Duration::from_secs(2),
+            queue_wait: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn two_builds_and_lights_stop_at_the_node_budget() {
+        let a = adm(Path::new("."));
+        // MemAvailable 14000 MB -> budget 75% = 10500 MB. Two builds are charged 8192; lights are charged 1024 each.
+        let mem = 14_000;
+        assert_eq!(a.check(VmClass::Build, 1, 4096, mem, 99999), Ok(()), "2nd build: 4096 + 4096 = 8192 <= 10500");
+        assert_eq!(a.check(VmClass::Light, 2, 8192, mem, 99999), Ok(()), "light #1: 9216 <= 10500");
+        assert_eq!(a.check(VmClass::Light, 2, 9216, mem, 99999), Ok(()), "light #2: 10240 <= 10500");
+        assert_eq!(
+            a.check(VmClass::Light, 2, 10240, mem, 99999),
+            Err(AdmissionError::Budget { live_charge: 10240, charge: 1024, budget: 10500, pct: 75 }),
+            "light #3 would reach 11264 > 10500"
+        );
+        // the budget alone also stops a build that the max-2 cap would allow
+        assert!(matches!(a.check(VmClass::Build, 1, 8192, mem, 99999), Err(AdmissionError::Budget { .. })));
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mvm-adm2-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[tokio::test]
+    async fn live_charges_are_summed_from_the_ledger_and_stop_admission_at_the_budget() {
+        let dir = tmp("sum");
+        let mut a = adm(&dir);
+        a.min_mem_mb = 0;
+        // budget = 75% of the real MemAvailable; make charges big enough that three lights cannot all fit
+        let mem = mem_available_mb().unwrap();
+        a.light_charge_mb = mem * 75 / 100 / 2 + 1; // two lights exceed the budget, one fits
+        let l1 = a.admit(VmClass::Light, "l1").await.expect("first light fits");
+        assert!(matches!(a.admit(VmClass::Light, "l2").await, Err(AdmissionError::Budget { .. })), "second would exceed the budget");
+        drop(l1);
+        a.admit(VmClass::Light, "l2").await.expect("fits again once the first is released");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_dead_job_pid_frees_its_slot_even_while_the_runner_lives() {
+        let dir = tmp("dead");
+        let mut a = adm(&dir);
+        a.min_mem_mb = 0;
+        a.build_charge_mb = 0;
+        a.light_charge_mb = 0;
+        let b1 = a.admit(VmClass::Build, "j1").await.unwrap();
+        let _b2 = a.admit(VmClass::Build, "j2").await.unwrap();
+        assert!(matches!(a.admit(VmClass::Build, "j3").await, Err(AdmissionError::Capacity { .. })));
+        // the VMM of j1 dies (its own pid is gone) but the runner process (this test) lives on: no cleanup ran
+        b1.set_pid(4_000_000);
+        a.admit(VmClass::Build, "j3").await.expect("the dead job's slot was reaped by its own pid");
+        assert!(!dir.join("build.j1").exists(), "stale entry removed");
+        std::mem::forget(b1); // its file is already gone; do not double-remove
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_slot_is_released_when_the_holder_is_dropped_on_an_error_path() {
+        let dir = tmp("drop");
+        let mut a = adm(&dir);
+        a.min_mem_mb = 0;
+        a.build_charge_mb = 0;
+        let r: Result<(), String> = (|| async {
+            let _slot = a.admit(VmClass::Build, "j1").await.map_err(|e| e.to_string())?;
+            Err("boot failed after admission".to_owned()) // early return drops `_slot`
+        })()
+        .await;
+        assert!(r.is_err());
+        assert!(!dir.join("build.j1").exists(), "released on the error path");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ledger_files_are_not_world_writable() {
+        let dir = tmp("mode");
+        let mut a = adm(&dir);
+        a.min_mem_mb = 0;
+        a.build_charge_mb = 0;
+        let _s = a.admit(VmClass::Build, "j1").await.unwrap();
+        for f in [".lock", "build.j1"] {
+            let m = std::fs::metadata(dir.join(f)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(m & 0o022, 0, "{f} mode {m:o} must not be group/world writable");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
