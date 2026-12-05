@@ -517,7 +517,8 @@ async fn missing_wrong_and_foreign_leases_never_reach_the_forge() {
 #[tokio::test(flavor = "multi_thread")]
 async fn forbidden_refs_force_deletes_and_options_are_refused_before_the_forge() {
     let h = harness(Limits::default()).await;
-    let cases: Vec<(Vec<(&str, &str, &str)>, &str, &str)> = vec![
+    type Case<'a> = (Vec<(&'a str, &'a str, &'a str)>, &'a str, &'a str);
+    let cases: Vec<Case> = vec![
         (vec![(ZERO, A, "refs/heads/main")], "report-status", "forbidden_ref"),
         (vec![(ZERO, A, "refs/heads/master")], "report-status", "forbidden_ref"),
         (vec![(ZERO, A, "refs/tags/v1")], "report-status", "forbidden_ref"),
@@ -562,7 +563,7 @@ async fn forbidden_refs_force_deletes_and_options_are_refused_before_the_forge()
 async fn oversized_bodies_are_refused_before_the_forge() {
     let h = harness(Limits { max_push_bytes: 1024, max_fetch_request_bytes: 512 }).await;
     let mut big = push_body(&[(ZERO, A, "refs/heads/run/wo-1/x")], "report-status");
-    big.extend(std::iter::repeat(7u8).take(4096));
+    big.extend(std::iter::repeat_n(7u8, 4096));
     let reply = h.call("POST", "git-receive-pack", bearer("key-good"), Some(PUSH), big).await;
     assert_eq!((reply.status, h.last().reason.as_str()), (413, "oversized"));
     let reply = h.call("POST", "git-upload-pack", bearer("key-good"), Some(FETCH), vec![b'0'; 2048]).await;
