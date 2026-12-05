@@ -49,6 +49,10 @@ pub struct MicrovmConfig {
     pub ready_timeout: Duration,
     /// Personal persistent worker volume (ext4, 0600) attached as drive_id `home`; the guest mounts it. `None` = no home drive.
     pub home_img: Option<PathBuf>,
+    /// Where personal home volumes live; a `home_img` under `<homes_root>/owner*` is the OWNER's login volume and is refused
+    /// unless `allow_owner_home` (explicit, `LORE_MICROVM_ALLOW_OWNER_HOME=1`; the recipe, tests and m1ctl never set it).
+    pub homes_root: PathBuf,
+    pub allow_owner_home: bool,
     pub admission: Admission,
 }
 
@@ -66,7 +70,9 @@ impl Default for MicrovmConfig {
             work_size_mb: 16384,
             caretaker_addr: Some("127.0.0.1:7879".into()),
             ready_timeout: Duration::from_secs(60),
-            home_img: None,
+            home_img: None, // no home drive unless explicitly configured
+            homes_root: format!("{root}/homes").into(),
+            allow_owner_home: false,
             admission: Admission {
                 min_mem_mb: 6144,
                 min_disk_mb: 20480,
@@ -95,6 +101,7 @@ impl MicrovmConfig {
         if let Some(v) = var("SLOTS_DIR") { c.admission.slots_dir = v.into(); }
         if let Some(v) = var("VCPU").and_then(|v| v.parse().ok()) { c.vcpu = v; }
         if let Some(v) = var("HOME_IMG") { c.home_img = Some(v.into()); }
+        c.allow_owner_home = var("ALLOW_OWNER_HOME").is_some_and(|v| v == "1");
         if let Some(v) = var("BUILD_MEM_MIB").and_then(|v| v.parse().ok()) { c.build_mem_mib = v; }
         if let Some(v) = var("WORK_SIZE_MB").and_then(|v| v.parse().ok()) { c.work_size_mb = v; }
         if let Some(v) = var("QUEUE_WAIT_S").and_then(|v| v.parse().ok()) { c.admission.queue_wait = Duration::from_secs(v); }
@@ -244,6 +251,11 @@ impl Executor for MicrovmExecutor {
     }
 
     async fn prepare(&self, lease: &JobLease) -> Result<PreparedJob, ExecutorError> {
+        if let Some(h) = &self.cfg.home_img {
+            if !self.cfg.allow_owner_home && is_owner_home(h, &self.cfg.homes_root) {
+                return Err(ExecutorError::PrepareFailed(format!("refused: {} is the owner home volume (set LORE_MICROVM_ALLOW_OWNER_HOME=1 only for the owner login)", h.display())));
+            }
+        }
         validate_spec(&lease.job).map_err(ExecutorError::InvalidSpec)?;
         if let Some(target) = &self.cfg.caretaker_addr {
             bridge::probe(target).await.map_err(|e| ExecutorError::PrepareFailed(format!("failing closed: {e}")))?;
@@ -349,5 +361,64 @@ mod tests {
         assert_eq!(c.admission.min_mem_mb, 6144);
         assert_eq!(c.admission.min_disk_mb, 20480);
         assert_eq!(c.vcpu, 2);
+    }
+}
+
+/// Lexical normalisation (`.` and `..` resolved without touching the filesystem), so `homes/x/../owner.img` cannot hide.
+fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => { out.pop(); }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Is `p` the owner's personal home volume: anything under `<homes_root>/owner*` (after lexical and, if it exists,
+/// symlink resolution)?
+#[must_use]
+pub fn is_owner_home(p: &Path, homes_root: &Path) -> bool {
+    let check = |q: &Path| q.strip_prefix(homes_root).ok().and_then(|r| r.components().next()).is_some_and(|c| c.as_os_str().to_string_lossy().starts_with("owner"));
+    check(&normalize(p)) || std::fs::canonicalize(p).map(|c| check(&c)).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod owner_home_tests {
+    use super::*;
+
+    #[test]
+    fn no_home_drive_by_default_and_owner_flag_off() {
+        let c = MicrovmConfig::default();
+        assert!(c.home_img.is_none(), "default attaches nothing");
+        assert!(!c.allow_owner_home);
+    }
+
+    #[test]
+    fn owner_volume_is_recognised_even_through_dotdot() {
+        let root = Path::new("/usr/local/lib/m1-fc/homes");
+        assert!(is_owner_home(Path::new("/usr/local/lib/m1-fc/homes/owner.img"), root));
+        assert!(is_owner_home(Path::new("/usr/local/lib/m1-fc/homes/owner-2.img"), root));
+        assert!(is_owner_home(Path::new("/usr/local/lib/m1-fc/homes/x/../owner.img"), root));
+        assert!(is_owner_home(Path::new("/usr/local/lib/m1-fc/homes/./owner.img"), root));
+        assert!(!is_owner_home(Path::new("/usr/local/lib/m1-fc/homes/scratch.img"), root));
+        assert!(!is_owner_home(Path::new("/tmp/owner.img"), root));
+    }
+
+    #[tokio::test]
+    async fn prepare_refuses_the_owner_volume_without_the_flag_and_allows_scratch() {
+        let mut cfg = MicrovmConfig::default();
+        cfg.caretaker_addr = None;
+        cfg.home_img = Some("/usr/local/lib/m1-fc/homes/owner.img".into());
+        let ex = MicrovmExecutor::new(cfg.clone());
+        let lease = runner_core::testing::test_lease("microvm");
+        let err = ex.prepare(&lease).await.err().expect("refused").to_string();
+        assert!(err.contains("owner home volume"), "{err}");
+        // a scratch home passes the guard (it then fails later, on the missing firecracker/image, not on the guard)
+        cfg.home_img = Some("/usr/local/lib/m1-fc/homes/scratch.img".into());
+        let err = MicrovmExecutor::new(cfg).prepare(&lease).await.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(!err.contains("owner home volume"), "{err}");
     }
 }
