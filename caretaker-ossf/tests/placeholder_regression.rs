@@ -185,3 +185,190 @@ fn validate_itself_names_the_field_and_the_placeholder_rule() {
     }
     assert!(identity().validate().is_ok());
 }
+
+// ---- injection through identity values (second reviewer finding on #75) -------------------------
+
+#[test]
+fn a_newline_in_code_owners_cannot_add_a_codeowners_rule() {
+    // "@a/b @c/d" then a second rule on the next line: `* @attacker/team` would own every file.
+    for tail in ["\n* @attacker/team", "\r\n* @attacker/team", "\0", "\t@c/e"] {
+        let id = with(|i| i.code_owners = format!("@example-org/a @example-org/b{tail}"));
+        assert!(
+            rust_service_files(&id).is_err(),
+            "code_owners with {tail:?} was rendered into .github/CODEOWNERS"
+        );
+    }
+    // The same-line variant: a token that is not an owner handle.
+    let id = with(|i| i.code_owners = "@example-org/a @example-org/b * @attacker/team".to_owned());
+    assert!(
+        rust_service_files(&id).is_err(),
+        "a `*` pattern token was accepted"
+    );
+}
+
+#[test]
+fn import_entry_must_be_a_rust_path_not_code() {
+    for bad in [
+        "r::x); std::process::exit(1); //",
+        "a::b;",
+        "a::b)",
+        "a::b(",
+        "a b",
+        "a::b\n",
+        "",
+        "a::",
+        "::a",
+        "a::::b",
+        "1a::b",
+        "a-b::c",
+        "a::b//c",
+    ] {
+        let id = with(|i| i.import_entry = bad.to_owned());
+        assert!(
+            rust_service_files(&id).is_err(),
+            "import_entry {bad:?} was accepted"
+        );
+    }
+}
+
+#[test]
+fn no_identity_field_accepts_a_control_character() {
+    for c in ['\n', '\r', '\0', '\u{7f}', '\u{1b}'] {
+        for (field, id) in [
+            ("repo_path", with(|i| i.repo_path = format!("o/r{c}x"))),
+            ("crate_name", with(|i| i.crate_name = format!("a{c}b"))),
+            ("import_entry", with(|i| i.import_entry = format!("a::b{c}"))),
+            (
+                "code_owners",
+                with(|i| i.code_owners = format!("@example-org/a @example-org/b{c}")),
+            ),
+        ] {
+            assert!(rust_service_files(&id).is_err(), "{field} accepted {c:?}");
+        }
+    }
+}
+
+#[test]
+fn the_values_the_fleet_uses_still_pass_and_render_exactly_one_rule_and_one_call() {
+    for entry in [
+        "example_service::fig::import",
+        "crate::unknown::entry",
+        "a",
+        "_x::Y9",
+    ] {
+        for owners in ["@example-org/a @example-org/b", "@user-b @org/team.x_y"] {
+            let id = with(|i| {
+                i.import_entry = entry.to_owned();
+                i.code_owners = owners.to_owned();
+            });
+            let files = rust_service_files(&id).unwrap();
+            let co = files.iter().find(|f| f.path == ".github/CODEOWNERS").unwrap();
+            let rules: Vec<&str> = co
+                .content
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+                .collect();
+            assert_eq!(rules.len(), 1, "{owners:?}: {rules:?}");
+            let fz = files
+                .iter()
+                .find(|f| f.path == "fuzz/fuzz_targets/fuzz_import.rs")
+                .unwrap();
+            assert!(fz.content.contains(&format!("{entry}(data")), "{entry}");
+        }
+    }
+}
+
+#[test]
+fn every_code_owner_token_is_an_at_handle() {
+    for extra in [
+        "foo", "@", "a@b.c", "@a/b;", "@a/b#x", "!@a/b", "@*", "@a/*", "@a@b", "@a/b@c",
+    ] {
+        let id = with(|i| i.code_owners = format!("@example-org/a @example-org/b {extra}"));
+        assert!(
+            rust_service_files(&id).is_err(),
+            "code_owners token {extra:?} was accepted"
+        );
+    }
+}
+
+// ---- repo_path reaches a bash argument that is also a regular expression (review of #78) --------
+
+fn release_yml(files: &[caretaker_ossf::assets::FileWrite]) -> &str {
+    &files
+        .iter()
+        .find(|f| f.path == ".github/workflows/release.yml")
+        .unwrap()
+        .content
+}
+
+#[test]
+fn repo_path_segments_are_limited_to_the_github_charset() {
+    for bad in [
+        "o/r$(id)",
+        "o/r`id`",
+        "o/r|evil",
+        "o/r\"x",
+        "o/r'x",
+        "o/r;x",
+        "o/r\\x",
+        "o/r$x",
+        "o/r\u{202e}x",
+        "o/r\u{200b}x",
+        "o/r\u{2066}x",
+        "o/r*",
+        "o/r(x)",
+        "o/r+x",
+        "o/r?x",
+        "o/r[x]",
+        "o/r^x",
+        "o/r{x}",
+        "o\u{200b}/r",
+        "o//r",
+        "/r",
+        "o/",
+        "o/.",
+        "o/..",
+        "./r",
+        "o/r\u{a0}x",
+        "o/r\u{e9}",
+        "o/\u{ff52}",
+    ] {
+        let id = with(|i| i.repo_path = bad.to_owned());
+        assert!(
+            rust_service_files(&id).is_err(),
+            "repo_path {bad:?} was rendered into the release workflow"
+        );
+    }
+}
+
+#[test]
+fn a_dotted_repo_name_renders_with_the_dot_escaped_in_the_identity_regex() {
+    let id = with(|i| i.repo_path = "example-org/my.repo".to_owned());
+    let files = rust_service_files(&id).unwrap();
+    let y = release_yml(&files);
+    assert!(
+        y.contains(r#""^https://github.com/example-org/my\.repo/\.github/workflows/release\.yml@"#),
+        "regex line not escaped: {}",
+        y.lines().find(|l| l.contains("github.com/")).unwrap_or("")
+    );
+    assert!(
+        !y.contains("example-org/my.repo/"),
+        "an unescaped dotted path is still in the file"
+    );
+}
+
+#[test]
+fn legitimate_repo_paths_still_render() {
+    for p in ["o/r", "my-org/my_repo", "Org9/a.b-c_d", "o/.github"] {
+        let id = with(|i| i.repo_path = p.to_owned());
+        assert!(rust_service_files(&id).is_ok(), "{p} was refused");
+    }
+}
+
+#[test]
+fn code_owner_separator_must_be_an_ascii_space() {
+    for sep in ['\u{a0}', '\u{2003}', '\u{3000}', '\u{2028}'] {
+        let id = with(|i| i.code_owners = format!("@example-org/a{sep}@example-org/b"));
+        assert!(rust_service_files(&id).is_err(), "separator {sep:?} was accepted");
+    }
+}
