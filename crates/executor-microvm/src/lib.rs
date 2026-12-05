@@ -14,10 +14,11 @@
 //! - `ResourceLimits` are not mapped onto the VM; the host's `firecracker.slice` is the ceiling.
 
 mod admission;
+pub mod bridge;
 mod agent;
 mod fc_api;
 
-pub use admission::{Admission, AdmissionError};
+pub use admission::{Admission, AdmissionError, VmClass};
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -36,9 +37,15 @@ pub struct MicrovmConfig {
     pub images_dir: PathBuf,
     pub snap_dir: PathBuf,
     pub run_dir: PathBuf,
-    pub lock_path: PathBuf,
     pub vcpu: u8,
-    pub mem_mib: u32,
+    /// Guest RAM of a build VM (lazily committed by the host; admission charges `admission.build_charge_mb`).
+    pub build_mem_mib: u32,
+    pub light_mem_mib: u32,
+    /// Size of the per-job sparse ext4 `work` drive (label `work`).
+    pub work_size_mb: u64,
+    /// Where guest-initiated vsock traffic to port 5253 goes (the loopback forwarder to caretaker). `None` = no bridge.
+    /// When set, a VM is only started if the target is reachable: fail closed.
+    pub caretaker_addr: Option<String>,
     pub ready_timeout: Duration,
     /// Personal persistent worker volume (ext4, 0600) attached as drive_id `home`; the guest mounts it. `None` = no home drive.
     pub home_img: Option<PathBuf>,
@@ -53,12 +60,24 @@ impl Default for MicrovmConfig {
             images_dir: format!("{root}/images").into(),
             snap_dir: format!("{root}/snapshots").into(),
             run_dir: format!("{root}/run").into(),
-            lock_path: format!("{root}/build.lock").into(),
             vcpu: 2,
-            mem_mib: 2048,
+            build_mem_mib: 8192,
+            light_mem_mib: 1024,
+            work_size_mb: 16384,
+            caretaker_addr: Some("127.0.0.1:7879".into()),
             ready_timeout: Duration::from_secs(60),
             home_img: None,
-            admission: Admission { min_mem_mb: 6144, min_disk_mb: 20480, disk_path: root.into(), lock_wait: Duration::from_secs(3600) },
+            admission: Admission {
+                min_mem_mb: 6144,
+                min_disk_mb: 20480,
+                disk_path: root.into(),
+                slots_dir: format!("{root}/slots").into(),
+                build_charge_mb: 4096,
+                light_charge_mb: 1024,
+                max_build: 2,
+                lock_wait: Duration::from_secs(30),
+                queue_wait: Duration::ZERO,
+            },
         }
     }
 }
@@ -73,10 +92,13 @@ impl MicrovmConfig {
         if let Some(v) = var("IMAGES_DIR") { c.images_dir = v.into(); }
         if let Some(v) = var("SNAP_DIR") { c.snap_dir = v.into(); }
         if let Some(v) = var("RUN_DIR") { c.run_dir = v.into(); }
-        if let Some(v) = var("LOCK") { c.lock_path = v.into(); }
+        if let Some(v) = var("SLOTS_DIR") { c.admission.slots_dir = v.into(); }
         if let Some(v) = var("VCPU").and_then(|v| v.parse().ok()) { c.vcpu = v; }
         if let Some(v) = var("HOME_IMG") { c.home_img = Some(v.into()); }
-        if let Some(v) = var("MEM_MIB").and_then(|v| v.parse().ok()) { c.mem_mib = v; }
+        if let Some(v) = var("BUILD_MEM_MIB").and_then(|v| v.parse().ok()) { c.build_mem_mib = v; }
+        if let Some(v) = var("WORK_SIZE_MB").and_then(|v| v.parse().ok()) { c.work_size_mb = v; }
+        if let Some(v) = var("QUEUE_WAIT_S").and_then(|v| v.parse().ok()) { c.admission.queue_wait = Duration::from_secs(v); }
+        if let Some(v) = var("CARETAKER_ADDR") { c.caretaker_addr = if v == "off" { None } else { Some(v) }; }
         if let Some(v) = var("MIN_MEM_MB").and_then(|v| v.parse().ok()) { c.admission.min_mem_mb = v; }
         if let Some(v) = var("MIN_DISK_MB").and_then(|v| v.parse().ok()) { c.admission.min_disk_mb = v; }
         c
@@ -116,8 +138,24 @@ struct Vm {
     vsock: PathBuf,
     ready_ms: u128,
     restored: bool,
-    // Held for the job's whole life: dropping it releases the one-heavy-job-at-a-time lock.
+    // Held for the job's whole life: dropping it frees the admission ledger slot.
     _lock: admission::SlotLock,
+    /// Relay task for guest -> caretaker vsock traffic; aborted with the VM.
+    bridge: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
+}
+
+/// Which admission class a job is: `M1_VM_CLASS=light` in the job env, otherwise a build VM.
+fn class_of(job: &JobSpec) -> VmClass {
+    job.env.iter().find(|(k, _)| k == "M1_VM_CLASS").and_then(|(_, v)| VmClass::parse(v)).unwrap_or(VmClass::Build)
+}
+
+/// A fresh sparse ext4 image labelled `work` (the guest tells drives apart by label and order).
+async fn make_work_img(path: &Path, size_mb: u64) -> Result<(), String> {
+    let f = std::fs::File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
+    f.set_len(size_mb * 1024 * 1024).map_err(|e| format!("size {}: {e}", path.display()))?;
+    drop(f);
+    let out = Command::new("mke2fs").args(["-q", "-F", "-t", "ext4", "-L", "work"]).arg(path).output().await.map_err(|e| format!("mke2fs: {e}"))?;
+    if out.status.success() { Ok(()) } else { Err(format!("mke2fs -L work failed: {}", String::from_utf8_lossy(&out.stderr).trim())) }
 }
 
 pub struct MicrovmExecutor {
@@ -156,17 +194,28 @@ impl MicrovmExecutor {
             .kill_on_drop(true)
             .spawn()
             .map_err(|e| ExecutorError::PrepareFailed(format!("spawn {}: {e}", self.cfg.firecracker.display())))?;
-        let mut vm = Vm { child, run, vsock: vsock.clone(), ready_ms: 0, restored: false, _lock: lock };
+        let mut vm = Vm { child, run: run.clone(), vsock: vsock.clone(), ready_ms: 0, restored: false, _lock: lock, bridge: None };
+        // Listen for guest -> caretaker traffic BEFORE the guest can run (it may connect right after resume).
+        if let Some(target) = &self.cfg.caretaker_addr {
+            let uds = bridge::bridge_socket_path(&vsock, bridge::CARETAKER_VSOCK_PORT);
+            vm.bridge = Some(tokio::spawn(bridge::serve(uds, target.clone())));
+        }
+        let class = class_of(job);
+        let mem_mib = if class == VmClass::Light { self.cfg.light_mem_mib } else { self.cfg.build_mem_mib };
+        let work = run.join("work.img");
         let res = async {
+            make_work_img(&work, self.cfg.work_size_mb).await?;
             fc_api::wait_for_socket(&api, Duration::from_secs(5)).await?;
+            let home = self.cfg.home_img.as_deref();
             match self.snapshot_for(&job.image) {
                 Some((state, mem)) => {
-                    fc_api::load_snapshot(&api, &state, &mem, &vsock).await?;
+                    // Drive paths are baked into a snapshot: re-point work/home at this job's files before resuming.
+                    fc_api::load_snapshot(&api, &state, &mem, &vsock, &work, home).await?;
                     vm.restored = true;
                 }
                 None => {
                     let img = self.cfg.images_dir.join(&job.image);
-                    fc_api::cold_boot(&api, &img, &vsock, self.cfg.vcpu, self.cfg.mem_mib, self.cfg.home_img.as_deref()).await?;
+                    fc_api::cold_boot(&api, &img, &vsock, self.cfg.vcpu, mem_mib, &work, home).await?;
                 }
             }
             agent::wait_ready(&vsock, self.cfg.ready_timeout).await
@@ -179,6 +228,7 @@ impl MicrovmExecutor {
                 Ok(vm)
             }
             Err(e) => {
+                if let Some(b) = vm.bridge.take() { b.abort(); }
                 let _ = vm.child.kill().await;
                 let _ = std::fs::remove_dir_all(&vm.run);
                 Err(ExecutorError::PrepareFailed(e))
@@ -195,7 +245,15 @@ impl Executor for MicrovmExecutor {
 
     async fn prepare(&self, lease: &JobLease) -> Result<PreparedJob, ExecutorError> {
         validate_spec(&lease.job).map_err(ExecutorError::InvalidSpec)?;
-        let lock = self.cfg.admission.admit(&self.cfg.lock_path).await.map_err(|e| ExecutorError::PrepareFailed(e.to_string()))?;
+        if let Some(target) = &self.cfg.caretaker_addr {
+            bridge::probe(target).await.map_err(|e| ExecutorError::PrepareFailed(format!("failing closed: {e}")))?;
+        }
+        let lock = self
+            .cfg
+            .admission
+            .admit(class_of(&lease.job), &lease.job.job_id.to_string())
+            .await
+            .map_err(|e| ExecutorError::PrepareFailed(e.to_string()))?;
         let vm = self.boot(lease, lock).await?;
         Ok(PreparedJob::new(lease.clone(), vm))
     }
@@ -221,6 +279,7 @@ impl Executor for MicrovmExecutor {
         // `Vm` is borrowed out of `prepared`; killing and removing the dir is idempotent, and dropping
         // `prepared` afterwards drops the lock.
         let vm = prepared.state::<Vm>();
+        if let Some(b) = &vm.bridge { b.abort(); }
         let pid = vm.child.id();
         if let Some(pid) = pid {
             // SAFETY: plain kill(2) on the VMM child we spawned.
