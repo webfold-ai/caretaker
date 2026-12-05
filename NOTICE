@@ -64,3 +64,9 @@ mozilla/sccache (Apache License 2.0)
   nix/lib/default.nix download or reference the unmodified release binary (v0.19.0); no sccache source is
   copied. caretaker-gates/src/build_box.rs describe and check how
   the build box is wired to it.
+
+Drums-Labs/drumsd (Apache-2.0, Copyright 2026 Drums Labs, Inc.): caretaker-verification/src/gates/tarball.rs ports in Rust
+the structure of install/check-release.py (inspect a tarball's members without extracting: no absolute or .. paths,
+links, devices or duplicates, no .env/key files, no private key blocks or GitHub tokens) and install/verify-release.sh
+(checksum before anything is trusted), as pinned at e7d5078e2409d91b9c6f6eebe97dc26efb1f4e6d and as adapted in
+webfold-ai/webfold-saas-api deploy/verify-bundle.{sh,py}. No drumsd source is included.
