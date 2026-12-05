@@ -866,6 +866,14 @@ mod tests {
         // Control: a short look-alike is not a token.
         let p = problems_with(&[("widget-0.2.0/c.txt", EntryType::Regular, "", b"ghs_short")]);
         assert!(!has(&p, "GitHub token"), "{p:?}");
+        // Anchors, by design: the pattern is `\b<prefix>_` + exactly 36 alphanumerics + `\b`.
+        // A longer run (40) has no word boundary after 36, and a leading letter has none before.
+        let longer = format!("t = \"ghp_{}\"\n", "A".repeat(40));
+        let p = problems_with(&[("widget-0.2.0/e.txt", EntryType::Regular, "", longer.as_bytes())]);
+        assert!(!has(&p, "GitHub token"), "ghp_ + 40 must not match: {p:?}");
+        let led = format!("t = \"xghp_{}\"\n", "A".repeat(36));
+        let p = problems_with(&[("widget-0.2.0/f.txt", EntryType::Regular, "", led.as_bytes())]);
+        assert!(!has(&p, "GitHub token"), "a leading x must not match: {p:?}");
         // Control: right length but an unknown prefix is not a token either.
         let other = format!("t = \"ghx_{}\"\n", "A".repeat(36));
         let p = problems_with(&[("widget-0.2.0/d.txt", EntryType::Regular, "", other.as_bytes())]);
