@@ -82,6 +82,9 @@ stage_crates() {
     # built-in topo walker; we pre-resolve via `cargo metadata` and
     # `cargo publish --workspace --dry-run` first.
     cargo publish --workspace --dry-run --locked --allow-dirty
+    # The tarball/manifest gate: build each publishable package's .crate and refuse the publish when it
+    # differs from its manifest (file list, hashes, version, licence files). No waiver.
+    cargo run --quiet --locked -p caretakerctl -- verify --profile publish
     # Set CARGO_REGISTRY_TOKEN at the runner level. Phase 2 wires it
     # to Vault via §11.3 secrets.
     for pkg in $(cargo metadata --no-deps --format-version 1 \

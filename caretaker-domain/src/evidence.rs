@@ -100,6 +100,9 @@ pub enum EvidenceKind {
     DocClaim,
     /// The binary on `PATH` is the version the checkout builds, with no older copy shadowing it.
     InstalledBinary,
+    /// The built package tarball matches its manifest: file list, hashes, version, licence files
+    /// (`PublishTarball`). Stored as text (`kind TEXT`), so it needs no migration.
+    PublishTarball,
     /// `paper/CLAIMS.yaml`: every published claim row carries confidence, recheck triggers and approved
     /// wording (WF-RD-001). Stored as text (`kind TEXT`), so it needs no migration.
     ResearchClaims,

@@ -110,6 +110,8 @@ enum ProfileArg {
     BuildBox,
     /// The release gates (`ReleaseConfig`, `DocClaim`, `InstalledBinary`).
     Release,
+    /// The pre-publish tarball/manifest gate (`PublishTarball`).
+    Publish,
     /// The research-claim gate (`ResearchClaims`).
     Research,
 }
@@ -125,6 +127,7 @@ impl ProfileArg {
             Self::SecurityAudit => VerificationProfile::security_audit(),
             Self::BuildBox => VerificationProfile::build_box(),
             Self::Release => VerificationProfile::rust_release(),
+            Self::Publish => VerificationProfile::rust_publish(),
             Self::Research => VerificationProfile::rust_research(),
         }
     }
