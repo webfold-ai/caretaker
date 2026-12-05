@@ -54,14 +54,107 @@ impl RepoIdentity {
         }
     }
 
-    fn substitutions(&self) -> Vec<(String, String)> {
-        vec![
-            ("{{REPO_PATH}}".to_owned(), self.repo_path.clone()),
-            ("{{CRATE_NAME}}".to_owned(), self.crate_name.clone()),
-            ("{{IMPORT_ENTRY}}".to_owned(), self.import_entry.clone()),
-            ("{{CODE_OWNERS}}".to_owned(), self.code_owners.clone()),
+    fn substitutions(&self) -> [(&'static str, &str); 4] {
+        [
+            ("REPO_PATH", self.repo_path.as_str()),
+            ("CRATE_NAME", self.crate_name.as_str()),
+            ("IMPORT_ENTRY", self.import_entry.as_str()),
+            ("CODE_OWNERS", self.code_owners.as_str()),
         ]
     }
+
+    /// Refuse an identity that would render a broken consumer: an empty or malformed `repo_path` or
+    /// `crate_name`, or any value that itself carries a `{{...}}` placeholder (it would be written
+    /// into the output unrendered).
+    ///
+    /// # Errors
+    /// [`OssfError::InvalidIdentity`] naming the field.
+    pub fn validate(&self) -> Result<(), OssfError> {
+        let bad = |field: &'static str, reason: &str| OssfError::InvalidIdentity {
+            field,
+            reason: reason.to_owned(),
+        };
+        for (field, value) in [
+            ("repo_path", &self.repo_path),
+            ("crate_name", &self.crate_name),
+            ("import_entry", &self.import_entry),
+            ("code_owners", &self.code_owners),
+        ] {
+            if value.contains("{{") || value.contains("}}") {
+                return Err(bad(field, "carries a `{{...}}` placeholder"));
+            }
+        }
+        let mut parts = self.repo_path.split('/');
+        let (owner, name, rest) = (parts.next(), parts.next(), parts.next());
+        let segment_ok =
+            |s: Option<&str>| s.is_some_and(|s| !s.is_empty() && !s.chars().any(char::is_whitespace));
+        if !(segment_ok(owner) && segment_ok(name) && rest.is_none()) {
+            return Err(bad("repo_path", "must be `owner/repo`"));
+        }
+        if self.crate_name.is_empty()
+            || !self
+                .crate_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(bad("crate_name", "must be non-empty and use only [A-Za-z0-9_-]"));
+        }
+        Ok(())
+    }
+}
+
+/// Every `{{...}}` in `text` that is not a GitHub `${{ ... }}` expression: a template placeholder that
+/// was never rendered. Used on rendered output (it must be empty) and on raw templates.
+#[must_use]
+pub fn unrendered_placeholders(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(off) = text[from..].find("{{") {
+        let at = from + off;
+        let Some(len) = text[at..].find("}}") else {
+            break;
+        };
+        if at == 0 || bytes[at - 1] != b'$' {
+            out.push(text[at..at + len + 2].to_owned());
+        }
+        from = at + 2;
+    }
+    out
+}
+
+/// Substitute every known `{{NAME}}` in one pass (a value is never re-scanned), then refuse any
+/// `{{...}}` left over, whatever its name.
+fn render(template: &str, subs: &[(&str, &str)], path: &str) -> Result<String, OssfError> {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find("{{") {
+        let after = &rest[at + 2..];
+        let known = after.find("}}").and_then(|end| {
+            let name = &after[..end];
+            subs.iter().find(|(n, _)| *n == name).map(|(_, v)| (end, *v))
+        });
+        let dollar = at > 0 && rest.as_bytes()[at - 1] == b'$';
+        match known {
+            Some((end, value)) if !dollar => {
+                out.push_str(&rest[..at]);
+                out.push_str(value);
+                rest = &after[end + 2..];
+            }
+            _ => {
+                out.push_str(&rest[..at + 2]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    if let Some(left) = unrendered_placeholders(&out).into_iter().next() {
+        return Err(OssfError::UnresolvedPlaceholder {
+            placeholder: left,
+            path: path.to_owned(),
+        });
+    }
+    Ok(out)
 }
 
 /// Name of the default-branch ruleset the profile upserts.
@@ -140,26 +233,68 @@ pub fn rust_service_files(identity: &RepoIdentity) -> Result<Vec<FileWrite>, Oss
     if owner_count < 2 {
         return Err(OssfError::TooFewCodeOwners(owner_count as u32));
     }
+    identity.validate()?;
     let subs = identity.substitutions();
     let mut files = Vec::new();
     for (template_path, repo_path) in TEMPLATE_FILES.iter().copied() {
-        let raw = template_source(template_path);
-        let mut content = raw.to_owned();
-        for (needle, replacement) in &subs {
-            content = content.replace(needle.as_str(), replacement);
-        }
-        for (needle, _replacement) in &subs {
-            if content.contains(needle.as_str()) {
-                return Err(OssfError::UnresolvedPlaceholder {
-                    placeholder: needle.clone(),
-                    path: repo_path.to_owned(),
-                });
-            }
-        }
+        let content = render(template_source(template_path), &subs, repo_path)?;
         files.push(FileWrite {
             path: repo_path.to_owned(),
             content,
         });
     }
     Ok(files)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    const SUBS: [(&str, &str); 2] = [("CRATE_NAME", "widget"), ("REPO_PATH", "org/widget")];
+
+    #[test]
+    fn render_substitutes_known_names_including_adjacent_ones() {
+        let out = render("a {{CRATE_NAME}}{{REPO_PATH}} b {{CRATE_NAME}}", &SUBS, "p").unwrap();
+        assert_eq!(out, "a widgetorg/widget b widget");
+    }
+
+    #[test]
+    fn render_refuses_an_unknown_name_and_names_it() {
+        let err = render("x {{NOPE}} y", &SUBS, "f.yml").unwrap_err();
+        assert!(
+            matches!(&err, OssfError::UnresolvedPlaceholder { placeholder, path }
+                if placeholder == "{{NOPE}}" && path == "f.yml"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn render_leaves_github_expressions_alone() {
+        let t = "run: echo ${{ github.ref_name }} ${{CRATE_NAME}}";
+        // `${{CRATE_NAME}}` is a GitHub expression, not our placeholder: kept as is, not an error.
+        assert_eq!(render(t, &SUBS, "p").unwrap(), t);
+    }
+
+    #[test]
+    fn render_never_rescans_a_substituted_value() {
+        // A value that spells another placeholder is not expanded a second time; it is left over
+        // and refused (validate() refuses it earlier, this is the second line of defence).
+        let subs = [("CRATE_NAME", "{{REPO_PATH}}"), ("REPO_PATH", "org/widget")];
+        let err = render("{{CRATE_NAME}}", &subs, "p").unwrap_err();
+        assert!(matches!(err, OssfError::UnresolvedPlaceholder { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn detector_finds_every_placeholder_in_order_and_skips_dollar_expressions() {
+        assert_eq!(unrendered_placeholders("{{A}}"), ["{{A}}"]);
+        assert_eq!(
+            unrendered_placeholders("x{{A}}{{B}} {{ c }}"),
+            ["{{A}}", "{{B}}", "{{ c }}"]
+        );
+        assert_eq!(unrendered_placeholders("${{ x }} a${{B}} {{C}}"), ["{{C}}"]);
+        assert!(unrendered_placeholders("nothing here").is_empty());
+        // An unterminated `{{` is not a placeholder and must not panic or loop.
+        assert!(unrendered_placeholders("a {{ never closed").is_empty());
+    }
 }

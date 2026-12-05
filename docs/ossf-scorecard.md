@@ -106,3 +106,7 @@ CODEOWNERS is a **human** list: at least two owners, never bot accounts.
 plan time (`TooFewCodeOwners`) — a single owner would let the authoring
 owner lock a repo out of merging, and a bot owner satisfies the required
 code-owner review without human judgement.
+
+## Rendering and raw copies
+
+Templates that carry placeholders are stored as `*.tmpl` (`release.yml.tmpl`, `CODEOWNERS.tmpl`, `fuzz_*.rs.tmpl`), so a raw copy is never a live workflow or source file. `rust_service_files` validates the identity (non-empty `owner/repo` and crate name, no `{{...}}` in any value), substitutes in one pass, and refuses any `{{...}}` left in a rendered file whatever its name (`unrendered_placeholders`; GitHub `${{ ... }}` expressions are not placeholders). `tests/placeholder_regression.rs` pins this; the original leak was a raw copy of `release.yml` in `webfold-saas-api`.
