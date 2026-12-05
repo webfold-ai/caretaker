@@ -124,3 +124,20 @@ What differs from upstream: an optional crate-storage provider (`crates/freighte
 ## Security contact
 
 There is no SECURITY.md. Report privately to upstream at cloudflare/freighter or to the owners of this fork. Do not open a public issue.
+
+## Licence and third-party code
+
+Freighter's own code is licensed under either of MIT ([LICENSE-MIT](LICENSE-MIT)) or Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option, as declared in `Cargo.toml`.
+See [NOTICE](NOTICE). Code taken into this repository keeps its own licence text and is listed with its upstream commit in [UPSTREAM.md](UPSTREAM.md); the plan is in [docs/REGISTRY-PLAN.md](docs/REGISTRY-PLAN.md).
+
+| Component | Upstream | Licence | Where | Status |
+| --- | --- | --- | --- | --- |
+| Freighter (fork of cloudflare/freighter) | https://github.com/cloudflare/freighter | MIT OR Apache-2.0 (declared in the manifests) | whole tree | LICENSE-MIT / LICENSE-APACHE added |
+| summ | https://github.com/summcr/summ | Apache-2.0 ([LICENSE.summ](LICENSE.summ)) | `crates/freighter-oci-summ-*` | taken in (P0), not wired |
+| ocync | https://github.com/clowdhaus/ocync | Apache-2.0 ([LICENSE.ocync](LICENSE.ocync)) | `crates/freighter-oci-ocync-*` | taken in (P0), not wired |
+| Trow | https://github.com/Trow-Registry/trow | Apache-2.0 ([LICENSE.trow](LICENSE.trow)) | none yet | planned (P3) |
+| RocksDB (via `librocksdb-sys`, optional `rocksdb` feature of `freighter-oci-summ-meta`) | https://github.com/facebook/rocksdb | Apache-2.0 OR GPL-2.0: Apache-2.0 chosen | not built by default | interim metadata engine |
+
+Licence checks: `deny.toml` is checked with `cargo deny check licenses`. It reads each crate's declared licence expression only; it does not see RocksDB's GPL-2.0 option, so
+"Apache-2.0 chosen" for RocksDB is enforced by the `rocksdb` feature being off by default (it is not in the default build graph). MPL-2.0 and OpenSSL are allowed only for crates reachable with all features on and never in the default graph
+(option-ext via the optional `lore` storage feature of the existing freighter-storage crate; aws-lc-fips-sys via the `fips` features), as explained in `deny.toml`. Only `[licenses]` is configured: advisories, bans and sources checks are not set up yet (a follow-up listed in [docs/REGISTRY-PLAN.md](docs/REGISTRY-PLAN.md)).
