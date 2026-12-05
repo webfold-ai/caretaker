@@ -1420,3 +1420,44 @@ async fn pre_auth_flood_beyond_its_lane_is_shed_without_reaching_the_resolver() 
     assert_eq!(get_with(&h, "wo-1", "key-good").await.status().as_u16(), 200);
     h.assert_events_clean();
 }
+
+// ---------- documented residual: the pre-auth lane is shared with legitimate runners ----------
+
+/// Fill the whole pre-auth lane with distinct garbage bearers against a slow Kleis, then send a
+/// legitimate runner. Returns that runner's status.
+async fn legit_runner_during_a_pre_auth_flood() -> (Arc<Harness>, u16) {
+    let h = Arc::new(harness(Limits::default()).await);
+    h.kleis.delay_ms.store(600, Ordering::SeqCst);
+    for i in 0..DEFAULT_MAX_PRE_AUTH {
+        let h = h.clone();
+        tokio::spawn(async move {
+            get_with(&h, "wo-1", &format!("garbage-z1-{i}")).await;
+        });
+    }
+    wait_until("the pre-auth lane to fill", || {
+        h.admission.pre_auth.available_permits() == 0
+    })
+    .await;
+    let status = get_with(&h, "wo-1", "key-good").await.status().as_u16();
+    (h, status)
+}
+
+/// DOCUMENTED BOUNDARY (docs/runner-git-endpoint.md, "Residual"): today the pre-auth lane sheds
+/// instead of waiting, so a legitimate runner arriving while it is full gets 503. This test pins
+/// the current behaviour; when the bounded wait / per-peer fairness follow-up lands it must flip
+/// to the z1 control below.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_pre_auth_lane_still_sheds_a_legitimate_runner() {
+    let (h, status) = legit_runner_during_a_pre_auth_flood().await;
+    assert_eq!(status, 503);
+    assert_eq!(h.last().reason, "pre_auth_busy");
+    assert_eq!(h.forge_hits(), 0);
+}
+
+/// The control the follow-up must make pass: a legitimate runner is served during the flood.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "known residual: pre-auth lane sheds a legitimate runner (follow-up: bounded wait, per-peer fairness)"]
+async fn z1_a_full_pre_auth_lane_should_not_shed_a_legitimate_runner() {
+    let (_h, status) = legit_runner_during_a_pre_auth_flood().await;
+    assert_eq!(status, 200);
+}

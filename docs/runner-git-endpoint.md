@@ -179,5 +179,11 @@ accepted but rejected per ref is recorded as `forge_ref_rejected`.
 * **B2 - fetch exposes every ref and object the forge token can read**, including other runs'
   `run/<other-wo>/*` branches in the same repository, as a consequence of repo-level fetch. Refs are not hidden
   in this endpoint. Do not put anything in a run branch that another run of the same repository must not read.
+* **Residual: the pre-auth lane is shared with legitimate runners and sheds instead of waiting.** While Kleis is
+  slow, `MAX_PRE_AUTH` (default 4) or more concurrent distinct garbage bearers occupy the lane and a legitimate
+  runner arriving then gets `503 pre_auth_busy`; memory is protected, authentication availability under such a
+  flood is not. Named follow-ups: a short bounded wait for the lane and per-peer fairness (webfold-ai/caretaker
+  issue linked from PR #70). Pinned by `a_full_pre_auth_lane_still_sheds_a_legitimate_runner` and the ignored
+  control `z1_a_full_pre_auth_lane_should_not_shed_a_legitimate_runner`.
 * The lease binds `(tenant, repo, work order)`; it does not by itself expire a run. Expiry is the Kleis key's
   lifetime.
