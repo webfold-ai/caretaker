@@ -280,11 +280,93 @@ fn the_values_the_fleet_uses_still_pass_and_render_exactly_one_rule_and_one_call
 
 #[test]
 fn every_code_owner_token_is_an_at_handle() {
-    for extra in ["foo", "@", "a@b.c", "@a/b;", "@a/b#x", "!@a/b"] {
+    for extra in [
+        "foo", "@", "a@b.c", "@a/b;", "@a/b#x", "!@a/b", "@*", "@a/*", "@a@b", "@a/b@c",
+    ] {
         let id = with(|i| i.code_owners = format!("@example-org/a @example-org/b {extra}"));
         assert!(
             rust_service_files(&id).is_err(),
             "code_owners token {extra:?} was accepted"
         );
+    }
+}
+
+// ---- repo_path reaches a bash argument that is also a regular expression (review of #78) --------
+
+fn release_yml(files: &[caretaker_ossf::assets::FileWrite]) -> &str {
+    &files
+        .iter()
+        .find(|f| f.path == ".github/workflows/release.yml")
+        .unwrap()
+        .content
+}
+
+#[test]
+fn repo_path_segments_are_limited_to_the_github_charset() {
+    for bad in [
+        "o/r$(id)",
+        "o/r`id`",
+        "o/r|evil",
+        "o/r\"x",
+        "o/r'x",
+        "o/r;x",
+        "o/r\\x",
+        "o/r$x",
+        "o/r\u{202e}x",
+        "o/r\u{200b}x",
+        "o/r\u{2066}x",
+        "o/r*",
+        "o/r(x)",
+        "o/r+x",
+        "o/r?x",
+        "o/r[x]",
+        "o/r^x",
+        "o/r{x}",
+        "o\u{200b}/r",
+        "o//r",
+        "/r",
+        "o/",
+        "o/.",
+        "o/..",
+        "./r",
+        "o/r\u{a0}x",
+    ] {
+        let id = with(|i| i.repo_path = bad.to_owned());
+        assert!(
+            rust_service_files(&id).is_err(),
+            "repo_path {bad:?} was rendered into the release workflow"
+        );
+    }
+}
+
+#[test]
+fn a_dotted_repo_name_renders_with_the_dot_escaped_in_the_identity_regex() {
+    let id = with(|i| i.repo_path = "example-org/my.repo".to_owned());
+    let files = rust_service_files(&id).unwrap();
+    let y = release_yml(&files);
+    assert!(
+        y.contains(r#""^https://github.com/example-org/my\.repo/\.github/workflows/release\.yml@"#),
+        "regex line not escaped: {}",
+        y.lines().find(|l| l.contains("github.com/")).unwrap_or("")
+    );
+    assert!(
+        !y.contains("example-org/my.repo/"),
+        "an unescaped dotted path is still in the file"
+    );
+}
+
+#[test]
+fn legitimate_repo_paths_still_render() {
+    for p in ["o/r", "my-org/my_repo", "Org9/a.b-c_d", "o/.github"] {
+        let id = with(|i| i.repo_path = p.to_owned());
+        assert!(rust_service_files(&id).is_ok(), "{p} was refused");
+    }
+}
+
+#[test]
+fn code_owner_separator_must_be_an_ascii_space() {
+    for sep in ['\u{a0}', '\u{2003}', '\u{3000}', '\u{2028}'] {
+        let id = with(|i| i.code_owners = format!("@example-org/a{sep}@example-org/b"));
+        assert!(rust_service_files(&id).is_err(), "separator {sep:?} was accepted");
     }
 }
