@@ -116,7 +116,10 @@ pub fn parse_receive_pack_request(body: &[u8]) -> Result<Vec<RefCommand>, PushDe
             None => (line, None),
         };
         if let Some(caps) = caps {
-            if caps.split(' ').any(|c| c.starts_with("push-options") || c.starts_with("push-cert")) {
+            if caps
+                .split(' ')
+                .any(|c| c.starts_with("push-options") || c.starts_with("push-cert"))
+            {
                 return Err(PushDenied::PushOptions);
             }
         }
@@ -130,7 +133,11 @@ pub fn parse_receive_pack_request(body: &[u8]) -> Result<Vec<RefCommand>, PushDe
         if commands.len() >= MAX_COMMANDS {
             return Err(PushDenied::TooManyCommands);
         }
-        commands.push(RefCommand { old: old.to_owned(), new: new.to_owned(), name: name.to_owned() });
+        commands.push(RefCommand {
+            old: old.to_owned(),
+            new: new.to_owned(),
+            name: name.to_owned(),
+        });
     }
     if !flushed {
         return Err(PushDenied::Malformed);
@@ -156,9 +163,9 @@ fn safe_ref_tail(tail: &str) -> bool {
             && !component.ends_with('.')
             && !component.ends_with(".lock")
             && component != "@"
-            && component
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && !matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\'))
+            && component.bytes().all(|b| {
+                b.is_ascii_graphic() && !matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
+            })
     })
 }
 
@@ -169,7 +176,9 @@ pub fn authorize_push(
     commands: &[RefCommand],
     policy: &PolicyTable,
 ) -> Result<(), PushDenied> {
-    policy.check("git", &["receive-pack"]).map_err(|_| PushDenied::ToolPolicy)?;
+    policy
+        .check("git", &["receive-pack"])
+        .map_err(|_| PushDenied::ToolPolicy)?;
     if commands.is_empty() {
         return Err(PushDenied::NoCommands);
     }
@@ -267,7 +276,24 @@ mod tests {
 
     #[test]
     fn unsafe_ref_names_are_refused() {
-        for tail in ["", "a..b", "a/.hidden", "x.lock", "a//b", "a b", "a~1", "a^", "a:b", "a?", "a*", "a[", "a\\b", "@{u}", "a/", "end."] {
+        for tail in [
+            "",
+            "a..b",
+            "a/.hidden",
+            "x.lock",
+            "a//b",
+            "a b",
+            "a~1",
+            "a^",
+            "a:b",
+            "a?",
+            "a*",
+            "a[",
+            "a\\b",
+            "@{u}",
+            "a/",
+            "end.",
+        ] {
             let line = format!("{ZERO} {A} refs/heads/run/wo-1/{tail}");
             let result = parse_receive_pack_request(&body(&[&line], "report-status"));
             match result {
@@ -301,24 +327,44 @@ mod tests {
         assert_eq!(parse_receive_pack_request(b"0000"), Err(PushDenied::NoCommands));
         assert_eq!(parse_receive_pack_request(b"zzzz"), Err(PushDenied::Malformed));
         assert_eq!(parse_receive_pack_request(b"0003"), Err(PushDenied::Malformed));
-        assert_eq!(parse_receive_pack_request(b"00ffshort"), Err(PushDenied::Malformed));
+        assert_eq!(
+            parse_receive_pack_request(b"00ffshort"),
+            Err(PushDenied::Malformed)
+        );
         let no_flush = pkt(&format!("{ZERO} {A} refs/heads/run/wo-1/x\0report-status\n"));
-        assert_eq!(parse_receive_pack_request(no_flush.as_bytes()), Err(PushDenied::Malformed));
+        assert_eq!(
+            parse_receive_pack_request(no_flush.as_bytes()),
+            Err(PushDenied::Malformed)
+        );
         let bad_id = body(&["xyz abc refs/heads/run/wo-1/x"], "");
         assert_eq!(parse_receive_pack_request(&bad_id), Err(PushDenied::Malformed));
         let upper = format!("{ZERO} {} refs/heads/run/wo-1/x", A.to_uppercase());
-        assert_eq!(parse_receive_pack_request(&body(&[&upper], "")), Err(PushDenied::Malformed));
-        let lines: Vec<String> =
-            (0..=MAX_COMMANDS).map(|i| format!("{ZERO} {A} refs/heads/run/wo-1/r{i}")).collect();
+        assert_eq!(
+            parse_receive_pack_request(&body(&[&upper], "")),
+            Err(PushDenied::Malformed)
+        );
+        let lines: Vec<String> = (0..=MAX_COMMANDS)
+            .map(|i| format!("{ZERO} {A} refs/heads/run/wo-1/r{i}"))
+            .collect();
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        assert_eq!(parse_receive_pack_request(&body(&refs, "")), Err(PushDenied::TooManyCommands));
+        assert_eq!(
+            parse_receive_pack_request(&body(&refs, "")),
+            Err(PushDenied::TooManyCommands)
+        );
     }
 
     #[test]
     fn a_table_without_receive_pack_refuses_everything() {
         let mut table = PolicyTable::default();
         table.rules.remove("git");
-        let command = RefCommand { old: ZERO.into(), new: A.into(), name: "refs/heads/run/wo-1/x".into() };
-        assert_eq!(authorize_push("wo-1", &[command], &table), Err(PushDenied::ToolPolicy));
+        let command = RefCommand {
+            old: ZERO.into(),
+            new: A.into(),
+            name: "refs/heads/run/wo-1/x".into(),
+        };
+        assert_eq!(
+            authorize_push("wo-1", &[command], &table),
+            Err(PushDenied::ToolPolicy)
+        );
     }
 }

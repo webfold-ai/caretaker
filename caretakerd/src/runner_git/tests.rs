@@ -64,7 +64,8 @@ async fn git(dir: &FsPath, bearer: Option<&str>, args: &[&str]) -> std::process:
     let mut cmd = tokio::process::Command::new("git");
     cmd.current_dir(dir);
     if let Some(key) = bearer {
-        cmd.arg("-c").arg(format!("http.extraHeader=Authorization: Bearer {key}"));
+        cmd.arg("-c")
+            .arg(format!("http.extraHeader=Authorization: Bearer {key}"));
     }
     cmd.args(args);
     clean_env(&mut cmd, dir);
@@ -96,12 +97,19 @@ struct ForgeState {
 }
 
 fn forge_basic() -> String {
-    format!("Basic {}", STANDARD.encode(format!("x-access-token:{FORGE_TOKEN}")))
+    format!(
+        "Basic {}",
+        STANDARD.encode(format!("x-access-token:{FORGE_TOKEN}"))
+    )
 }
 
 fn forge_authed(state: &ForgeState, headers: &HeaderMap) -> bool {
     state.log.hits.fetch_add(1, Ordering::SeqCst);
-    let seen = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+    let seen = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
     state.log.auth.lock().unwrap().push(seen.clone());
     seen == forge_basic()
 }
@@ -110,7 +118,13 @@ fn pkt(payload: &str) -> String {
     format!("{:04x}{payload}", payload.len() + 4)
 }
 
-async fn run_rpc(dir: &FsPath, sub: &str, advertise: bool, protocol: Option<String>, input: Vec<u8>) -> Vec<u8> {
+async fn run_rpc(
+    dir: &FsPath,
+    sub: &str,
+    advertise: bool,
+    protocol: Option<String>,
+    input: Vec<u8>,
+) -> Vec<u8> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.arg(sub).arg("--stateless-rpc");
     if advertise {
@@ -121,7 +135,12 @@ async fn run_rpc(dir: &FsPath, sub: &str, advertise: bool, protocol: Option<Stri
     if let Some(p) = protocol {
         cmd.env("GIT_PROTOCOL", p);
     }
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let writer = tokio::spawn(async move {
         let _ = stdin.write_all(&input).await;
@@ -131,13 +150,20 @@ async fn run_rpc(dir: &FsPath, sub: &str, advertise: bool, protocol: Option<Stri
     out.stdout
 }
 
-async fn forge_info(State(s): State<ForgeState>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+async fn forge_info(
+    State(s): State<ForgeState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
     if !forge_authed(&s, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let service = q.get("service").cloned().unwrap_or_default();
     let sub = service.trim_start_matches("git-").to_owned();
-    let protocol = headers.get("git-protocol").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let protocol = headers
+        .get("git-protocol")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let v2 = protocol.as_deref().is_some_and(|p| p.contains("version=2")) && sub == "upload-pack";
     let mut out = Vec::new();
     if !v2 {
@@ -145,7 +171,12 @@ async fn forge_info(State(s): State<ForgeState>, headers: HeaderMap, Query(q): Q
         out.extend(b"0000");
     }
     out.extend(run_rpc(&s.dir, &sub, true, protocol, Vec::new()).await);
-    (StatusCode::OK, [("content-type", format!("application/x-{service}-advertisement"))], out).into_response()
+    (
+        StatusCode::OK,
+        [("content-type", format!("application/x-{service}-advertisement"))],
+        out,
+    )
+        .into_response()
 }
 
 async fn forge_rpc(
@@ -158,9 +189,17 @@ async fn forge_rpc(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let sub = service.trim_start_matches("git-").to_owned();
-    let protocol = headers.get("git-protocol").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let protocol = headers
+        .get("git-protocol")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let out = run_rpc(&s.dir, &sub, false, protocol, body.to_vec()).await;
-    (StatusCode::OK, [("content-type", format!("application/x-{service}-result"))], out).into_response()
+    (
+        StatusCode::OK,
+        [("content-type", format!("application/x-{service}-result"))],
+        out,
+    )
+        .into_response()
 }
 
 fn forge_router(state: ForgeState) -> Router {
@@ -229,7 +268,10 @@ struct Harness {
 }
 
 fn key(tenant: &str, id: &str, scopes: &[String]) -> (String, (String, String, Vec<String>)) {
-    (id.to_owned(), (tenant.to_owned(), format!("kid-{id}"), scopes.to_vec()))
+    (
+        id.to_owned(),
+        (tenant.to_owned(), format!("kid-{id}"), scopes.to_vec()),
+    )
 }
 
 fn lease(tenant: &str, repo: &str, wo: &str) -> String {
@@ -240,7 +282,12 @@ async fn harness(limits: Limits) -> Harness {
     let tmp = tempfile::tempdir().unwrap();
     let bare = tmp.path().join("forge.git");
     std::fs::create_dir(&bare).unwrap();
-    git_ok(&bare, None, &["init", "--bare", "--quiet", "--initial-branch=main"]).await;
+    git_ok(
+        &bare,
+        None,
+        &["init", "--bare", "--quiet", "--initial-branch=main"],
+    )
+    .await;
     let seed = tmp.path().join("seed");
     std::fs::create_dir(&seed).unwrap();
     git_ok(&seed, None, &["init", "--quiet", "--initial-branch=main"]).await;
@@ -250,7 +297,11 @@ async fn harness(limits: Limits) -> Harness {
     git_ok(&seed, None, &["push", "--quiet", bare.to_str().unwrap(), "main"]).await;
 
     let forge_log = Arc::new(ForgeLog::default());
-    let forge = serve(forge_router(ForgeState { dir: bare.clone(), log: forge_log.clone() })).await;
+    let forge = serve(forge_router(ForgeState {
+        dir: bare.clone(),
+        log: forge_log.clone(),
+    }))
+    .await;
 
     // A forge that redirects (the credential must not follow) and one that echoes the credential.
     let redirect_target_hits = Arc::new(AtomicUsize::new(0));
@@ -280,13 +331,36 @@ async fn harness(limits: Limits) -> Harness {
 
     let keys: Keys = Arc::new(BTreeMap::from([
         key("tenant-a", "key-good", &[lease("tenant-a", "repo-1", "wo-1")]),
-        key("tenant-a", "key-other-repo", &[lease("tenant-a", "repo-2", "wo-1")]),
-        key("tenant-a", "key-other-run", &[lease("tenant-a", "repo-1", "wo-2")]),
-        key("tenant-a", "key-two", &[lease("tenant-a", "repo-1", "wo-1"), lease("tenant-a", "repo-1", "wo-2")]),
-        key("tenant-a", "key-nolease", &["nodes:write".to_owned(), "nodes:lease:abc".to_owned()]),
+        key(
+            "tenant-a",
+            "key-other-repo",
+            &[lease("tenant-a", "repo-2", "wo-1")],
+        ),
+        key(
+            "tenant-a",
+            "key-other-run",
+            &[lease("tenant-a", "repo-1", "wo-2")],
+        ),
+        key(
+            "tenant-a",
+            "key-two",
+            &[
+                lease("tenant-a", "repo-1", "wo-1"),
+                lease("tenant-a", "repo-1", "wo-2"),
+            ],
+        ),
+        key(
+            "tenant-a",
+            "key-nolease",
+            &["nodes:write".to_owned(), "nodes:lease:abc".to_owned()],
+        ),
         key("tenant-b", "key-tenant-b", &[lease("tenant-b", "repo-1", "wo-1")]),
         key("tenant-a", "key-unlisted", &[lease("tenant-a", "repo-3", "wo-1")]),
-        key("tenant-a", "key-redirect", &[lease("tenant-a", "redirect", "wo-1")]),
+        key(
+            "tenant-a",
+            "key-redirect",
+            &[lease("tenant-a", "redirect", "wo-1")],
+        ),
         key("tenant-a", "key-echo", &[lease("tenant-a", "echo", "wo-1")]),
         key("tenant-a", "key-good2", &[lease("tenant-a", "repo-1", "wo-2")]),
     ]));
@@ -304,13 +378,24 @@ async fn harness(limits: Limits) -> Harness {
         (("tenant-a".to_owned(), "repo-1".to_owned()), forge_url("repo")),
         (("tenant-a".to_owned(), "repo-2".to_owned()), forge_url("repo")),
         (("tenant-b".to_owned(), "repo-1".to_owned()), forge_url("repo")),
-        (("tenant-a".to_owned(), "redirect".to_owned()), Url::parse(&format!("{redirect}/r.git")).unwrap()),
-        (("tenant-a".to_owned(), "echo".to_owned()), Url::parse(&format!("{echo}/e.git")).unwrap()),
+        (
+            ("tenant-a".to_owned(), "redirect".to_owned()),
+            Url::parse(&format!("{redirect}/r.git")).unwrap(),
+        ),
+        (
+            ("tenant-a".to_owned(), "echo".to_owned()),
+            Url::parse(&format!("{echo}/e.git")).unwrap(),
+        ),
     ]);
     let events = Arc::new(Collect(Mutex::new(Vec::new())));
-    let state = RunnerGitState::new(resolver, upstreams, UpstreamCredential::new("x-access-token", FORGE_TOKEN).unwrap(), limits)
-        .unwrap()
-        .with_sink(events.clone());
+    let state = RunnerGitState::new(
+        resolver,
+        upstreams,
+        UpstreamCredential::new("x-access-token", FORGE_TOKEN).unwrap(),
+        limits,
+    )
+    .unwrap()
+    .with_sink(events.clone());
     let admission = state.admission.clone();
     let kleis_ctl2 = kleis_ctl.clone();
     let base = serve(router(state)).await;
@@ -360,7 +445,11 @@ impl Harness {
         body: Vec<u8>,
     ) -> Reply {
         let url = format!("{}/git/v1/tenant-a/wo-1/repo-1/{tail}", self.base);
-        let mut req = if method == "GET" { self.http.get(url) } else { self.http.post(url).body(body) };
+        let mut req = if method == "GET" {
+            self.http.get(url)
+        } else {
+            self.http.post(url).body(body)
+        };
         if let Some(a) = authorization {
             req = req.header("authorization", a);
         }
@@ -371,25 +460,45 @@ impl Harness {
         let status = resp.status().as_u16();
         let headers = format!("{:?}", resp.headers());
         let body = String::from_utf8_lossy(&resp.bytes().await.unwrap()).into_owned();
-        let reply = Reply { status, body, headers };
+        let reply = Reply {
+            status,
+            body,
+            headers,
+        };
         assert_no_secret(&reply.body);
         assert_no_secret(&reply.headers);
         reply
     }
 
     fn assert_events_clean(&self) {
-        let json = serde_json::to_string(&self.events().iter().map(|e| serde_json::to_value(e).unwrap()).collect::<Vec<_>>()).unwrap();
+        let json = serde_json::to_string(
+            &self
+                .events()
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
         assert_no_secret(&json);
         for bearer in ["key-good", "key-other-run", "key-two", "key-echo", SERVICE_TOKEN] {
-            assert!(!json.contains(&format!("\"{bearer}\"")) && !json.contains(&format!("Bearer {bearer}")), "bearer {bearer} in events");
+            assert!(
+                !json.contains(&format!("\"{bearer}\"")) && !json.contains(&format!("Bearer {bearer}")),
+                "bearer {bearer} in events"
+            );
         }
     }
 }
 
 fn assert_no_secret(text: &str) {
     assert!(!text.contains(FORGE_TOKEN), "forge token visible: {text}");
-    assert!(!text.contains(&STANDARD.encode(format!("x-access-token:{FORGE_TOKEN}"))), "forge basic header visible");
-    assert!(!text.contains(&STANDARD.encode(FORGE_TOKEN)), "forge token (base64) visible");
+    assert!(
+        !text.contains(&STANDARD.encode(format!("x-access-token:{FORGE_TOKEN}"))),
+        "forge basic header visible"
+    );
+    assert!(
+        !text.contains(&STANDARD.encode(FORGE_TOKEN)),
+        "forge token (base64) visible"
+    );
 }
 
 fn bearer(key: &str) -> Option<String> {
@@ -424,19 +533,38 @@ async fn a_leased_runner_clones_and_pushes_into_its_run_namespace_only() {
     let remote = h.remote("repo-1", "wo-1");
 
     // fetch: the runner holds only a lease, and the forge saw only caretaker's credential.
-    git_ok(&work, Some("key-good"), &["clone", "--quiet", &remote, "checkout"]).await;
+    git_ok(
+        &work,
+        Some("key-good"),
+        &["clone", "--quiet", &remote, "checkout"],
+    )
+    .await;
     let checkout = work.join("checkout");
-    assert_eq!(std::fs::read_to_string(checkout.join("README")).unwrap(), "forge content\n");
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("README")).unwrap(),
+        "forge content\n"
+    );
     assert!(h.forge_hits() >= 2);
-    assert!(h.forge.auth.lock().unwrap().iter().all(|a| *a == forge_basic()), "forge saw a non-caretaker credential");
+    assert!(
+        h.forge.auth.lock().unwrap().iter().all(|a| *a == forge_basic()),
+        "forge saw a non-caretaker credential"
+    );
 
     // push: a new ref in refs/heads/run/wo-1/ lands in the forge.
     std::fs::write(checkout.join("work.txt"), "from the runner\n").unwrap();
     git_ok(&checkout, None, &["add", "work.txt"]).await;
     git_ok(&checkout, None, &["commit", "--quiet", "-m", "runner work"]).await;
     let head = git_ok(&checkout, None, &["rev-parse", "HEAD"]).await;
-    git_ok(&checkout, Some("key-good"), &["push", "--quiet", "origin", "HEAD:refs/heads/run/wo-1/attempt-1"]).await;
-    assert_eq!(git_ok(&h.bare, None, &["rev-parse", "refs/heads/run/wo-1/attempt-1"]).await, head);
+    git_ok(
+        &checkout,
+        Some("key-good"),
+        &["push", "--quiet", "origin", "HEAD:refs/heads/run/wo-1/attempt-1"],
+    )
+    .await;
+    assert_eq!(
+        git_ok(&h.bare, None, &["rev-parse", "refs/heads/run/wo-1/attempt-1"]).await,
+        head
+    );
     let main_before = git_ok(&h.bare, None, &["rev-parse", "refs/heads/main"]).await;
 
     // forbidden: default branch, other run's namespace, tag, force-update of its own ref.
@@ -451,24 +579,62 @@ async fn a_leased_runner_clones_and_pushes_into_its_run_namespace_only() {
     }
     std::fs::write(checkout.join("work.txt"), "rewritten\n").unwrap();
     git_ok(&checkout, None, &["commit", "--quiet", "-am", "rewrite"]).await;
-    let out = git(&checkout, Some("key-good"), &["push", "--force", "origin", "HEAD:refs/heads/run/wo-1/attempt-1"]).await;
+    let out = git(
+        &checkout,
+        Some("key-good"),
+        &["push", "--force", "origin", "HEAD:refs/heads/run/wo-1/attempt-1"],
+    )
+    .await;
     assert!(!out.status.success(), "force push must fail");
-    assert_eq!(git_ok(&h.bare, None, &["rev-parse", "refs/heads/run/wo-1/attempt-1"]).await, head, "forge ref moved");
-    assert_eq!(git_ok(&h.bare, None, &["rev-parse", "refs/heads/main"]).await, main_before, "default branch moved");
-    assert!(git(&h.bare, None, &["rev-parse", "--verify", "refs/tags/v9"]).await.status.code() != Some(0));
-    assert!(git(&h.bare, None, &["rev-parse", "--verify", "refs/heads/run/wo-2/x"]).await.status.code() != Some(0));
+    assert_eq!(
+        git_ok(&h.bare, None, &["rev-parse", "refs/heads/run/wo-1/attempt-1"]).await,
+        head,
+        "forge ref moved"
+    );
+    assert_eq!(
+        git_ok(&h.bare, None, &["rev-parse", "refs/heads/main"]).await,
+        main_before,
+        "default branch moved"
+    );
+    assert!(
+        git(&h.bare, None, &["rev-parse", "--verify", "refs/tags/v9"])
+            .await
+            .status
+            .code()
+            != Some(0)
+    );
+    assert!(
+        git(&h.bare, None, &["rev-parse", "--verify", "refs/heads/run/wo-2/x"])
+            .await
+            .status
+            .code()
+            != Some(0)
+    );
 
     // every request is in the event log, with lease subject, repo, refs and result.
     let events = h.events();
-    let ok_push: Vec<_> = events.iter().filter(|e| e.operation == "receive_pack" && e.outcome == "allowed").collect();
+    let ok_push: Vec<_> = events
+        .iter()
+        .filter(|e| e.operation == "receive_pack" && e.outcome == "allowed")
+        .collect();
     assert_eq!(ok_push.len(), 1);
     assert_eq!(ok_push[0].refs, vec!["refs/heads/run/wo-1/attempt-1".to_owned()]);
     assert_eq!(ok_push[0].principal, "key:kid-key-good");
     assert_eq!(ok_push[0].tenant_id, "tenant-a");
-    assert_eq!((ok_push[0].repository.as_str(), ok_push[0].work_order_id.as_str()), ("repo-1", "wo-1"));
-    assert!(events.iter().any(|e| e.operation == "upload_pack" && e.outcome == "allowed"));
+    assert_eq!(
+        (ok_push[0].repository.as_str(), ok_push[0].work_order_id.as_str()),
+        ("repo-1", "wo-1")
+    );
+    assert!(events
+        .iter()
+        .any(|e| e.operation == "upload_pack" && e.outcome == "allowed"));
     for reason in ["forbidden_ref", "update_or_force"] {
-        assert!(events.iter().any(|e| e.operation == "receive_pack" && e.outcome == "denied" && e.reason == reason), "{reason}");
+        assert!(
+            events
+                .iter()
+                .any(|e| e.operation == "receive_pack" && e.outcome == "denied" && e.reason == reason),
+            "{reason}"
+        );
     }
     h.assert_events_clean();
 }
@@ -498,24 +664,56 @@ async fn missing_wrong_and_foreign_leases_never_reach_the_forge() {
     ];
     for (authorization, status, reason) in cases {
         for (method, tail, content_type) in endpoints {
-            let reply = h.call(method, tail, authorization.clone(), content_type, good_push.clone()).await;
-            assert_eq!(reply.status, status, "{authorization:?} {method} {tail}: {}", reply.body);
-            assert!(reply.body.contains(reason), "{authorization:?} {method} {tail}: {}", reply.body);
+            let reply = h
+                .call(
+                    method,
+                    tail,
+                    authorization.clone(),
+                    content_type,
+                    good_push.clone(),
+                )
+                .await;
+            assert_eq!(
+                reply.status, status,
+                "{authorization:?} {method} {tail}: {}",
+                reply.body
+            );
+            assert!(
+                reply.body.contains(reason),
+                "{authorization:?} {method} {tail}: {}",
+                reply.body
+            );
             let event = h.last();
-            assert_eq!((event.outcome.as_str(), event.reason.as_str(), event.status), ("denied", reason, status));
+            assert_eq!(
+                (event.outcome.as_str(), event.reason.as_str(), event.status),
+                ("denied", reason, status)
+            );
         }
     }
     // An authenticated-but-refused request is attributed to the lease's principal.
-    h.call("GET", "info/refs?service=git-upload-pack", bearer("key-other-run"), None, vec![]).await;
+    h.call(
+        "GET",
+        "info/refs?service=git-upload-pack",
+        bearer("key-other-run"),
+        None,
+        vec![],
+    )
+    .await;
     let event = h.last();
-    assert_eq!((event.tenant_id.as_str(), event.principal.as_str()), ("tenant-a", "key:kid-key-other-run"));
+    assert_eq!(
+        (event.tenant_id.as_str(), event.principal.as_str()),
+        ("tenant-a", "key:kid-key-other-run")
+    );
     assert_eq!(h.forge_hits(), 0, "a refused request reached the forge");
     h.assert_events_clean();
 
     // A lease for a repository the operator never listed.
     let reply = h
         .http
-        .get(format!("{}/git/v1/tenant-a/wo-1/repo-3/info/refs?service=git-upload-pack", h.base))
+        .get(format!(
+            "{}/git/v1/tenant-a/wo-1/repo-3/info/refs?service=git-upload-pack",
+            h.base
+        ))
         .header("authorization", "Bearer key-unlisted")
         .send()
         .await
@@ -525,14 +723,24 @@ async fn missing_wrong_and_foreign_leases_never_reach_the_forge() {
     // Malformed path ids are refused before any lookup, and are not echoed into the log.
     let reply = h
         .http
-        .get(format!("{}/git/v1/tenant-a/wo%201/repo-1/info/refs?service=git-upload-pack", h.base))
+        .get(format!(
+            "{}/git/v1/tenant-a/wo%201/repo-1/info/refs?service=git-upload-pack",
+            h.base
+        ))
         .header("authorization", "Bearer key-good")
         .send()
         .await
         .unwrap();
     assert_eq!(reply.status().as_u16(), 400);
     let event = h.last();
-    assert_eq!((event.reason.as_str(), event.work_order_id.as_str(), event.repository.as_str()), ("bad_path", "-", "-"));
+    assert_eq!(
+        (
+            event.reason.as_str(),
+            event.work_order_id.as_str(),
+            event.repository.as_str()
+        ),
+        ("bad_path", "-", "-")
+    );
     // The dumb protocol and unknown services are not served.
     let reply = h.call("GET", "info/refs", bearer("key-good"), None, vec![]).await;
     assert_eq!(reply.status, 400);
@@ -544,22 +752,65 @@ async fn forbidden_refs_force_deletes_and_options_are_refused_before_the_forge()
     let h = harness(Limits::default()).await;
     type Case<'a> = (Vec<(&'a str, &'a str, &'a str)>, &'a str, &'a str);
     let cases: Vec<Case> = vec![
-        (vec![(ZERO, A, "refs/heads/main")], "report-status", "forbidden_ref"),
-        (vec![(ZERO, A, "refs/heads/master")], "report-status", "forbidden_ref"),
+        (
+            vec![(ZERO, A, "refs/heads/main")],
+            "report-status",
+            "forbidden_ref",
+        ),
+        (
+            vec![(ZERO, A, "refs/heads/master")],
+            "report-status",
+            "forbidden_ref",
+        ),
         (vec![(ZERO, A, "refs/tags/v1")], "report-status", "forbidden_ref"),
-        (vec![(ZERO, A, "refs/heads/run/wo-2/x")], "report-status", "forbidden_ref"),
-        (vec![(ZERO, A, "refs/heads/run/wo-1/../main")], "report-status", "bad_ref_name"),
-        (vec![(A, A, "refs/heads/run/wo-1/x")], "report-status", "update_or_force"),
-        (vec![(A, ZERO, "refs/heads/run/wo-1/x")], "report-status delete-refs", "delete"),
-        (vec![(ZERO, A, "refs/heads/run/wo-1/x"), (ZERO, A, "refs/heads/main")], "report-status", "forbidden_ref"),
-        (vec![(ZERO, A, "refs/heads/run/wo-1/x")], "report-status push-options", "push_options"),
+        (
+            vec![(ZERO, A, "refs/heads/run/wo-2/x")],
+            "report-status",
+            "forbidden_ref",
+        ),
+        (
+            vec![(ZERO, A, "refs/heads/run/wo-1/../main")],
+            "report-status",
+            "bad_ref_name",
+        ),
+        (
+            vec![(A, A, "refs/heads/run/wo-1/x")],
+            "report-status",
+            "update_or_force",
+        ),
+        (
+            vec![(A, ZERO, "refs/heads/run/wo-1/x")],
+            "report-status delete-refs",
+            "delete",
+        ),
+        (
+            vec![(ZERO, A, "refs/heads/run/wo-1/x"), (ZERO, A, "refs/heads/main")],
+            "report-status",
+            "forbidden_ref",
+        ),
+        (
+            vec![(ZERO, A, "refs/heads/run/wo-1/x")],
+            "report-status push-options",
+            "push_options",
+        ),
     ];
     for (commands, caps, reason) in cases {
-        let reply = h.call("POST", "git-receive-pack", bearer("key-good"), Some(PUSH), push_body(&commands, caps)).await;
+        let reply = h
+            .call(
+                "POST",
+                "git-receive-pack",
+                bearer("key-good"),
+                Some(PUSH),
+                push_body(&commands, caps),
+            )
+            .await;
         assert_eq!(reply.status, 403, "{commands:?}: {}", reply.body);
         assert!(reply.body.contains(reason), "{commands:?}: {}", reply.body);
         let event = h.last();
-        assert_eq!((event.outcome.as_str(), event.reason.as_str()), ("denied", reason));
+        assert_eq!(
+            (event.outcome.as_str(), event.reason.as_str()),
+            ("denied", reason)
+        );
         assert_eq!(event.principal, "key:kid-key-good");
         assert_eq!(event.operation, "receive_pack");
     }
@@ -570,33 +821,72 @@ async fn forbidden_refs_force_deletes_and_options_are_refused_before_the_forge()
             "git-receive-pack",
             bearer("key-good"),
             Some(PUSH),
-            push_body(&[(ZERO, A, &format!("refs/heads/{}", "x".repeat(400)))], "report-status"),
+            push_body(
+                &[(ZERO, A, &format!("refs/heads/{}", "x".repeat(400)))],
+                "report-status",
+            ),
         )
         .await;
     assert_eq!(reply.status, 403);
     assert!(h.last().refs.iter().all(|r| r.len() <= 200));
     // Malformed bodies, wrong content type, encoded bodies.
-    let reply = h.call("POST", "git-receive-pack", bearer("key-good"), Some(PUSH), b"not a pkt line".to_vec()).await;
+    let reply = h
+        .call(
+            "POST",
+            "git-receive-pack",
+            bearer("key-good"),
+            Some(PUSH),
+            b"not a pkt line".to_vec(),
+        )
+        .await;
     assert_eq!((reply.status, h.last().reason.as_str()), (403, "malformed"));
-    let reply = h.call("POST", "git-receive-pack", bearer("key-good"), Some("text/plain"), vec![]).await;
-    assert_eq!((reply.status, h.last().reason.as_str()), (415, "bad_content_type"));
+    let reply = h
+        .call(
+            "POST",
+            "git-receive-pack",
+            bearer("key-good"),
+            Some("text/plain"),
+            vec![],
+        )
+        .await;
+    assert_eq!(
+        (reply.status, h.last().reason.as_str()),
+        (415, "bad_content_type")
+    );
     assert_eq!(h.forge_hits(), 0, "a refused push reached the forge");
     h.assert_events_clean();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn oversized_bodies_are_refused_before_the_forge() {
-    let h = harness(Limits { max_push_bytes: 1024, max_fetch_request_bytes: 512, ..Limits::default() }).await;
+    let h = harness(Limits {
+        max_push_bytes: 1024,
+        max_fetch_request_bytes: 512,
+        ..Limits::default()
+    })
+    .await;
     let mut big = push_body(&[(ZERO, A, "refs/heads/run/wo-1/x")], "report-status");
     big.extend(std::iter::repeat_n(7u8, 4096));
-    let reply = h.call("POST", "git-receive-pack", bearer("key-good"), Some(PUSH), big).await;
+    let reply = h
+        .call("POST", "git-receive-pack", bearer("key-good"), Some(PUSH), big)
+        .await;
     assert_eq!((reply.status, h.last().reason.as_str()), (413, "oversized"));
-    let reply = h.call("POST", "git-upload-pack", bearer("key-good"), Some(FETCH), vec![b'0'; 2048]).await;
+    let reply = h
+        .call(
+            "POST",
+            "git-upload-pack",
+            bearer("key-good"),
+            Some(FETCH),
+            vec![b'0'; 2048],
+        )
+        .await;
     assert_eq!((reply.status, h.last().reason.as_str()), (413, "oversized"));
     assert_eq!(h.forge_hits(), 0);
     // Within the limit the same body shape passes policy and is forwarded (the forge sees it).
     let small = push_body(&[(ZERO, A, "refs/heads/run/wo-1/x")], "report-status");
-    let reply = h.call("POST", "git-receive-pack", bearer("key-good"), Some(PUSH), small).await;
+    let reply = h
+        .call("POST", "git-receive-pack", bearer("key-good"), Some(PUSH), small)
+        .await;
     assert_ne!(reply.status, 413);
     assert_eq!(h.forge_hits(), 1);
     h.assert_events_clean();
@@ -606,12 +896,28 @@ async fn oversized_bodies_are_refused_before_the_forge() {
 async fn redirects_and_echoed_credentials_never_reach_or_return_the_forge_token() {
     let h = harness(Limits::default()).await;
     // A forge that redirects: the credential must not follow, the runner sees a generic 502.
-    let url = format!("{}/git/v1/tenant-a/wo-1/redirect/info/refs?service=git-upload-pack", h.base);
-    let reply = h.http.get(url).header("authorization", "Bearer key-redirect").send().await.unwrap();
+    let url = format!(
+        "{}/git/v1/tenant-a/wo-1/redirect/info/refs?service=git-upload-pack",
+        h.base
+    );
+    let reply = h
+        .http
+        .get(url)
+        .header("authorization", "Bearer key-redirect")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(reply.status().as_u16(), 502);
     let body = reply.text().await.unwrap();
-    assert!(body.contains("upstream error") && !body.contains("stolen"), "{body}");
-    assert_eq!(h.redirect_target_hits.load(Ordering::SeqCst), 0, "the redirect was followed");
+    assert!(
+        body.contains("upstream error") && !body.contains("stolen"),
+        "{body}"
+    );
+    assert_eq!(
+        h.redirect_target_hits.load(Ordering::SeqCst),
+        0,
+        "the redirect was followed"
+    );
     assert_eq!(h.last().outcome, "error");
 
     // A forge that echoes the credential in a push response: the response is withheld.
@@ -634,7 +940,10 @@ async fn redirects_and_echoed_credentials_never_reach_or_return_the_forge_token(
 
 #[test]
 fn upstream_table_rules() {
-    let ok = parse_upstreams("tenant-a/repo-1=https://forge.example/o/r.git, tenant-a/repo-2=http://127.0.0.1:3000/o/r").unwrap();
+    let ok = parse_upstreams(
+        "tenant-a/repo-1=https://forge.example/o/r.git, tenant-a/repo-2=http://127.0.0.1:3000/o/r",
+    )
+    .unwrap();
     assert_eq!(ok.len(), 2);
     for bad in [
         "",
@@ -703,9 +1012,28 @@ async fn shed_status(h: &Harness, wo: &str, key: &str) -> u16 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn global_cap_sheds_before_auth_or_buffering_and_never_touches_the_forge() {
-    let h = Arc::new(harness(Limits { max_in_flight: 1, ..Limits::default() }).await);
+    let h = Arc::new(
+        harness(Limits {
+            max_in_flight: 1,
+            ..Limits::default()
+        })
+        .await,
+    );
     let holder = hold_push(&h, "wo-1", "key-good", 100_000).await;
-    wait_until("the holder's global permit", || h.admission.global.available_permits() == 0).await;
+    wait_until("the holder's global permit", || {
+        h.admission.global.available_permits() == 0
+    })
+    .await;
+    // The lease lane is taken after authentication: once it is held the holder's own resolver
+    // call has been made, so the baseline below counts only what the shed requests cost.
+    wait_until("the holder to pass authentication", || {
+        h.admission
+            .per_lease
+            .lock()
+            .values()
+            .any(|lane| lane.available_permits() < DEFAULT_MAX_PER_LEASE)
+    })
+    .await;
     let resolves = h.kleis.calls.load(Ordering::SeqCst);
 
     // Five concurrent pushes (each declaring 8 MB) beyond the cap: all shed at once.
@@ -717,15 +1045,30 @@ async fn global_cap_sheds_before_auth_or_buffering_and_never_touches_the_forge()
     let statuses = futures_join(shed).await;
     assert_eq!(statuses, vec![503; 5]);
     let event = h.last();
-    assert_eq!((event.outcome.as_str(), event.reason.as_str(), event.status), ("denied", "busy", 503));
+    assert_eq!(
+        (event.outcome.as_str(), event.reason.as_str(), event.status),
+        ("denied", "busy", 503)
+    );
     assert_eq!(event.principal, "-", "shed before authentication");
-    assert_eq!(h.kleis.calls.load(Ordering::SeqCst), resolves, "a shed request cost a resolver call");
+    assert_eq!(
+        h.kleis.calls.load(Ordering::SeqCst),
+        resolves,
+        "a shed request cost a resolver call"
+    );
     assert_eq!(h.forge_hits(), 0, "a shed request reached the forge");
 
     // The lane frees when the holder goes away, and the same request then succeeds.
     drop(holder);
-    wait_until("the permit to return", || h.admission.global.available_permits() == 1).await;
-    let reply = h.http.get(format!("{}/git/v1/tenant-a/wo-2/repo-1/info/refs?service=git-upload-pack", h.base))
+    wait_until("the permit to return", || {
+        h.admission.global.available_permits() == 1
+    })
+    .await;
+    let reply = h
+        .http
+        .get(format!(
+            "{}/git/v1/tenant-a/wo-2/repo-1/info/refs?service=git-upload-pack",
+            h.base
+        ))
         .header("authorization", "Bearer key-good2")
         .send()
         .await
@@ -745,9 +1088,23 @@ async fn futures_join(tasks: Vec<impl std::future::Future<Output = u16> + Send +
 
 #[tokio::test(flavor = "multi_thread")]
 async fn per_lease_cap_sheds_one_lease_and_leaves_the_others_alone() {
-    let h = Arc::new(harness(Limits { max_in_flight: 8, max_per_lease: 1, ..Limits::default() }).await);
+    let h = Arc::new(
+        harness(Limits {
+            max_in_flight: 8,
+            max_per_lease: 1,
+            ..Limits::default()
+        })
+        .await,
+    );
     let holder = hold_push(&h, "wo-1", "key-good", 100_000).await;
-    wait_until("the holder's lease lane", || h.admission.per_lease.lock().values().any(|l| l.available_permits() == 0)).await;
+    wait_until("the holder's lease lane", || {
+        h.admission
+            .per_lease
+            .lock()
+            .values()
+            .any(|l| l.available_permits() == 0)
+    })
+    .await;
 
     let mut shed = Vec::new();
     for _ in 0..5 {
@@ -757,11 +1114,19 @@ async fn per_lease_cap_sheds_one_lease_and_leaves_the_others_alone() {
     assert_eq!(futures_join(shed).await, vec![429; 5]);
     let event = h.last();
     assert_eq!((event.reason.as_str(), event.status), ("lease_busy", 429));
-    assert_eq!(event.principal, "key:kid-key-good", "shed after authentication, attributed to the lease");
+    assert_eq!(
+        event.principal, "key:kid-key-good",
+        "shed after authentication, attributed to the lease"
+    );
     assert_eq!(h.forge_hits(), 0, "a shed request reached the forge");
 
     // Another run's lease is unaffected.
-    let reply = h.http.get(format!("{}/git/v1/tenant-a/wo-2/repo-1/info/refs?service=git-upload-pack", h.base))
+    let reply = h
+        .http
+        .get(format!(
+            "{}/git/v1/tenant-a/wo-2/repo-1/info/refs?service=git-upload-pack",
+            h.base
+        ))
         .header("authorization", "Bearer key-good2")
         .send()
         .await
@@ -775,7 +1140,10 @@ async fn per_lease_cap_sheds_one_lease_and_leaves_the_others_alone() {
 fn defaults_bound_the_memory_a_burst_can_pin() {
     let limits = Limits::default();
     let worst = limits.max_in_flight * limits.max_push_bytes;
-    assert!(worst <= 512 * 1024 * 1024, "default worst-case push buffering is {worst} bytes");
+    assert!(
+        worst <= 512 * 1024 * 1024,
+        "default worst-case push buffering is {worst} bytes"
+    );
     assert!(limits.max_per_lease <= limits.max_in_flight);
 }
 
@@ -784,15 +1152,31 @@ fn defaults_bound_the_memory_a_burst_can_pin() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_burst_of_garbage_bearers_costs_at_most_the_resolver_cap() {
     let h = Arc::new(
-        harness(Limits { max_in_flight: 256, max_per_lease: 256, max_resolves: 4, ..Limits::default() }).await,
+        harness(Limits {
+            max_in_flight: 256,
+            max_per_lease: 256,
+            max_resolves: 4,
+            ..Limits::default()
+        })
+        .await,
     );
     h.kleis.delay_ms.store(400, Ordering::SeqCst);
     let mut tasks = Vec::new();
     for i in 0..40 {
         let h = h.clone();
         tasks.push(tokio::spawn(async move {
-            let url = format!("{}/git/v1/tenant-a/wo-1/repo-1/info/refs?service=git-upload-pack", h.base);
-            h.http.get(url).header("authorization", format!("Bearer garbage-{i}")).send().await.unwrap().status().as_u16()
+            let url = format!(
+                "{}/git/v1/tenant-a/wo-1/repo-1/info/refs?service=git-upload-pack",
+                h.base
+            );
+            h.http
+                .get(url)
+                .header("authorization", format!("Bearer garbage-{i}"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
         }));
     }
     let mut statuses = Vec::new();
@@ -800,10 +1184,19 @@ async fn a_burst_of_garbage_bearers_costs_at_most_the_resolver_cap() {
         statuses.push(t.await.unwrap());
     }
     let calls = h.kleis.calls.load(Ordering::SeqCst);
-    assert!(calls <= 4, "{calls} resolver calls for a burst of 40 garbage bearers");
+    assert!(
+        calls <= 4,
+        "{calls} resolver calls for a burst of 40 garbage bearers"
+    );
     assert!(statuses.iter().all(|s| *s == 401 || *s == 503), "{statuses:?}");
-    assert!(statuses.iter().filter(|s| **s == 503).count() >= 36, "{statuses:?}");
-    assert!(h.events().iter().any(|e| e.reason == "resolver_busy" && e.status == 503));
+    assert!(
+        statuses.iter().filter(|s| **s == 503).count() >= 36,
+        "{statuses:?}"
+    );
+    assert!(h
+        .events()
+        .iter()
+        .any(|e| e.reason == "resolver_busy" && e.status == 503));
     assert_eq!(h.forge_hits(), 0);
     h.assert_events_clean();
 }
@@ -811,16 +1204,35 @@ async fn a_burst_of_garbage_bearers_costs_at_most_the_resolver_cap() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rejected_bearer_is_remembered_by_hash_and_costs_one_resolver_call() {
     let h = harness(Limits::default()).await;
-    let url = format!("{}/git/v1/tenant-a/wo-1/repo-1/info/refs?service=git-upload-pack", h.base);
+    let url = format!(
+        "{}/git/v1/tenant-a/wo-1/repo-1/info/refs?service=git-upload-pack",
+        h.base
+    );
     for _ in 0..20 {
-        let reply = h.http.get(&url).header("authorization", "Bearer same-garbage-bearer").send().await.unwrap();
+        let reply = h
+            .http
+            .get(&url)
+            .header("authorization", "Bearer same-garbage-bearer")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(reply.status().as_u16(), 401);
     }
-    assert_eq!(h.kleis.calls.load(Ordering::SeqCst), 1, "the negative cache did not absorb the repeats");
+    assert_eq!(
+        h.kleis.calls.load(Ordering::SeqCst),
+        1,
+        "the negative cache did not absorb the repeats"
+    );
     assert_eq!(h.last().reason, "invalid_key");
     // A valid key is never cached negatively or positively: each request is resolved.
     for _ in 0..3 {
-        let reply = h.http.get(&url).header("authorization", "Bearer key-good").send().await.unwrap();
+        let reply = h
+            .http
+            .get(&url)
+            .header("authorization", "Bearer key-good")
+            .send()
+            .await
+            .unwrap();
         assert_eq!(reply.status().as_u16(), 200);
     }
     assert_eq!(h.kleis.calls.load(Ordering::SeqCst), 4);
@@ -838,7 +1250,13 @@ async fn resolver_outage_fails_closed_and_the_forge_is_never_contacted() {
         ("POST", "git-receive-pack", Some(PUSH)),
     ] {
         let reply = h
-            .call(method, tail, bearer("key-good"), content_type, push_body(&[(ZERO, A, "refs/heads/run/wo-1/x")], "report-status"))
+            .call(
+                method,
+                tail,
+                bearer("key-good"),
+                content_type,
+                push_body(&[(ZERO, A, "refs/heads/run/wo-1/x")], "report-status"),
+            )
             .await;
         assert_eq!(reply.status, 503, "{method} {tail}");
         assert!(reply.body.contains("resolver_unavailable"));
@@ -851,9 +1269,25 @@ async fn resolver_outage_fails_closed_and_the_forge_is_never_contacted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn encoded_slashes_traversal_and_nul_in_the_repo_segment_are_refused() {
     let h = harness(Limits::default()).await;
-    for segment in ["repo-1%2F..%2Fx", "%2e%2e", "repo-1%00", "repo-1%2f", "..%2Frepo-1", "repo%2D1%2F%2E%2E"] {
-        let url = format!("{}/git/v1/tenant-a/wo-1/{segment}/info/refs?service=git-upload-pack", h.base);
-        let reply = h.http.get(url).header("authorization", "Bearer key-good").send().await.unwrap();
+    for segment in [
+        "repo-1%2F..%2Fx",
+        "%2e%2e",
+        "repo-1%00",
+        "repo-1%2f",
+        "..%2Frepo-1",
+        "repo%2D1%2F%2E%2E",
+    ] {
+        let url = format!(
+            "{}/git/v1/tenant-a/wo-1/{segment}/info/refs?service=git-upload-pack",
+            h.base
+        );
+        let reply = h
+            .http
+            .get(url)
+            .header("authorization", "Bearer key-good")
+            .send()
+            .await
+            .unwrap();
         let status = reply.status().as_u16();
         assert!(status == 400 || status == 404, "{segment}: {status}");
         if status == 400 {
@@ -866,7 +1300,10 @@ async fn encoded_slashes_traversal_and_nul_in_the_repo_segment_are_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_duplicate_authorization_header_is_refused() {
     let h = harness(Limits::default()).await;
-    let url = format!("{}/git/v1/tenant-a/wo-1/repo-1/info/refs?service=git-upload-pack", h.base);
+    let url = format!(
+        "{}/git/v1/tenant-a/wo-1/repo-1/info/refs?service=git-upload-pack",
+        h.base
+    );
     let reply = h
         .http
         .get(url)

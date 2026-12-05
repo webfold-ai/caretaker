@@ -6,16 +6,16 @@
 //! a different prefix, so a node lease can never be replayed as a git lease. The trusted issuer
 //! grants it with `POST /v1/keys.issue` (scopes are plain strings); caretaker only verifies.
 
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::net::IpAddr;
 use std::path::Path;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::{header::AUTHORIZATION, HeaderMap};
-use reqwest::{Client, Url};
 use parking_lot::Mutex;
+use reqwest::{Client, Url};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
@@ -32,7 +32,10 @@ pub const DEFAULT_NEGATIVE_TTL: Duration = Duration::from_secs(5);
 
 /// A tenant, repository slug or work-order id as it may appear in a path, a scope or the event log.
 pub fn is_identifier(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// The scope that authorises `work_order` to use `repo` of `tenant`.
@@ -49,15 +52,21 @@ pub fn lease_scope(tenant: &str, repo: &str, work_order: &str) -> Option<String>
 /// A secret file: a regular file, owner-only (`0600`; any group/other bit is refused), at most
 /// 1 KiB, one trailing newline tolerated. Errors name the file, never its content.
 pub fn read_secret_file(path: &Path, what: &str) -> Result<String, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("cannot open {what} file {}: {e}", path.display()))?;
-    let md = file.metadata().map_err(|e| format!("cannot stat {what} file: {e}"))?;
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("cannot open {what} file {}: {e}", path.display()))?;
+    let md = file
+        .metadata()
+        .map_err(|e| format!("cannot stat {what} file: {e}"))?;
     if !md.is_file() {
         return Err(format!("the {what} file is not a regular file"));
     }
     {
         use std::os::unix::fs::PermissionsExt;
         if md.permissions().mode() & 0o077 != 0 {
-            return Err(format!("the {what} file {} must be mode 0600 (owner only)", path.display()));
+            return Err(format!(
+                "the {what} file {} must be mode 0600 (owner only)",
+                path.display()
+            ));
         }
     }
     let mut raw = String::new();
@@ -67,7 +76,10 @@ pub fn read_secret_file(path: &Path, what: &str) -> Result<String, String> {
     if raw.len() > 1024 {
         return Err(format!("the {what} file is larger than 1 KiB"));
     }
-    let value = raw.strip_suffix("\r\n").or_else(|| raw.strip_suffix('\n')).unwrap_or(&raw);
+    let value = raw
+        .strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .unwrap_or(&raw);
     if value.is_empty() {
         return Err(format!("the {what} file is empty"));
     }
@@ -94,7 +106,10 @@ impl Caller {
 
 impl std::fmt::Debug for Caller {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Caller").field("tenant", &self.tenant).field("principal", &self.principal()).finish_non_exhaustive()
+        f.debug_struct("Caller")
+            .field("tenant", &self.tenant)
+            .field("principal", &self.principal())
+            .finish_non_exhaustive()
     }
 }
 
@@ -130,7 +145,10 @@ pub struct Resolver {
 
 impl std::fmt::Debug for Resolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Resolver").field("endpoint", &self.endpoint.as_str()).field("service_token", &"[REDACTED]").finish()
+        f.debug_struct("Resolver")
+            .field("endpoint", &self.endpoint.as_str())
+            .field("service_token", &"[REDACTED]")
+            .finish()
     }
 }
 
@@ -229,7 +247,11 @@ impl Resolver {
             return Err(fail(401, "invalid_key"));
         }
         // Fail closed and cheap: a full resolver lane sheds the request instead of queueing it.
-        let _lane = self.inflight.clone().try_acquire_owned().map_err(|_| fail(503, "resolver_busy"))?;
+        let _lane = self
+            .inflight
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| fail(503, "resolver_busy"))?;
         let mut response = self
             .client
             .post(self.endpoint.clone())
@@ -244,22 +266,33 @@ impl Resolver {
             _ => return Err(fail(503, "resolver_unavailable")),
         }
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| fail(503, "resolver_unavailable"))? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| fail(503, "resolver_unavailable"))?
+        {
             if body.len().saturating_add(chunk.len()) > MAX_RESOLVE_RESPONSE_BYTES {
                 return Err(fail(503, "resolver_unavailable"));
             }
             body.extend_from_slice(&chunk);
         }
-        let resolved: Resolution = serde_json::from_slice(&body).map_err(|_| fail(503, "resolver_unavailable"))?;
+        let resolved: Resolution =
+            serde_json::from_slice(&body).map_err(|_| fail(503, "resolver_unavailable"))?;
         if !resolved.valid {
             self.remember_invalid(digest);
             return Err(fail(401, "invalid_key"));
         }
-        let tenant = resolved.tenant.filter(|t| is_identifier(t)).ok_or_else(|| fail(503, "resolver_unavailable"))?;
+        let tenant = resolved
+            .tenant
+            .filter(|t| is_identifier(t))
+            .ok_or_else(|| fail(503, "resolver_unavailable"))?;
         Ok(Caller {
             tenant,
             subject: resolved.subject.filter(|s| !s.is_empty()),
-            key_id: resolved.key_id.filter(|id| !id.is_empty()).ok_or_else(|| fail(503, "resolver_unavailable"))?,
+            key_id: resolved
+                .key_id
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| fail(503, "resolver_unavailable"))?,
             scopes: resolved.scopes.ok_or_else(|| fail(503, "resolver_unavailable"))?,
         })
     }
@@ -294,9 +327,18 @@ mod tests {
             lease_scope("tenant-a", "repo-1", "wo-1").as_deref(),
             Some("git:lease:5e80c7b12c79d2613800aaafb2428d233de6ea650876e87184dba570aa7aa446")
         );
-        assert_ne!(lease_scope("tenant-a", "repo-1", "wo-2"), lease_scope("tenant-a", "repo-1", "wo-1"));
-        assert_ne!(lease_scope("tenant-a", "repo-2", "wo-1"), lease_scope("tenant-a", "repo-1", "wo-1"));
-        assert_ne!(lease_scope("tenant-b", "repo-1", "wo-1"), lease_scope("tenant-a", "repo-1", "wo-1"));
+        assert_ne!(
+            lease_scope("tenant-a", "repo-1", "wo-2"),
+            lease_scope("tenant-a", "repo-1", "wo-1")
+        );
+        assert_ne!(
+            lease_scope("tenant-a", "repo-2", "wo-1"),
+            lease_scope("tenant-a", "repo-1", "wo-1")
+        );
+        assert_ne!(
+            lease_scope("tenant-b", "repo-1", "wo-1"),
+            lease_scope("tenant-a", "repo-1", "wo-1")
+        );
         // The NUL separator makes the claim unambiguous.
         assert_ne!(lease_scope("a", "bc", "d"), lease_scope("ab", "c", "d"));
         assert_eq!(lease_scope("a/b", "c", "d"), None);
@@ -304,22 +346,58 @@ mod tests {
     }
 
     fn caller(scopes: Vec<String>) -> Caller {
-        Caller { tenant: "tenant-a".into(), subject: None, key_id: "k1".into(), scopes }
+        Caller {
+            tenant: "tenant-a".into(),
+            subject: None,
+            key_id: "k1".into(),
+            scopes,
+        }
     }
 
     #[test]
     fn check_lease_requires_exactly_one_matching_scope() {
         let good = lease_scope("tenant-a", "repo-1", "wo-1").unwrap();
         let other = lease_scope("tenant-a", "repo-1", "wo-2").unwrap();
-        assert_eq!(check_lease(&caller(vec![good.clone()]), "tenant-a", "repo-1", "wo-1"), Ok(()));
-        assert_eq!(check_lease(&caller(vec!["nodes:write".into(), good.clone()]), "tenant-a", "repo-1", "wo-1"), Ok(()));
+        assert_eq!(
+            check_lease(&caller(vec![good.clone()]), "tenant-a", "repo-1", "wo-1"),
+            Ok(())
+        );
+        assert_eq!(
+            check_lease(
+                &caller(vec!["nodes:write".into(), good.clone()]),
+                "tenant-a",
+                "repo-1",
+                "wo-1"
+            ),
+            Ok(())
+        );
         let reason = |c: Caller, t: &str, r: &str, w: &str| check_lease(&c, t, r, w).unwrap_err().reason;
         assert_eq!(reason(caller(vec![]), "tenant-a", "repo-1", "wo-1"), "no_lease");
-        assert_eq!(reason(caller(vec!["nodes:lease:abc".into()]), "tenant-a", "repo-1", "wo-1"), "no_lease");
-        assert_eq!(reason(caller(vec![other.clone()]), "tenant-a", "repo-1", "wo-1"), "lease_mismatch");
-        assert_eq!(reason(caller(vec![good.clone()]), "tenant-a", "repo-2", "wo-1"), "lease_mismatch");
-        assert_eq!(reason(caller(vec![good.clone(), other]), "tenant-a", "repo-1", "wo-1"), "ambiguous_lease");
-        assert_eq!(reason(caller(vec![good]), "tenant-b", "repo-1", "wo-1"), "tenant_mismatch");
+        assert_eq!(
+            reason(
+                caller(vec!["nodes:lease:abc".into()]),
+                "tenant-a",
+                "repo-1",
+                "wo-1"
+            ),
+            "no_lease"
+        );
+        assert_eq!(
+            reason(caller(vec![other.clone()]), "tenant-a", "repo-1", "wo-1"),
+            "lease_mismatch"
+        );
+        assert_eq!(
+            reason(caller(vec![good.clone()]), "tenant-a", "repo-2", "wo-1"),
+            "lease_mismatch"
+        );
+        assert_eq!(
+            reason(caller(vec![good.clone(), other]), "tenant-a", "repo-1", "wo-1"),
+            "ambiguous_lease"
+        );
+        assert_eq!(
+            reason(caller(vec![good]), "tenant-b", "repo-1", "wo-1"),
+            "tenant_mismatch"
+        );
     }
 
     #[test]
@@ -357,7 +435,10 @@ mod tests {
         }
         assert!(Resolver::from_token_file("https://kleis.example/v1/keys.resolve", &path).is_ok());
         assert!(Resolver::from_token_file("http://127.0.0.1:9/v1/keys.resolve", &path).is_ok());
-        let debug = format!("{:?}", Resolver::from_token_file("http://127.0.0.1:9/v1/keys.resolve", &path).unwrap());
+        let debug = format!(
+            "{:?}",
+            Resolver::from_token_file("http://127.0.0.1:9/v1/keys.resolve", &path).unwrap()
+        );
         assert!(!debug.contains("svc"), "{debug}");
     }
 }
@@ -372,7 +453,9 @@ mod negative_cache_tests {
         let path = dir.path().join("t");
         std::fs::write(&path, "svc").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        Resolver::from_token_file("http://127.0.0.1:9/v1/keys.resolve", &path).unwrap().with_limits(2, ttl)
+        Resolver::from_token_file("http://127.0.0.1:9/v1/keys.resolve", &path)
+            .unwrap()
+            .with_limits(2, ttl)
     }
 
     #[test]

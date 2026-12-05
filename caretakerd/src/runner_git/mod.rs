@@ -78,10 +78,14 @@ impl UpstreamCredential {
         if user.is_empty() || user.contains(':') || token.is_empty() {
             bail!("invalid upstream credential");
         }
-        let mut header = HeaderValue::from_str(&format!("Basic {}", STANDARD.encode(format!("{user}:{token}"))))
-            .map_err(|_| anyhow!("invalid upstream credential"))?;
+        let mut header =
+            HeaderValue::from_str(&format!("Basic {}", STANDARD.encode(format!("{user}:{token}"))))
+                .map_err(|_| anyhow!("invalid upstream credential"))?;
         header.set_sensitive(true);
-        Ok(Self { header, token: token.into() })
+        Ok(Self {
+            header,
+            token: token.into(),
+        })
     }
 }
 
@@ -154,7 +158,10 @@ impl Admission {
                 // Forget lanes nobody holds; a held lane has a second owner.
                 lanes.retain(|_, lane| Arc::strong_count(lane) > 1);
             }
-            lanes.entry(lease.to_owned()).or_insert_with(|| Arc::new(Semaphore::new(self.per_lease_max))).clone()
+            lanes
+                .entry(lease.to_owned())
+                .or_insert_with(|| Arc::new(Semaphore::new(self.per_lease_max)))
+                .clone()
         };
         lane.try_acquire_owned().ok()
     }
@@ -175,8 +182,12 @@ impl std::fmt::Debug for RunnerGitState {
 fn parse_upstreams(raw: &str) -> Result<BTreeMap<(String, String), Url>> {
     let mut map = BTreeMap::new();
     for entry in raw.split(',').map(str::trim).filter(|e| !e.is_empty()) {
-        let (key, url) = entry.split_once('=').ok_or_else(|| anyhow!("upstream entry must be tenant/repo=url"))?;
-        let (tenant, repo) = key.split_once('/').ok_or_else(|| anyhow!("upstream key must be tenant/repo"))?;
+        let (key, url) = entry
+            .split_once('=')
+            .ok_or_else(|| anyhow!("upstream entry must be tenant/repo=url"))?;
+        let (tenant, repo) = key
+            .split_once('/')
+            .ok_or_else(|| anyhow!("upstream key must be tenant/repo"))?;
         if !is_identifier(tenant) || !is_identifier(repo) {
             bail!("upstream tenant and repo must be identifiers ([A-Za-z0-9_-], at most 64 bytes)");
         }
@@ -201,19 +212,28 @@ pub fn router_from_env() -> Result<Option<Router>> {
     let Some(resolve_url) = std::env::var_os(ENV_RESOLVE_URL) else {
         return Ok(None);
     };
-    let resolve_url = resolve_url.to_str().ok_or_else(|| anyhow!("{ENV_RESOLVE_URL} is not UTF-8"))?;
+    let resolve_url = resolve_url
+        .to_str()
+        .ok_or_else(|| anyhow!("{ENV_RESOLVE_URL} is not UTF-8"))?;
     let path = |name: &str| -> Result<PathBuf> {
-        std::env::var_os(name).map(PathBuf::from).ok_or_else(|| anyhow!("{name} is required when {ENV_RESOLVE_URL} is set"))
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .ok_or_else(|| anyhow!("{name} is required when {ENV_RESOLVE_URL} is set"))
     };
-    let resolver = Resolver::from_token_file(resolve_url, &path(ENV_SERVICE_TOKEN_FILE)?).map_err(anyhow::Error::msg)?;
+    let resolver =
+        Resolver::from_token_file(resolve_url, &path(ENV_SERVICE_TOKEN_FILE)?).map_err(anyhow::Error::msg)?;
     let upstreams = parse_upstreams(
-        &std::env::var(ENV_UPSTREAMS).with_context(|| format!("{ENV_UPSTREAMS} is required when {ENV_RESOLVE_URL} is set"))?,
+        &std::env::var(ENV_UPSTREAMS)
+            .with_context(|| format!("{ENV_UPSTREAMS} is required when {ENV_RESOLVE_URL} is set"))?,
     )?;
-    let token = read_secret_file(&path(ENV_UPSTREAM_TOKEN_FILE)?, "upstream forge token").map_err(anyhow::Error::msg)?;
+    let token = read_secret_file(&path(ENV_UPSTREAM_TOKEN_FILE)?, "upstream forge token")
+        .map_err(anyhow::Error::msg)?;
     let user = std::env::var(ENV_UPSTREAM_USER).unwrap_or_else(|_| "x-access-token".to_owned());
     let mut limits = Limits::default();
     if let Ok(raw) = std::env::var(ENV_MAX_PUSH_BYTES) {
-        limits.max_push_bytes = raw.parse().with_context(|| format!("{ENV_MAX_PUSH_BYTES} is not a byte count"))?;
+        limits.max_push_bytes = raw
+            .parse()
+            .with_context(|| format!("{ENV_MAX_PUSH_BYTES} is not a byte count"))?;
     }
     let parse = |name: &str, default: usize| -> Result<usize> {
         match std::env::var(name) {
@@ -224,8 +244,14 @@ pub fn router_from_env() -> Result<Option<Router>> {
     limits.max_in_flight = parse(ENV_MAX_IN_FLIGHT, limits.max_in_flight)?;
     limits.max_per_lease = parse(ENV_MAX_PER_LEASE, limits.max_per_lease)?;
     limits.max_resolves = parse(ENV_MAX_RESOLVES, limits.max_resolves)?;
-    limits.negative_ttl = Duration::from_secs(parse(ENV_NEGATIVE_TTL_SECS, limits.negative_ttl.as_secs() as usize)? as u64);
-    let state = RunnerGitState::new(resolver, upstreams, UpstreamCredential::new(&user, &token)?, limits)?;
+    limits.negative_ttl =
+        Duration::from_secs(parse(ENV_NEGATIVE_TTL_SECS, limits.negative_ttl.as_secs() as usize)? as u64);
+    let state = RunnerGitState::new(
+        resolver,
+        upstreams,
+        UpstreamCredential::new(&user, &token)?,
+        limits,
+    )?;
     Ok(Some(router(state)))
 }
 
@@ -276,8 +302,14 @@ impl RunnerGitState {
 pub fn router(state: RunnerGitState) -> Router {
     Router::new()
         .route("/git/v1/:tenant/:work_order/:repo/info/refs", get(info_refs))
-        .route("/git/v1/:tenant/:work_order/:repo/git-upload-pack", post(upload_pack))
-        .route("/git/v1/:tenant/:work_order/:repo/git-receive-pack", post(receive_pack))
+        .route(
+            "/git/v1/:tenant/:work_order/:repo/git-upload-pack",
+            post(upload_pack),
+        )
+        .route(
+            "/git/v1/:tenant/:work_order/:repo/git-receive-pack",
+            post(receive_pack),
+        )
         .with_state(state)
 }
 
@@ -350,7 +382,14 @@ fn clean_ref(name: &str) -> String {
         .collect()
 }
 
-fn finish(state: &RunnerGitState, audit: Audit, outcome: &str, reason: &str, status: StatusCode, response: Response) -> Response {
+fn finish(
+    state: &RunnerGitState,
+    audit: Audit,
+    outcome: &str,
+    reason: &str,
+    status: StatusCode,
+    response: Response,
+) -> Response {
     tracing::info!(
         operation = audit.operation,
         repository = %audit.repository,
@@ -380,7 +419,10 @@ fn finish(state: &RunnerGitState, audit: Audit, outcome: &str, reason: &str, sta
 fn deny(state: &RunnerGitState, audit: Audit, status: StatusCode, reason: &'static str) -> Response {
     let mut response = (status, format!("caretaker: {reason}\n")).into_response();
     if status == StatusCode::UNAUTHORIZED {
-        response.headers_mut().insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer realm=\"caretaker-git\""));
+        response.headers_mut().insert(
+            WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"caretaker-git\""),
+        );
     }
     finish(state, audit, "denied", reason, status, response)
 }
@@ -406,7 +448,10 @@ async fn authorize(
     repo: &str,
 ) -> Result<Authorized, AuthFailure> {
     if ![tenant, work_order, repo].into_iter().all(is_identifier) {
-        return Err(AuthFailure { status: 400, reason: "bad_path" });
+        return Err(AuthFailure {
+            status: 400,
+            reason: "bad_path",
+        });
     }
     let caller = state.resolver.authenticate(headers).await?;
     audit.tenant_id = caller.tenant.clone();
@@ -416,8 +461,14 @@ async fn authorize(
         .upstreams
         .get(&(tenant.to_owned(), repo.to_owned()))
         .cloned()
-        .ok_or(AuthFailure { status: 403, reason: "repo_not_allowed" })?;
-    let lease = lease_scope(tenant, repo, work_order).ok_or(AuthFailure { status: 403, reason: "lease_mismatch" })?;
+        .ok_or(AuthFailure {
+            status: 403,
+            reason: "repo_not_allowed",
+        })?;
+    let lease = lease_scope(tenant, repo, work_order).ok_or(AuthFailure {
+        status: 403,
+        reason: "lease_mismatch",
+    })?;
     Ok(Authorized { upstream, lease })
 }
 
@@ -440,7 +491,10 @@ fn upstream_url(base: &Url, tail: &str, service: Option<Service>) -> Url {
 fn git_protocol(headers: &HeaderMap) -> Option<HeaderValue> {
     let value = headers.get("git-protocol")?;
     let text = value.to_str().ok()?;
-    let ok = text.len() <= 64 && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'=' | b':' | b'-' | b','));
+    let ok = text.len() <= 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'=' | b':' | b'-' | b','));
     ok.then(|| value.clone())
 }
 
@@ -448,13 +502,24 @@ fn content_type_is(headers: &HeaderMap, expected: &str) -> bool {
     headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case(expected)))
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case(expected))
+        })
 }
 
 fn relayed_headers(content_type: &str) -> [(axum::http::HeaderName, HeaderValue); 2] {
     [
-        (CONTENT_TYPE, HeaderValue::from_str(content_type).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"))),
-        (CACHE_CONTROL, HeaderValue::from_static("no-cache, no-store, must-revalidate")),
+        (
+            CONTENT_TYPE,
+            HeaderValue::from_str(content_type)
+                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+        ),
+        (
+            CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+        ),
     ]
 }
 
@@ -465,7 +530,11 @@ fn upstream_ok(response: &reqwest::Response, expected: &str) -> bool {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case(expected)))
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case(expected))
+            })
 }
 
 // ---------- handlers ----------
@@ -525,7 +594,12 @@ async fn info_refs(
         return upstream_failure(&state, audit, &reason);
     }
     let body = Body::from_stream(response.bytes_stream());
-    let relayed = (StatusCode::OK, relayed_headers(service.advertisement_type()), body).into_response();
+    let relayed = (
+        StatusCode::OK,
+        relayed_headers(service.advertisement_type()),
+        body,
+    )
+        .into_response();
     finish(&state, audit, "allowed", "ok", StatusCode::OK, relayed)
 }
 
@@ -548,12 +622,27 @@ async fn upload_pack(
         return deny(&state, audit, StatusCode::TOO_MANY_REQUESTS, "lease_busy");
     };
     if !content_type_is(&headers, service.request_type()) {
-        return deny(&state, audit, StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_content_type");
+        return deny(
+            &state,
+            audit,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "bad_content_type",
+        );
     }
-    let gzip = match headers.get(CONTENT_ENCODING).map(|v| v.to_str().map(str::to_ascii_lowercase)) {
+    let gzip = match headers
+        .get(CONTENT_ENCODING)
+        .map(|v| v.to_str().map(str::to_ascii_lowercase))
+    {
         None => false,
         Some(Ok(v)) if v == "gzip" => true,
-        Some(_) => return deny(&state, audit, StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_content_encoding"),
+        Some(_) => {
+            return deny(
+                &state,
+                audit,
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "bad_content_encoding",
+            )
+        }
     };
     let bytes = match axum::body::to_bytes(body, state.limits.max_fetch_request_bytes).await {
         Ok(b) => b,
@@ -609,12 +698,25 @@ async fn receive_pack(
         return deny(&state, audit, StatusCode::TOO_MANY_REQUESTS, "lease_busy");
     };
     if !content_type_is(&headers, service.request_type()) {
-        return deny(&state, audit, StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_content_type");
+        return deny(
+            &state,
+            audit,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "bad_content_type",
+        );
     }
     if headers.contains_key(CONTENT_ENCODING) {
-        return deny(&state, audit, StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_content_encoding");
+        return deny(
+            &state,
+            audit,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "bad_content_encoding",
+        );
     }
-    let declared = headers.get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+    let declared = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
     if declared.is_some_and(|n| n > state.limits.max_push_bytes as u64) {
         audit.bytes_in = declared.unwrap_or(0);
         return deny(&state, audit, StatusCode::PAYLOAD_TOO_LARGE, "oversized");
@@ -673,10 +775,16 @@ async fn receive_pack(
         }
     }
     if contains(&report, state.credential.token.as_bytes()) {
-        tracing::error!("upstream receive-pack response echoed the forge credential; withheld from the runner");
+        tracing::error!(
+            "upstream receive-pack response echoed the forge credential; withheld from the runner"
+        );
         return upstream_failure(&state, audit, "upstream_response_withheld");
     }
-    let reason = if contains(&report, b"ng refs/") || contains(&report, b"unpack error") { "forge_ref_rejected" } else { "ok" };
+    let reason = if contains(&report, b"ng refs/") || contains(&report, b"unpack error") {
+        "forge_ref_rejected"
+    } else {
+        "ok"
+    };
     let relayed = (StatusCode::OK, relayed_headers(service.result_type()), report).into_response();
     finish(&state, audit, "allowed", reason, StatusCode::OK, relayed)
 }
