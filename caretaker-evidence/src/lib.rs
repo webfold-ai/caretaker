@@ -439,6 +439,10 @@ pub enum EvidenceEvent {
     /// profile ensured on which repo (file writes + ruleset upsert +
     /// measured score) — asset digests only, never file contents.
     OssfCompliance(OssfComplianceEvent),
+
+    /// §3.14: a request to the runner-facing git endpoint. Lease subject, repo, refs, result;
+    /// never a credential.
+    RunnerGit(RunnerGitEvent),
 }
 
 // ---------- event payload schemas ----------
@@ -785,6 +789,34 @@ pub struct OssfComplianceEvent {
     pub scorecard_score: Option<f64>,
 }
 
+/// §3.14: one request to the runner-facing git endpoint (Orca item 186). Carries the lease identity,
+/// the repository and run, the refs the request named and its result — **never a bearer, a lease key
+/// or a forge credential**, and never forge-supplied text (`reason` is a fixed code).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunnerGitEvent {
+    pub ts: DateTime<Utc>,
+    /// Tenant resolved from the lease (`-` when the request never authenticated).
+    pub tenant_id: String,
+    /// Lease subject: `subject:<sub>` or `key:<id>`; `-` when unauthenticated.
+    pub principal: String,
+    /// Repository slug from the request path (`-` when it was not a valid identifier).
+    pub repository: String,
+    /// Run / work-order id from the request path (`-` when it was not a valid identifier).
+    pub work_order_id: String,
+    /// `info_refs_upload_pack`, `info_refs_receive_pack`, `upload_pack`, `receive_pack` or `unknown`.
+    pub operation: String,
+    /// Refs named by a push (sanitised, bounded); empty for fetches.
+    pub refs: Vec<String>,
+    /// `allowed`, `denied` or `error`.
+    pub outcome: String,
+    /// Stable reason code (`ok`, `no_lease`, `lease_mismatch`, `forbidden_ref`, `oversized`, …).
+    pub reason: String,
+    /// HTTP status returned to the runner.
+    pub status: u16,
+    /// Request body bytes received from the runner.
+    pub bytes_in: u64,
+}
+
 // ---------- the global sink + helper API ----------
 
 static GLOBAL_SINK: Mutex<Option<Arc<dyn EventSink>>> = Mutex::new(None);
@@ -841,6 +873,7 @@ impl EvidenceEvent {
             EvidenceEvent::ArtifactPublished(_) => "artifact_published",
             EvidenceEvent::ForgeBench(_) => "forge_bench",
             EvidenceEvent::OssfCompliance(_) => "ossf_compliance",
+            EvidenceEvent::RunnerGit(_) => "runner_git",
         }
     }
 }

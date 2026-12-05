@@ -32,6 +32,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+pub mod runner_push;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -163,6 +165,10 @@ impl Default for PolicyTable {
                     vec!["rev-parse".to_owned()],
                     vec!["hash-object".to_owned()],
                     vec!["ls-files".to_owned()],
+                    // The runner-facing endpoint (`caretakerd`, Orca item 186) serves these two
+                    // transports; `runner_push` narrows `receive-pack` to the per-run namespace.
+                    vec!["upload-pack".to_owned()],
+                    vec!["receive-pack".to_owned()],
                 ],
                 fs_read: vec!["/workspace".to_owned()],
                 fs_write: vec!["/workspace".to_owned()],

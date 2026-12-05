@@ -33,6 +33,7 @@ use caretaker_worker::Worker;
 
 mod gitlab_oauth;
 mod mcp;
+mod runner_git;
 mod threats;
 mod webhook;
 use webhook::{router as webhook_router, WebhookState};
@@ -500,6 +501,10 @@ async fn run(
                 .context("configuring read-only caretaker MCP endpoint")?,
         );
         info!("read-only MCP endpoint enabled at /mcp");
+    }
+    if let Some(runner_git) = runner_git::router_from_env().context("configuring the runner git endpoint")? {
+        app = app.merge(runner_git);
+        info!("runner git endpoint enabled at /git/v1");
     }
     if let Some(provider) = gitlab_oauth_provider {
         let base_url = url::Url::parse(
