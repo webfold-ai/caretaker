@@ -103,8 +103,16 @@ impl RepoIdentity {
     }
 }
 
-/// Every `{{...}}` in `text` that is not a GitHub `${{ ... }}` expression: a template placeholder that
-/// was never rendered. Used on rendered output (it must be empty) and on raw templates.
+/// The placeholder names this renderer substitutes. Anything spelled like one of these is ours, so it
+/// is never excused as a GitHub expression whatever precedes it, and never accepted half-written.
+pub const KNOWN_PLACEHOLDERS: [&str; 4] = ["REPO_PATH", "CRATE_NAME", "IMPORT_ENTRY", "CODE_OWNERS"];
+
+/// Every template placeholder in `text` that was never rendered:
+/// - any complete `{{...}}` not preceded by `$` (a GitHub `${{ ... }}` expression is not one);
+/// - a known name (`{{CRATE_NAME` ...) in any form: after one or more `$`, or with one closing brace
+///   or none. `${{CRATE_NAME}}` names no GitHub context, so it is ours and unrendered.
+///
+/// Used on the literal template text (it must be empty after rendering) and on raw templates.
 #[must_use]
 pub fn unrendered_placeholders(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
@@ -112,11 +120,39 @@ pub fn unrendered_placeholders(text: &str) -> Vec<String> {
     let mut from = 0;
     while let Some(off) = text[from..].find("{{") {
         let at = from + off;
-        let Some(len) = text[at..].find("}}") else {
-            break;
-        };
-        if at == 0 || bytes[at - 1] != b'$' {
-            out.push(text[at..at + len + 2].to_owned());
+        let after = &text[at + 2..];
+        // Whitespace after the braces is the usual GitHub spelling (`${{ CRATE_NAME }}`): skip it.
+        let lead = after.len() - after.trim_start().len();
+        let named = &after[lead..];
+        let known = KNOWN_PLACEHOLDERS.iter().find(|n| {
+            named.starts_with(**n)
+                && !named[n.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if let Some(name) = known {
+            let mut end = at + 2 + lead + name.len();
+            // Whitespace before the closing braces belongs to it only when braces follow.
+            let tail = &text[end..];
+            let gap = tail.len() - tail.trim_start().len();
+            if tail[gap..].starts_with('}') {
+                end += gap;
+            }
+            for _ in 0..2 {
+                if text[end..].starts_with('}') {
+                    end += 1;
+                }
+            }
+            let mut start = at;
+            while start > 0 && bytes[start - 1] == b'$' {
+                start -= 1;
+            }
+            out.push(text[start..end].to_owned());
+            from = end;
+            continue;
+        }
+        if let Some(len) = after.find("}}") {
+            if at == 0 || bytes[at - 1] != b'$' {
+                out.push(text[at..at + 2 + len + 2].to_owned());
+            }
         }
         from = at + 2;
     }
@@ -124,9 +160,12 @@ pub fn unrendered_placeholders(text: &str) -> Vec<String> {
 }
 
 /// Substitute every known `{{NAME}}` in one pass (a value is never re-scanned), then refuse any
-/// `{{...}}` left over, whatever its name.
+/// placeholder left in the LITERAL template text, whatever its name. The scan runs on the literal
+/// pieces only (values cut out), so a value ending in `$` cannot make a following `{{X}}` look like a
+/// GitHub expression, and a value is never mistaken for template text.
 fn render(template: &str, subs: &[(&str, &str)], path: &str) -> Result<String, OssfError> {
     let mut out = String::with_capacity(template.len());
+    let mut literal = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(at) = rest.find("{{") {
         let after = &rest[at + 2..];
@@ -137,18 +176,31 @@ fn render(template: &str, subs: &[(&str, &str)], path: &str) -> Result<String, O
         let dollar = at > 0 && rest.as_bytes()[at - 1] == b'$';
         match known {
             Some((end, value)) if !dollar => {
+                // The scan below sees literal text only, so a value that spells a placeholder is
+                // refused here (validate() refuses it earlier; this is the second line).
+                if value.contains("{{") || value.contains("}}") {
+                    return Err(OssfError::UnresolvedPlaceholder {
+                        placeholder: format!("{{{{{}}}}}", &after[..end]),
+                        path: path.to_owned(),
+                    });
+                }
                 out.push_str(&rest[..at]);
+                literal.push_str(&rest[..at]);
+                // A separator no template contains: the literal pieces never touch each other.
+                literal.push('\u{1f}');
                 out.push_str(value);
                 rest = &after[end + 2..];
             }
             _ => {
                 out.push_str(&rest[..at + 2]);
+                literal.push_str(&rest[..at + 2]);
                 rest = after;
             }
         }
     }
     out.push_str(rest);
-    if let Some(left) = unrendered_placeholders(&out).into_iter().next() {
+    literal.push_str(rest);
+    if let Some(left) = unrendered_placeholders(&literal).into_iter().next() {
         return Err(OssfError::UnresolvedPlaceholder {
             placeholder: left,
             path: path.to_owned(),
@@ -271,9 +323,32 @@ mod tests {
 
     #[test]
     fn render_leaves_github_expressions_alone() {
-        let t = "run: echo ${{ github.ref_name }} ${{CRATE_NAME}}";
-        // `${{CRATE_NAME}}` is a GitHub expression, not our placeholder: kept as is, not an error.
+        let t = "run: echo ${{ github.ref_name }} ${{github.sha}} $${{ x }}";
         assert_eq!(render(t, &SUBS, "p").unwrap(), t);
+    }
+
+    #[test]
+    fn a_dollar_before_a_known_name_is_still_our_unrendered_placeholder() {
+        // Decision: `${{CRATE_NAME}}` is not a GitHub context (it names no context); leaving it would
+        // ship it unrendered and unseen, so the renderer refuses it.
+        for t in ["a ${{CRATE_NAME}} b", "a $${{CRATE_NAME}} b", "${{REPO_PATH}}"] {
+            let err = render(t, &SUBS, "f.yml").unwrap_err();
+            assert!(
+                matches!(err, OssfError::UnresolvedPlaceholder { .. }),
+                "{t}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn second_order_a_value_ending_in_a_dollar_cannot_hide_a_following_placeholder() {
+        // The value is substituted first; the scan must not see its `$` as a GitHub-expression prefix.
+        let subs = [("CRATE_NAME", "a$")];
+        let err = render("{{CRATE_NAME}}{{X}}", &subs, "p").unwrap_err();
+        assert!(
+            matches!(&err, OssfError::UnresolvedPlaceholder { placeholder, .. } if placeholder == "{{X}}"),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -296,5 +371,108 @@ mod tests {
         assert!(unrendered_placeholders("nothing here").is_empty());
         // An unterminated `{{` is not a placeholder and must not panic or loop.
         assert!(unrendered_placeholders("a {{ never closed").is_empty());
+    }
+
+    #[test]
+    fn spaced_known_names_after_a_dollar_are_ours_and_unrendered() {
+        // The spaced spelling is the usual GitHub style the templates themselves use, so a known
+        // name inside it must not be a way past the detector. Whitespace after the braces and
+        // before the closing braces is skipped; one or two dollars do not excuse it.
+        for t in [
+            "${{ CRATE_NAME }}",
+            "$${{ CRATE_NAME }}",
+            "${{  REPO_PATH  }}",
+            "${{\tCRATE_NAME}}",
+            "${{\nCRATE_NAME}}",
+        ] {
+            let found = unrendered_placeholders(&format!("a {t} b"));
+            assert_eq!(found, [t], "detector on {t:?}");
+            let err = render(&format!("a {t} b"), &SUBS, "f.yml").unwrap_err();
+            assert!(
+                matches!(err, OssfError::UnresolvedPlaceholder { .. }),
+                "{t:?}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn github_contexts_that_merely_mention_a_known_name_stay_alone() {
+        for t in [
+            "${{ github.ref }}",
+            "${{ matrix.CRATE_NAME }}",
+            "${{ env.CRATE_NAME }}",
+            "${{ secrets.CODE_OWNERS }}",
+            "${{CRATE_NAME_X}}",
+            "${{ CRATE_NAME_X }}",
+        ] {
+            assert!(unrendered_placeholders(t).is_empty(), "{t} was flagged");
+            assert_eq!(render(t, &SUBS, "p").unwrap(), t, "{t} was changed");
+        }
+    }
+
+    #[test]
+    fn identifier_boundary_includes_the_underscore() {
+        // `CRATE_NAME_X` is not `CRATE_NAME`: unknown, so flagged as an unknown complete placeholder
+        // (no dollar), left alone after a dollar. Not the known name followed by `_X}}`.
+        assert_eq!(unrendered_placeholders("{{CRATE_NAME_X}}"), ["{{CRATE_NAME_X}}"]);
+        let err = render("{{CRATE_NAME_X}}", &SUBS, "p").unwrap_err();
+        assert!(
+            matches!(&err, OssfError::UnresolvedPlaceholder { placeholder, .. } if placeholder == "{{CRATE_NAME_X}}"),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn render_refuses_a_value_that_carries_only_one_half_of_a_brace_pair() {
+        for v in ["a{{b", "a}}b", "{{", "}}"] {
+            let subs = [("CRATE_NAME", v)];
+            let err = render("x {{CRATE_NAME}} y", &subs, "p").unwrap_err();
+            assert!(
+                matches!(err, OssfError::UnresolvedPlaceholder { .. }),
+                "{v:?}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_known_name_without_closing_braces_does_not_swallow_following_text() {
+        assert_eq!(
+            unrendered_placeholders("x {{ CRATE_NAME and more"),
+            ["{{ CRATE_NAME"]
+        );
+        assert_eq!(
+            unrendered_placeholders("x ${{ CRATE_NAME }} y"),
+            ["${{ CRATE_NAME }}"]
+        );
+    }
+
+    #[test]
+    fn known_placeholder_list_matches_what_is_substituted() {
+        let id = RepoIdentity::new("o/r", "c", "a::b", "@a/b @c/d");
+        let mut subs: Vec<&str> = id.substitutions().iter().map(|(n, _)| *n).collect();
+        let mut known = KNOWN_PLACEHOLDERS.to_vec();
+        known.sort_unstable();
+        subs.sort_unstable();
+        assert_eq!(known, subs);
+    }
+
+    #[test]
+    fn detector_decides_dollar_prefixed_known_names_and_broken_braces() {
+        // A known name is ours whatever precedes it: one dollar, two dollars.
+        assert_eq!(
+            unrendered_placeholders("x ${{CRATE_NAME}} y"),
+            ["${{CRATE_NAME}}"]
+        );
+        assert_eq!(unrendered_placeholders("$${{REPO_PATH}}"), ["$${{REPO_PATH}}"]);
+        // A single closing brace, or none, after a known name is a malformed placeholder, flagged.
+        assert_eq!(unrendered_placeholders("a {{CRATE_NAME} b"), ["{{CRATE_NAME}"]);
+        assert_eq!(unrendered_placeholders("a {{CODE_OWNERS"), ["{{CODE_OWNERS"]);
+        // At most two closing braces belong to the placeholder; a third is ordinary text.
+        assert_eq!(unrendered_placeholders("{{CRATE_NAME}}}"), ["{{CRATE_NAME}}"]);
+        // GitHub expressions and longer identifiers stay alone.
+        assert!(unrendered_placeholders("${{ github.ref }} ${{github.sha}} $${{ x }}").is_empty());
+        assert!(unrendered_placeholders("${{CRATE_NAMES}}").is_empty());
+        // Without a dollar an unknown complete placeholder is still flagged.
+        assert_eq!(unrendered_placeholders("{{CRATE_NAMES}}"), ["{{CRATE_NAMES}}"]);
     }
 }
