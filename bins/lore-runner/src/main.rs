@@ -47,6 +47,14 @@ async fn main() {
         tracing::warn!("`docker buildx` is not available; this runner will not accept buildkit jobs");
     }
 
+    // Advertise `microvm` only where Firecracker + /dev/kvm exist (deploy/proxmox/MICROVM-CONTRACT.md).
+    let microvm_cfg = executor_microvm::MicrovmConfig::from_env();
+    if executor_microvm::MicrovmExecutor::available(&microvm_cfg) {
+        registry.register(Arc::new(executor_microvm::MicrovmExecutor::new(microvm_cfg)));
+    } else {
+        tracing::warn!("firecracker or /dev/kvm is not available; this runner will not accept microvm jobs");
+    }
+
     let capabilities = host_capabilities::probe(runner_id, registry.kinds());
     tracing::info!(
         os = %capabilities.os,

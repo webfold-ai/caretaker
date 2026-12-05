@@ -6,7 +6,7 @@ A build and test runner service in Rust. Clients submit jobs to a queue. Runner 
 
 Preview. The workspace is version 0.1.0 (`publish = false`; not on crates.io). The repository is private. The author of this README change did not build or run it (not verified).
 
-Per the crate descriptions in `crates/*/Cargo.toml`, these parts exist: the job wire format, the daemon core, the rootless-container executor, the BuildKit image-build executor, the deny-by-default egress proxy, the queue client for `iotadb` and the webhook intake service. These crates are placeholders only: `executor-microvm`, `executor-agent`, `log-stream`, `attestation` and `artifact-client`. The Nix build file still names an older build layer; read [`docs/NIX.md`](docs/NIX.md) before using it.
+Per the crate descriptions in `crates/*/Cargo.toml`, these parts exist: the job wire format, the daemon core, the rootless-container executor, the BuildKit image-build executor, the deny-by-default egress proxy, the queue client for `iotadb` and the webhook intake service. `executor-microvm` is partly built (Firecracker lifecycle, admission, vsock agent client; no guest image yet, see `deploy/proxmox/`). These crates are placeholders only: `executor-agent`, `log-stream`, `attestation` and `artifact-client`. The Nix build file still names an older build layer; read [`docs/NIX.md`](docs/NIX.md) before using it.
 
 ## What it does
 
