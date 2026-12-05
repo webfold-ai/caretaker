@@ -44,7 +44,7 @@ async fn call(sock: &Path, method: &str, path: &str, body: &serde_json::Value) -
 }
 
 /// Configure and start a guest from `<img>/{vmlinux,rootfs.squashfs|rootfs.ext4[,cache.img]}`. No NIC.
-pub async fn cold_boot(api: &Path, img: &Path, vsock: &Path, vcpu: u8, mem_mib: u32) -> Result<(), String> {
+pub async fn cold_boot(api: &Path, img: &Path, vsock: &Path, vcpu: u8, mem_mib: u32, work: &Path, home: Option<&Path>) -> Result<(), String> {
     use serde_json::json;
     call(api, "PUT", "/machine-config", &json!({"vcpu_count": vcpu, "mem_size_mib": mem_mib})).await?;
     call(api, "PUT", "/boot-source", &json!({"kernel_image_path": img.join("vmlinux"), "boot_args": BOOT_ARGS})).await?;
@@ -55,13 +55,20 @@ pub async fn cold_boot(api: &Path, img: &Path, vsock: &Path, vcpu: u8, mem_mib: 
     if cache.is_file() {
         call(api, "PUT", "/drives/cache", &json!({"drive_id": "cache", "path_on_host": cache, "is_root_device": false, "is_read_only": true})).await?;
     }
+    // Order is part of the contract (the guest tells drives apart by ro flag, ext4 label and order):
+    // rootfs, cache (ro), work (rw, label `work`), home (rw, label `home`).
+    call(api, "PUT", "/drives/work", &json!({"drive_id": "work", "path_on_host": work, "is_root_device": false, "is_read_only": false})).await?;
+    if let Some(h) = home {
+        call(api, "PUT", "/drives/home", &json!({"drive_id": "home", "path_on_host": h, "is_root_device": false, "is_read_only": false})).await?;
+    }
     call(api, "PUT", "/vsock", &json!({"guest_cid": 3, "uds_path": vsock})).await?;
     call(api, "PUT", "/actions", &json!({"action_type": "InstanceStart"})).await
 }
 
-/// Restore a warm snapshot and resume. `vsock_override` re-points the vsock UDS at this job's run dir
-/// (the path baked into the snapshot is another job's).
-pub async fn load_snapshot(api: &Path, state: &Path, mem: &Path, vsock: &Path) -> Result<(), String> {
+/// Restore a warm snapshot and resume. `vsock_override` re-points the vsock UDS at this job's run dir, and the `work`
+/// (and `home`) drives are re-pointed at this job's files while the VM is still paused (paths baked into the snapshot
+/// belong to another job): load paused, PATCH the drives, then resume. UNVERIFIED live until the 186 snapshot exists.
+pub async fn load_snapshot(api: &Path, state: &Path, mem: &Path, vsock: &Path, work: &Path, home: Option<&Path>) -> Result<(), String> {
     use serde_json::json;
     call(
         api,
@@ -71,10 +78,15 @@ pub async fn load_snapshot(api: &Path, state: &Path, mem: &Path, vsock: &Path) -
             "snapshot_path": state,
             "mem_backend": {"backend_path": mem, "backend_type": "File"},
             "vsock_override": {"uds_path": vsock},
-            "resume_vm": true
+            "resume_vm": false
         }),
     )
-    .await
+    .await?;
+    call(api, "PATCH", "/drives/work", &json!({"drive_id": "work", "path_on_host": work})).await?;
+    if let Some(h) = home {
+        call(api, "PATCH", "/drives/home", &json!({"drive_id": "home", "path_on_host": h})).await?;
+    }
+    call(api, "PATCH", "/vm", &json!({"state": "Resumed"})).await
 }
 
 #[cfg(test)]
