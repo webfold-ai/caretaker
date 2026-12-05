@@ -185,3 +185,95 @@ fn validate_itself_names_the_field_and_the_placeholder_rule() {
     }
     assert!(identity().validate().is_ok());
 }
+
+// ---- injection through identity values (second reviewer finding on #75) -------------------------
+
+#[test]
+fn a_newline_in_code_owners_cannot_add_a_codeowners_rule() {
+    // "@a/b @c/d" then a second rule on the next line: `* @attacker/team` would own every file.
+    for tail in ["\n* @attacker/team", "\r\n* @attacker/team", "\0", "\t@c/e"] {
+        let id = with(|i| i.code_owners = format!("@example-org/a @example-org/b{tail}"));
+        assert!(
+            rust_service_files(&id).is_err(),
+            "code_owners with {tail:?} was rendered into .github/CODEOWNERS"
+        );
+    }
+    // The same-line variant: a token that is not an owner handle.
+    let id = with(|i| i.code_owners = "@example-org/a @example-org/b * @attacker/team".to_owned());
+    assert!(
+        rust_service_files(&id).is_err(),
+        "a `*` pattern token was accepted"
+    );
+}
+
+#[test]
+fn import_entry_must_be_a_rust_path_not_code() {
+    for bad in [
+        "r::x); std::process::exit(1); //",
+        "a::b;",
+        "a::b)",
+        "a::b(",
+        "a b",
+        "a::b\n",
+        "",
+        "a::",
+        "::a",
+        "a::::b",
+        "1a::b",
+        "a-b::c",
+        "a::b//c",
+    ] {
+        let id = with(|i| i.import_entry = bad.to_owned());
+        assert!(
+            rust_service_files(&id).is_err(),
+            "import_entry {bad:?} was accepted"
+        );
+    }
+}
+
+#[test]
+fn no_identity_field_accepts_a_control_character() {
+    for c in ['\n', '\r', '\0', '\u{7f}', '\u{1b}'] {
+        for (field, id) in [
+            ("repo_path", with(|i| i.repo_path = format!("o/r{c}x"))),
+            ("crate_name", with(|i| i.crate_name = format!("a{c}b"))),
+            ("import_entry", with(|i| i.import_entry = format!("a::b{c}"))),
+            (
+                "code_owners",
+                with(|i| i.code_owners = format!("@example-org/a @example-org/b{c}")),
+            ),
+        ] {
+            assert!(rust_service_files(&id).is_err(), "{field} accepted {c:?}");
+        }
+    }
+}
+
+#[test]
+fn the_values_the_fleet_uses_still_pass_and_render_exactly_one_rule_and_one_call() {
+    for entry in [
+        "example_service::fig::import",
+        "crate::unknown::entry",
+        "a",
+        "_x::Y9",
+    ] {
+        for owners in ["@example-org/a @example-org/b", "@user-b @org/team.x_y"] {
+            let id = with(|i| {
+                i.import_entry = entry.to_owned();
+                i.code_owners = owners.to_owned();
+            });
+            let files = rust_service_files(&id).unwrap();
+            let co = files.iter().find(|f| f.path == ".github/CODEOWNERS").unwrap();
+            let rules: Vec<&str> = co
+                .content
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+                .collect();
+            assert_eq!(rules.len(), 1, "{owners:?}: {rules:?}");
+            let fz = files
+                .iter()
+                .find(|f| f.path == "fuzz/fuzz_targets/fuzz_import.rs")
+                .unwrap();
+            assert!(fz.content.contains(&format!("{entry}(data")), "{entry}");
+        }
+    }
+}
