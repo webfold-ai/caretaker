@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path as FsPath, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::{
@@ -174,12 +174,29 @@ fn forge_router(state: ForgeState) -> Router {
 
 type Keys = Arc<BTreeMap<String, (String, String, Vec<String>)>>;
 
-fn kleis_router(keys: Keys) -> Router {
+/// Test controls for the mock Kleis: a call counter, an artificial latency and an outage switch.
+#[derive(Default)]
+struct KleisCtl {
+    calls: AtomicUsize,
+    delay_ms: AtomicU64,
+    down: AtomicBool,
+}
+
+fn kleis_router(keys: Keys, ctl: Arc<KleisCtl>) -> Router {
     Router::new().route(
         "/v1/keys.resolve",
         post(move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
             let keys = keys.clone();
+            let ctl = ctl.clone();
             async move {
+                ctl.calls.fetch_add(1, Ordering::SeqCst);
+                let delay = ctl.delay_ms.load(Ordering::SeqCst);
+                if delay > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+                if ctl.down.load(Ordering::SeqCst) {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({})));
+                }
                 let bearer = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
                 if bearer != format!("Bearer {SERVICE_TOKEN}") {
                     return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"valid": false})));
@@ -206,6 +223,8 @@ struct Harness {
     events: Arc<Collect>,
     forge: Arc<ForgeLog>,
     redirect_target_hits: Arc<AtomicUsize>,
+    kleis: Arc<KleisCtl>,
+    admission: Arc<Admission>,
     http: reqwest::Client,
 }
 
@@ -269,8 +288,10 @@ async fn harness(limits: Limits) -> Harness {
         key("tenant-a", "key-unlisted", &[lease("tenant-a", "repo-3", "wo-1")]),
         key("tenant-a", "key-redirect", &[lease("tenant-a", "redirect", "wo-1")]),
         key("tenant-a", "key-echo", &[lease("tenant-a", "echo", "wo-1")]),
+        key("tenant-a", "key-good2", &[lease("tenant-a", "repo-1", "wo-2")]),
     ]));
-    let kleis = serve(kleis_router(keys)).await;
+    let kleis_ctl = Arc::new(KleisCtl::default());
+    let kleis = serve(kleis_router(keys, kleis_ctl.clone())).await;
     let service_token = tmp.path().join("service-token");
     std::fs::write(&service_token, format!("{SERVICE_TOKEN}\n")).unwrap();
     {
@@ -290,6 +311,8 @@ async fn harness(limits: Limits) -> Harness {
     let state = RunnerGitState::new(resolver, upstreams, UpstreamCredential::new("x-access-token", FORGE_TOKEN).unwrap(), limits)
         .unwrap()
         .with_sink(events.clone());
+    let admission = state.admission.clone();
+    let kleis_ctl2 = kleis_ctl.clone();
     let base = serve(router(state)).await;
     Harness {
         base,
@@ -298,6 +321,8 @@ async fn harness(limits: Limits) -> Harness {
         events,
         forge: forge_log,
         redirect_target_hits,
+        kleis: kleis_ctl2,
+        admission,
         http: reqwest::Client::builder().no_proxy().build().unwrap(),
     }
 }
@@ -561,7 +586,7 @@ async fn forbidden_refs_force_deletes_and_options_are_refused_before_the_forge()
 
 #[tokio::test(flavor = "multi_thread")]
 async fn oversized_bodies_are_refused_before_the_forge() {
-    let h = harness(Limits { max_push_bytes: 1024, max_fetch_request_bytes: 512 }).await;
+    let h = harness(Limits { max_push_bytes: 1024, max_fetch_request_bytes: 512, ..Limits::default() }).await;
     let mut big = push_body(&[(ZERO, A, "refs/heads/run/wo-1/x")], "report-status");
     big.extend(std::iter::repeat_n(7u8, 4096));
     let reply = h.call("POST", "git-receive-pack", bearer("key-good"), Some(PUSH), big).await;
@@ -631,4 +656,226 @@ fn credential_and_state_debug_never_print_the_token() {
     assert!(credential.header.is_sensitive());
     assert!(UpstreamCredential::new("a:b", "t").is_err());
     assert!(UpstreamCredential::new("a", "").is_err());
+}
+
+// ---------- admission control (F1) ----------
+
+use tokio::io::AsyncReadExt as _;
+
+async fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn addr(h: &Harness) -> String {
+    h.base.trim_start_matches("http://").to_owned()
+}
+
+/// A push that authenticates, then stalls: headers promise `content_length` bytes, 8 arrive. The
+/// handler holds its admission permits while it waits for the rest.
+async fn hold_push(h: &Harness, wo: &str, key: &str, content_length: usize) -> tokio::net::TcpStream {
+    let addr = addr(h);
+    let mut stream = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    let head = format!(
+        "POST /git/v1/tenant-a/{wo}/repo-1/git-receive-pack HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {key}\r\nContent-Type: {PUSH}\r\nContent-Length: {content_length}\r\n\r\n0000PACK"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream
+}
+
+/// Send a push whose declared body never arrives and read only the status line. A request that
+/// was shed is answered without its body being read; one that was admitted would wait for the body
+/// and time out here.
+async fn shed_status(h: &Harness, wo: &str, key: &str) -> u16 {
+    let mut stream = hold_push(h, wo, key, 8_000_000).await;
+    let mut buf = [0u8; 16];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut buf))
+        .await
+        .expect("a shed request is answered without reading its body")
+        .unwrap();
+    String::from_utf8_lossy(&buf[..n])[9..12].parse().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn global_cap_sheds_before_auth_or_buffering_and_never_touches_the_forge() {
+    let h = Arc::new(harness(Limits { max_in_flight: 1, ..Limits::default() }).await);
+    let holder = hold_push(&h, "wo-1", "key-good", 100_000).await;
+    wait_until("the holder's global permit", || h.admission.global.available_permits() == 0).await;
+    let resolves = h.kleis.calls.load(Ordering::SeqCst);
+
+    // Five concurrent pushes (each declaring 8 MB) beyond the cap: all shed at once.
+    let mut shed = Vec::new();
+    for _ in 0..5 {
+        let h = h.clone();
+        shed.push(async move { shed_status(&h, "wo-2", "key-good2").await });
+    }
+    let statuses = futures_join(shed).await;
+    assert_eq!(statuses, vec![503; 5]);
+    let event = h.last();
+    assert_eq!((event.outcome.as_str(), event.reason.as_str(), event.status), ("denied", "busy", 503));
+    assert_eq!(event.principal, "-", "shed before authentication");
+    assert_eq!(h.kleis.calls.load(Ordering::SeqCst), resolves, "a shed request cost a resolver call");
+    assert_eq!(h.forge_hits(), 0, "a shed request reached the forge");
+
+    // The lane frees when the holder goes away, and the same request then succeeds.
+    drop(holder);
+    wait_until("the permit to return", || h.admission.global.available_permits() == 1).await;
+    let reply = h.http.get(format!("{}/git/v1/tenant-a/wo-2/repo-1/info/refs?service=git-upload-pack", h.base))
+        .header("authorization", "Bearer key-good2")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status().as_u16(), 200);
+    h.assert_events_clean();
+}
+
+async fn futures_join(tasks: Vec<impl std::future::Future<Output = u16> + Send + 'static>) -> Vec<u16> {
+    let handles: Vec<_> = tasks.into_iter().map(tokio::spawn).collect();
+    let mut out = Vec::new();
+    for handle in handles {
+        out.push(handle.await.unwrap());
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn per_lease_cap_sheds_one_lease_and_leaves_the_others_alone() {
+    let h = Arc::new(harness(Limits { max_in_flight: 8, max_per_lease: 1, ..Limits::default() }).await);
+    let holder = hold_push(&h, "wo-1", "key-good", 100_000).await;
+    wait_until("the holder's lease lane", || h.admission.per_lease.lock().values().any(|l| l.available_permits() == 0)).await;
+
+    let mut shed = Vec::new();
+    for _ in 0..5 {
+        let h = h.clone();
+        shed.push(async move { shed_status(&h, "wo-1", "key-good").await });
+    }
+    assert_eq!(futures_join(shed).await, vec![429; 5]);
+    let event = h.last();
+    assert_eq!((event.reason.as_str(), event.status), ("lease_busy", 429));
+    assert_eq!(event.principal, "key:kid-key-good", "shed after authentication, attributed to the lease");
+    assert_eq!(h.forge_hits(), 0, "a shed request reached the forge");
+
+    // Another run's lease is unaffected.
+    let reply = h.http.get(format!("{}/git/v1/tenant-a/wo-2/repo-1/info/refs?service=git-upload-pack", h.base))
+        .header("authorization", "Bearer key-good2")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status().as_u16(), 200);
+    drop(holder);
+    h.assert_events_clean();
+}
+
+#[test]
+fn defaults_bound_the_memory_a_burst_can_pin() {
+    let limits = Limits::default();
+    let worst = limits.max_in_flight * limits.max_push_bytes;
+    assert!(worst <= 512 * 1024 * 1024, "default worst-case push buffering is {worst} bytes");
+    assert!(limits.max_per_lease <= limits.max_in_flight);
+}
+
+// ---------- resolver amplification (F2) ----------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_garbage_bearers_costs_at_most_the_resolver_cap() {
+    let h = Arc::new(
+        harness(Limits { max_in_flight: 256, max_per_lease: 256, max_resolves: 4, ..Limits::default() }).await,
+    );
+    h.kleis.delay_ms.store(400, Ordering::SeqCst);
+    let mut tasks = Vec::new();
+    for i in 0..40 {
+        let h = h.clone();
+        tasks.push(tokio::spawn(async move {
+            let url = format!("{}/git/v1/tenant-a/wo-1/repo-1/info/refs?service=git-upload-pack", h.base);
+            h.http.get(url).header("authorization", format!("Bearer garbage-{i}")).send().await.unwrap().status().as_u16()
+        }));
+    }
+    let mut statuses = Vec::new();
+    for t in tasks {
+        statuses.push(t.await.unwrap());
+    }
+    let calls = h.kleis.calls.load(Ordering::SeqCst);
+    assert!(calls <= 4, "{calls} resolver calls for a burst of 40 garbage bearers");
+    assert!(statuses.iter().all(|s| *s == 401 || *s == 503), "{statuses:?}");
+    assert!(statuses.iter().filter(|s| **s == 503).count() >= 36, "{statuses:?}");
+    assert!(h.events().iter().any(|e| e.reason == "resolver_busy" && e.status == 503));
+    assert_eq!(h.forge_hits(), 0);
+    h.assert_events_clean();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_bearer_is_remembered_by_hash_and_costs_one_resolver_call() {
+    let h = harness(Limits::default()).await;
+    let url = format!("{}/git/v1/tenant-a/wo-1/repo-1/info/refs?service=git-upload-pack", h.base);
+    for _ in 0..20 {
+        let reply = h.http.get(&url).header("authorization", "Bearer same-garbage-bearer").send().await.unwrap();
+        assert_eq!(reply.status().as_u16(), 401);
+    }
+    assert_eq!(h.kleis.calls.load(Ordering::SeqCst), 1, "the negative cache did not absorb the repeats");
+    assert_eq!(h.last().reason, "invalid_key");
+    // A valid key is never cached negatively or positively: each request is resolved.
+    for _ in 0..3 {
+        let reply = h.http.get(&url).header("authorization", "Bearer key-good").send().await.unwrap();
+        assert_eq!(reply.status().as_u16(), 200);
+    }
+    assert_eq!(h.kleis.calls.load(Ordering::SeqCst), 4);
+    h.assert_events_clean();
+}
+
+// ---------- reviewer's attacks ----------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolver_outage_fails_closed_and_the_forge_is_never_contacted() {
+    let h = harness(Limits::default()).await;
+    h.kleis.down.store(true, Ordering::SeqCst);
+    for (method, tail, content_type) in [
+        ("GET", "info/refs?service=git-upload-pack", None),
+        ("POST", "git-receive-pack", Some(PUSH)),
+    ] {
+        let reply = h
+            .call(method, tail, bearer("key-good"), content_type, push_body(&[(ZERO, A, "refs/heads/run/wo-1/x")], "report-status"))
+            .await;
+        assert_eq!(reply.status, 503, "{method} {tail}");
+        assert!(reply.body.contains("resolver_unavailable"));
+        assert_eq!(h.last().reason, "resolver_unavailable");
+    }
+    assert_eq!(h.forge_hits(), 0);
+    h.assert_events_clean();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn encoded_slashes_traversal_and_nul_in_the_repo_segment_are_refused() {
+    let h = harness(Limits::default()).await;
+    for segment in ["repo-1%2F..%2Fx", "%2e%2e", "repo-1%00", "repo-1%2f", "..%2Frepo-1", "repo%2D1%2F%2E%2E"] {
+        let url = format!("{}/git/v1/tenant-a/wo-1/{segment}/info/refs?service=git-upload-pack", h.base);
+        let reply = h.http.get(url).header("authorization", "Bearer key-good").send().await.unwrap();
+        let status = reply.status().as_u16();
+        assert!(status == 400 || status == 404, "{segment}: {status}");
+        if status == 400 {
+            assert_eq!(h.last().reason, "bad_path", "{segment}");
+        }
+    }
+    assert_eq!(h.forge_hits(), 0, "an encoded path reached the forge");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_authorization_header_is_refused() {
+    let h = harness(Limits::default()).await;
+    let url = format!("{}/git/v1/tenant-a/wo-1/repo-1/info/refs?service=git-upload-pack", h.base);
+    let reply = h
+        .http
+        .get(url)
+        .header("authorization", "Bearer key-good")
+        .header("authorization", "Bearer key-good")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status().as_u16(), 401);
+    assert_eq!(h.last().reason, "bad_bearer");
+    assert_eq!(h.forge_hits(), 0);
 }

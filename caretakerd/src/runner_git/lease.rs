@@ -9,18 +9,26 @@
 use std::io::Read as _;
 use std::net::IpAddr;
 use std::path::Path;
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::{header::AUTHORIZATION, HeaderMap};
 use reqwest::{Client, Url};
+use parking_lot::Mutex;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 
 pub const LEASE_SCOPE_PREFIX: &str = "git:lease:";
 
 const MAX_BEARER_BYTES: usize = 512;
 const MAX_RESOLVE_RESPONSE_BYTES: usize = 65_536;
+/// Most distinct rejected bearers remembered at once (digests only).
+const MAX_NEGATIVE_ENTRIES: usize = 4096;
+/// Defaults: concurrent resolver calls, and how long a rejected bearer is remembered.
+pub const DEFAULT_MAX_RESOLVES: usize = 8;
+pub const DEFAULT_NEGATIVE_TTL: Duration = Duration::from_secs(5);
 
 /// A tenant, repository slug or work-order id as it may appear in a path, a scope or the event log.
 pub fn is_identifier(s: &str) -> bool {
@@ -113,6 +121,11 @@ pub struct Resolver {
     client: Client,
     endpoint: Url,
     service_token: Arc<str>,
+    /// Bounds concurrent `keys.resolve` calls; a request that finds it full is shed, not queued.
+    inflight: Arc<Semaphore>,
+    /// SHA-256 of bearers Kleis rejected -> when. The bearer itself is never stored.
+    negative: Arc<Mutex<HashMap<[u8; 32], Instant>>>,
+    negative_ttl: Duration,
 }
 
 impl std::fmt::Debug for Resolver {
@@ -149,7 +162,48 @@ impl Resolver {
             .timeout(Duration::from_secs(5))
             .build()
             .map_err(|_| "cannot initialise the Kleis client".to_owned())?;
-        Ok(Self { client, endpoint, service_token })
+        Ok(Self {
+            client,
+            endpoint,
+            service_token,
+            inflight: Arc::new(Semaphore::new(DEFAULT_MAX_RESOLVES)),
+            negative: Arc::default(),
+            negative_ttl: DEFAULT_NEGATIVE_TTL,
+        })
+    }
+
+    /// Cap concurrent resolver calls and set how long a rejected bearer is remembered (zero: never).
+    pub fn with_limits(mut self, max_resolves: usize, negative_ttl: Duration) -> Self {
+        self.inflight = Arc::new(Semaphore::new(max_resolves.max(1)));
+        self.negative = Arc::default();
+        self.negative_ttl = negative_ttl;
+        self
+    }
+
+    fn negative_cached(&self, digest: &[u8; 32]) -> bool {
+        let mut cache = self.negative.lock();
+        match cache.get(digest) {
+            Some(at) if at.elapsed() < self.negative_ttl => true,
+            Some(_) => {
+                cache.remove(digest);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn remember_invalid(&self, digest: [u8; 32]) {
+        if self.negative_ttl.is_zero() {
+            return;
+        }
+        let mut cache = self.negative.lock();
+        if cache.len() >= MAX_NEGATIVE_ENTRIES {
+            let ttl = self.negative_ttl;
+            cache.retain(|_, at| at.elapsed() < ttl);
+        }
+        if cache.len() < MAX_NEGATIVE_ENTRIES {
+            cache.insert(digest, Instant::now());
+        }
     }
 
     /// Resolve the request's `Authorization: Bearer` key. Only Kleis-issued keys pass; anything
@@ -170,6 +224,12 @@ impl Resolver {
         {
             return Err(fail(401, "bad_bearer"));
         }
+        let digest: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+        if self.negative_cached(&digest) {
+            return Err(fail(401, "invalid_key"));
+        }
+        // Fail closed and cheap: a full resolver lane sheds the request instead of queueing it.
+        let _lane = self.inflight.clone().try_acquire_owned().map_err(|_| fail(503, "resolver_busy"))?;
         let mut response = self
             .client
             .post(self.endpoint.clone())
@@ -192,6 +252,7 @@ impl Resolver {
         }
         let resolved: Resolution = serde_json::from_slice(&body).map_err(|_| fail(503, "resolver_unavailable"))?;
         if !resolved.valid {
+            self.remember_invalid(digest);
             return Err(fail(401, "invalid_key"));
         }
         let tenant = resolved.tenant.filter(|t| is_identifier(t)).ok_or_else(|| fail(503, "resolver_unavailable"))?;
@@ -298,5 +359,42 @@ mod tests {
         assert!(Resolver::from_token_file("http://127.0.0.1:9/v1/keys.resolve", &path).is_ok());
         let debug = format!("{:?}", Resolver::from_token_file("http://127.0.0.1:9/v1/keys.resolve", &path).unwrap());
         assert!(!debug.contains("svc"), "{debug}");
+    }
+}
+
+#[cfg(test)]
+mod negative_cache_tests {
+    use super::*;
+
+    fn resolver(ttl: Duration) -> Resolver {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t");
+        std::fs::write(&path, "svc").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        Resolver::from_token_file("http://127.0.0.1:9/v1/keys.resolve", &path).unwrap().with_limits(2, ttl)
+    }
+
+    #[test]
+    fn rejected_digests_expire_and_the_table_is_bounded() {
+        let r = resolver(Duration::from_millis(60));
+        let digest: [u8; 32] = Sha256::digest(b"bad").into();
+        assert!(!r.negative_cached(&digest));
+        r.remember_invalid(digest);
+        assert!(r.negative_cached(&digest));
+        std::thread::sleep(Duration::from_millis(90));
+        assert!(!r.negative_cached(&digest), "entry outlived its TTL");
+        for i in 0..(MAX_NEGATIVE_ENTRIES + 50) {
+            r.remember_invalid(Sha256::digest(i.to_string().as_bytes()).into());
+        }
+        assert!(r.negative.lock().len() <= MAX_NEGATIVE_ENTRIES);
+    }
+
+    #[test]
+    fn a_zero_ttl_disables_the_cache() {
+        let r = resolver(Duration::ZERO);
+        let digest: [u8; 32] = Sha256::digest(b"bad").into();
+        r.remember_invalid(digest);
+        assert!(!r.negative_cached(&digest));
     }
 }

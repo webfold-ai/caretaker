@@ -15,7 +15,7 @@ mod lease;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,11 +38,16 @@ use caretaker_worker::runner_push::{authorize_push, parse_receive_pack_request};
 use caretaker_worker::PolicyTable;
 use reqwest::Url;
 use serde::Deserialize;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use lease::{check_lease, is_identifier, read_secret_file, AuthFailure, Resolver};
+use lease::{check_lease, is_identifier, lease_scope, read_secret_file, AuthFailure, Resolver};
 
 /// Largest receive-pack body (the pack) accepted before the forge is contacted.
-pub const DEFAULT_MAX_PUSH_BYTES: usize = 64 * 1024 * 1024;
+pub const DEFAULT_MAX_PUSH_BYTES: usize = 16 * 1024 * 1024;
+/// Requests served at once across all runners; the rest are shed with 503.
+pub const DEFAULT_MAX_IN_FLIGHT: usize = 16;
+/// Requests served at once for one lease (one run of one repo); the rest are shed with 429.
+pub const DEFAULT_MAX_PER_LEASE: usize = 2;
 /// Largest upload-pack request body (wants and haves).
 pub const DEFAULT_MAX_FETCH_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 /// Largest receive-pack response (a report-status) relayed to a runner.
@@ -56,6 +61,10 @@ pub const ENV_UPSTREAMS: &str = "CARETAKER_RUNNER_GIT_UPSTREAMS";
 pub const ENV_UPSTREAM_TOKEN_FILE: &str = "CARETAKER_RUNNER_GIT_UPSTREAM_TOKEN_FILE";
 pub const ENV_UPSTREAM_USER: &str = "CARETAKER_RUNNER_GIT_UPSTREAM_USER";
 pub const ENV_MAX_PUSH_BYTES: &str = "CARETAKER_RUNNER_GIT_MAX_PUSH_BYTES";
+pub const ENV_MAX_IN_FLIGHT: &str = "CARETAKER_RUNNER_GIT_MAX_IN_FLIGHT";
+pub const ENV_MAX_PER_LEASE: &str = "CARETAKER_RUNNER_GIT_MAX_PER_LEASE";
+pub const ENV_MAX_RESOLVES: &str = "CARETAKER_RUNNER_GIT_MAX_RESOLVES";
+pub const ENV_NEGATIVE_TTL_SECS: &str = "CARETAKER_RUNNER_GIT_NEGATIVE_TTL_SECS";
 
 /// Caretaker's own forge credential. Never leaves this struct except as the `Authorization`
 /// header of an upstream request.
@@ -80,11 +89,22 @@ impl UpstreamCredential {
 pub struct Limits {
     pub max_push_bytes: usize,
     pub max_fetch_request_bytes: usize,
+    pub max_in_flight: usize,
+    pub max_per_lease: usize,
+    pub max_resolves: usize,
+    pub negative_ttl: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { max_push_bytes: DEFAULT_MAX_PUSH_BYTES, max_fetch_request_bytes: DEFAULT_MAX_FETCH_REQUEST_BYTES }
+        Self {
+            max_push_bytes: DEFAULT_MAX_PUSH_BYTES,
+            max_fetch_request_bytes: DEFAULT_MAX_FETCH_REQUEST_BYTES,
+            max_in_flight: DEFAULT_MAX_IN_FLIGHT,
+            max_per_lease: DEFAULT_MAX_PER_LEASE,
+            max_resolves: lease::DEFAULT_MAX_RESOLVES,
+            negative_ttl: lease::DEFAULT_NEGATIVE_TTL,
+        }
     }
 }
 
@@ -96,7 +116,48 @@ pub struct RunnerGitState {
     client: reqwest::Client,
     limits: Limits,
     policy: Arc<PolicyTable>,
+    admission: Arc<Admission>,
     sink: Option<Arc<dyn EventSink>>,
+}
+
+/// Admission control, taken BEFORE a body is buffered: a global lane and one lane per lease. A
+/// request that finds its lane full is shed at once (never queued), so the memory a burst can pin is
+/// bounded by `max_in_flight x max body`, and one leaked key can hold at most `max_per_lease` lanes.
+/// Permits cover reading the request and the upstream round trip; a streamed fetch response is relayed
+/// chunk by chunk, never buffered, and is not counted after its headers are sent.
+#[derive(Debug)]
+struct Admission {
+    global: Arc<Semaphore>,
+    per_lease: parking_lot::Mutex<HashMap<String, Arc<Semaphore>>>,
+    per_lease_max: usize,
+}
+
+const MAX_TRACKED_LEASES: usize = 1024;
+
+impl Admission {
+    fn new(limits: &Limits) -> Self {
+        Self {
+            global: Arc::new(Semaphore::new(limits.max_in_flight.max(1))),
+            per_lease: parking_lot::Mutex::default(),
+            per_lease_max: limits.max_per_lease.max(1),
+        }
+    }
+
+    fn global(&self) -> Option<OwnedSemaphorePermit> {
+        self.global.clone().try_acquire_owned().ok()
+    }
+
+    fn lease(&self, lease: &str) -> Option<OwnedSemaphorePermit> {
+        let lane = {
+            let mut lanes = self.per_lease.lock();
+            if lanes.len() >= MAX_TRACKED_LEASES {
+                // Forget lanes nobody holds; a held lane has a second owner.
+                lanes.retain(|_, lane| Arc::strong_count(lane) > 1);
+            }
+            lanes.entry(lease.to_owned()).or_insert_with(|| Arc::new(Semaphore::new(self.per_lease_max))).clone()
+        };
+        lane.try_acquire_owned().ok()
+    }
 }
 
 impl std::fmt::Debug for RunnerGitState {
@@ -154,6 +215,16 @@ pub fn router_from_env() -> Result<Option<Router>> {
     if let Ok(raw) = std::env::var(ENV_MAX_PUSH_BYTES) {
         limits.max_push_bytes = raw.parse().with_context(|| format!("{ENV_MAX_PUSH_BYTES} is not a byte count"))?;
     }
+    let parse = |name: &str, default: usize| -> Result<usize> {
+        match std::env::var(name) {
+            Ok(raw) => raw.parse().with_context(|| format!("{name} is not a count")),
+            Err(_) => Ok(default),
+        }
+    };
+    limits.max_in_flight = parse(ENV_MAX_IN_FLIGHT, limits.max_in_flight)?;
+    limits.max_per_lease = parse(ENV_MAX_PER_LEASE, limits.max_per_lease)?;
+    limits.max_resolves = parse(ENV_MAX_RESOLVES, limits.max_resolves)?;
+    limits.negative_ttl = Duration::from_secs(parse(ENV_NEGATIVE_TTL_SECS, limits.negative_ttl.as_secs() as usize)? as u64);
     let state = RunnerGitState::new(resolver, upstreams, UpstreamCredential::new(&user, &token)?, limits)?;
     Ok(Some(router(state)))
 }
@@ -173,8 +244,11 @@ impl RunnerGitState {
             .timeout(Duration::from_secs(1800))
             .build()
             .context("building the upstream git client")?;
+        let resolver = resolver.with_limits(limits.max_resolves, limits.negative_ttl);
+        let admission = Arc::new(Admission::new(&limits));
         Ok(Self {
             resolver,
+            admission,
             upstreams: Arc::new(upstreams),
             credential: Arc::new(credential),
             client,
@@ -319,6 +393,8 @@ fn upstream_failure(state: &RunnerGitState, audit: Audit, reason: &str) -> Respo
 
 struct Authorized {
     upstream: Url,
+    /// The lease scope, which names the per-lease admission lane.
+    lease: String,
 }
 
 async fn authorize(
@@ -341,7 +417,8 @@ async fn authorize(
         .get(&(tenant.to_owned(), repo.to_owned()))
         .cloned()
         .ok_or(AuthFailure { status: 403, reason: "repo_not_allowed" })?;
-    Ok(Authorized { upstream })
+    let lease = lease_scope(tenant, repo, work_order).ok_or(AuthFailure { status: 403, reason: "lease_mismatch" })?;
+    Ok(Authorized { upstream, lease })
 }
 
 fn denied_by(state: &RunnerGitState, audit: Audit, failure: AuthFailure) -> Response {
@@ -417,9 +494,15 @@ async fn info_refs(
         Service::Receive => "info_refs_receive_pack",
     };
     let mut audit = Audit::new(operation, &tenant, &work_order, &repo);
+    let Some(_global) = state.admission.global() else {
+        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "busy");
+    };
     let authorized = match authorize(&state, &headers, &mut audit, &tenant, &work_order, &repo).await {
         Ok(a) => a,
         Err(failure) => return denied_by(&state, audit, failure),
+    };
+    let Some(_lane) = state.admission.lease(&authorized.lease) else {
+        return deny(&state, audit, StatusCode::TOO_MANY_REQUESTS, "lease_busy");
     };
     let mut request = state
         .client
@@ -454,9 +537,15 @@ async fn upload_pack(
 ) -> Response {
     let service = Service::Upload;
     let mut audit = Audit::new("upload_pack", &tenant, &work_order, &repo);
+    let Some(_global) = state.admission.global() else {
+        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "busy");
+    };
     let authorized = match authorize(&state, &headers, &mut audit, &tenant, &work_order, &repo).await {
         Ok(a) => a,
         Err(failure) => return denied_by(&state, audit, failure),
+    };
+    let Some(_lane) = state.admission.lease(&authorized.lease) else {
+        return deny(&state, audit, StatusCode::TOO_MANY_REQUESTS, "lease_busy");
     };
     if !content_type_is(&headers, service.request_type()) {
         return deny(&state, audit, StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_content_type");
@@ -509,9 +598,15 @@ async fn receive_pack(
 ) -> Response {
     let service = Service::Receive;
     let mut audit = Audit::new("receive_pack", &tenant, &work_order, &repo);
+    let Some(_global) = state.admission.global() else {
+        return deny(&state, audit, StatusCode::SERVICE_UNAVAILABLE, "busy");
+    };
     let authorized = match authorize(&state, &headers, &mut audit, &tenant, &work_order, &repo).await {
         Ok(a) => a,
         Err(failure) => return denied_by(&state, audit, failure),
+    };
+    let Some(_lane) = state.admission.lease(&authorized.lease) else {
+        return deny(&state, audit, StatusCode::TOO_MANY_REQUESTS, "lease_busy");
     };
     if !content_type_is(&headers, service.request_type()) {
         return deny(&state, audit, StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_content_type");
