@@ -54,12 +54,17 @@ impl RepoIdentity {
         }
     }
 
-    fn substitutions(&self) -> [(&'static str, &str); 4] {
-        [
-            ("REPO_PATH", self.repo_path.as_str()),
-            ("CRATE_NAME", self.crate_name.as_str()),
-            ("IMPORT_ENTRY", self.import_entry.as_str()),
-            ("CODE_OWNERS", self.code_owners.as_str()),
+    /// The ONE place the substitution set is built. `rust_service_files` renders with exactly this,
+    /// and `KNOWN_PLACEHOLDERS` must name exactly these (a test compares them), so a new
+    /// substitution cannot be added without the detector learning its name.
+    fn substitutions(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("REPO_PATH", self.repo_path.clone()),
+            // The repo path for a regular expression: the dot is a wildcard there.
+            ("REPO_PATH_RE", self.repo_path.replace('.', "\\.")),
+            ("CRATE_NAME", self.crate_name.clone()),
+            ("IMPORT_ENTRY", self.import_entry.clone()),
+            ("CODE_OWNERS", self.code_owners.clone()),
         ]
     }
 
@@ -151,7 +156,13 @@ impl RepoIdentity {
 
 /// The placeholder names this renderer substitutes. Anything spelled like one of these is ours, so it
 /// is never excused as a GitHub expression whatever precedes it, and never accepted half-written.
-pub const KNOWN_PLACEHOLDERS: [&str; 4] = ["REPO_PATH", "CRATE_NAME", "IMPORT_ENTRY", "CODE_OWNERS"];
+pub const KNOWN_PLACEHOLDERS: [&str; 5] = [
+    "REPO_PATH",
+    "REPO_PATH_RE",
+    "CRATE_NAME",
+    "IMPORT_ENTRY",
+    "CODE_OWNERS",
+];
 
 /// Every template placeholder in `text` that was never rendered:
 /// - any complete `{{...}}` not preceded by `$` (a GitHub `${{ ... }}` expression is not one);
@@ -332,10 +343,8 @@ pub fn rust_service_files(identity: &RepoIdentity) -> Result<Vec<FileWrite>, Oss
         return Err(OssfError::TooFewCodeOwners(owner_count as u32));
     }
     identity.validate()?;
-    // `{{REPO_PATH_RE}}` is the repo path for a regular expression: the dot is a wildcard there.
-    let repo_re = identity.repo_path.replace('.', "\\.");
-    let mut subs = identity.substitutions().to_vec();
-    subs.push(("REPO_PATH_RE", repo_re.as_str()));
+    let owned = identity.substitutions();
+    let subs: Vec<(&str, &str)> = owned.iter().map(|(n, v)| (*n, v.as_str())).collect();
     let mut files = Vec::new();
     for (template_path, repo_path) in TEMPLATE_FILES.iter().copied() {
         let content = render(template_source(template_path), &subs, repo_path)?;
@@ -493,6 +502,42 @@ mod tests {
             unrendered_placeholders("x ${{ CRATE_NAME }} y"),
             ["${{ CRATE_NAME }}"]
         );
+    }
+
+    #[test]
+    fn repo_path_re_is_a_known_name_in_every_form_and_repo_path_is_not_a_prefix_of_it() {
+        // The plain form is an unknown-complete placeholder either way; the dollar-prefixed and
+        // spaced forms are only caught when REPO_PATH_RE is itself a known name.
+        for t in [
+            "{{REPO_PATH_RE}}",
+            "${{REPO_PATH_RE}}",
+            "$${{REPO_PATH_RE}}",
+            "${{ REPO_PATH_RE }}",
+            "${{  REPO_PATH_RE  }}",
+            "${{\tREPO_PATH_RE}}",
+            "${{\nREPO_PATH_RE}}",
+        ] {
+            assert_eq!(unrendered_placeholders(&format!("a {t} b")), [t], "{t:?}");
+        }
+        // Boundary: `REPO_PATH` is not a prefix match of `REPO_PATH_RE` or `REPO_PATH_X`.
+        assert_eq!(
+            unrendered_placeholders("${{REPO_PATH_RE}}"),
+            ["${{REPO_PATH_RE}}"]
+        );
+        assert!(unrendered_placeholders("${{REPO_PATH_X}} ${{ REPO_PATH_X }}").is_empty());
+        assert_eq!(unrendered_placeholders("{{REPO_PATH_X}}"), ["{{REPO_PATH_X}}"]);
+        // And the plain known name still means itself, not the longer one.
+        assert_eq!(unrendered_placeholders("${{REPO_PATH}}"), ["${{REPO_PATH}}"]);
+    }
+
+    #[test]
+    fn a_doubled_ascii_space_between_code_owners_is_fine() {
+        // `split_whitespace` ignores runs; a mutant that splits on one space gets an empty token.
+        let id = RepoIdentity::new("o/r", "c", "a::b", "@a/b  @c/d   @e/f");
+        assert!(id.validate().is_ok());
+        let files = rust_service_files(&id).unwrap();
+        let co = files.iter().find(|f| f.path == ".github/CODEOWNERS").unwrap();
+        assert!(co.content.contains("@a/b  @c/d   @e/f"));
     }
 
     #[test]
