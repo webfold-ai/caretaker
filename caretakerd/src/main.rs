@@ -672,7 +672,11 @@ impl TelosReviewPolicy {
                 action: purpose.to_owned(),
                 telos_allowed: telos_decision.allowed,
                 telos_reason: telos_decision.reason,
-                telos_policy_versions: telos_decision.policy_versions.into_iter().collect(),
+                telos_policy_versions: telos_decision
+                    .policy_versions
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
                 caretaker_allowed,
                 caretaker_reason,
                 caretaker_policy_digest: runtime.policy_digest.to_string(),

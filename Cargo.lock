@@ -1733,27 +1733,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "csv"
-version = "1.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "acdc4883a9c96732e4733212c01447ebd805833b7275a73ca3ee080fd77afdaf"
-dependencies = [
- "csv-core",
- "itoa",
- "ryu",
- "serde",
-]
-
-[[package]]
-name = "csv-core"
-version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "704a3c26996a80471189265814dbc2c257598b96b8a7feae2d31ace646bb9782"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "ct-codecs"
 version = "1.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2341,16 +2320,6 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
-
-[[package]]
-name = "gsm"
-version = "0.1.0"
-source = "git+https://github.com/webfold-ai/telos?rev=ec2c123c2ade5a7d0cf6095943117b70004bcb06#ec2c123c2ade5a7d0cf6095943117b70004bcb06"
-dependencies = [
- "csv",
- "serde",
- "thiserror 2.0.21",
-]
 
 [[package]]
 name = "guardfold"
@@ -5266,7 +5235,7 @@ checksum = "f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e"
 [[package]]
 name = "smartstring"
 version = "1.0.1"
-source = "git+https://github.com/webfold-ai/telos?rev=ec2c123c2ade5a7d0cf6095943117b70004bcb06#ec2c123c2ade5a7d0cf6095943117b70004bcb06"
+source = "git+https://github.com/webfold-ai/telos?rev=5cd081e3cfd2717899a9e54a8a0287425d3eaed7#5cd081e3cfd2717899a9e54a8a0287425d3eaed7"
 
 [[package]]
 name = "smol_str"
@@ -5812,11 +5781,10 @@ dependencies = [
 [[package]]
 name = "telos-policy"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/telos?rev=ec2c123c2ade5a7d0cf6095943117b70004bcb06#ec2c123c2ade5a7d0cf6095943117b70004bcb06"
+source = "git+https://github.com/webfold-ai/telos?rev=5cd081e3cfd2717899a9e54a8a0287425d3eaed7#5cd081e3cfd2717899a9e54a8a0287425d3eaed7"
 dependencies = [
  "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc)",
  "cedar-policy",
- "gsm",
  "rust_decimal",
  "serde",
  "serde_json",
