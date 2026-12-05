@@ -496,6 +496,42 @@ mod tests {
     }
 
     #[test]
+    fn repo_path_re_is_a_known_name_in_every_form_and_repo_path_is_not_a_prefix_of_it() {
+        // The plain form is an unknown-complete placeholder either way; the dollar-prefixed and
+        // spaced forms are only caught when REPO_PATH_RE is itself a known name.
+        for t in [
+            "{{REPO_PATH_RE}}",
+            "${{REPO_PATH_RE}}",
+            "$${{REPO_PATH_RE}}",
+            "${{ REPO_PATH_RE }}",
+            "${{  REPO_PATH_RE  }}",
+            "${{\tREPO_PATH_RE}}",
+            "${{\nREPO_PATH_RE}}",
+        ] {
+            assert_eq!(unrendered_placeholders(&format!("a {t} b")), [t], "{t:?}");
+        }
+        // Boundary: `REPO_PATH` is not a prefix match of `REPO_PATH_RE` or `REPO_PATH_X`.
+        assert_eq!(
+            unrendered_placeholders("${{REPO_PATH_RE}}"),
+            ["${{REPO_PATH_RE}}"]
+        );
+        assert!(unrendered_placeholders("${{REPO_PATH_X}} ${{ REPO_PATH_X }}").is_empty());
+        assert_eq!(unrendered_placeholders("{{REPO_PATH_X}}"), ["{{REPO_PATH_X}}"]);
+        // And the plain known name still means itself, not the longer one.
+        assert_eq!(unrendered_placeholders("${{REPO_PATH}}"), ["${{REPO_PATH}}"]);
+    }
+
+    #[test]
+    fn a_doubled_ascii_space_between_code_owners_is_fine() {
+        // `split_whitespace` ignores runs; a mutant that splits on one space gets an empty token.
+        let id = RepoIdentity::new("o/r", "c", "a::b", "@a/b  @c/d   @e/f");
+        assert!(id.validate().is_ok());
+        let files = rust_service_files(&id).unwrap();
+        let co = files.iter().find(|f| f.path == ".github/CODEOWNERS").unwrap();
+        assert!(co.content.contains("@a/b  @c/d   @e/f"));
+    }
+
+    #[test]
     fn known_placeholder_list_matches_what_is_substituted() {
         let id = RepoIdentity::new("o/r", "c", "a::b", "@a/b @c/d");
         let mut subs: Vec<&str> = id.substitutions().iter().map(|(n, _)| *n).collect();
