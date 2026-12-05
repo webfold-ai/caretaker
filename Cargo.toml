@@ -38,7 +38,7 @@ aws-sdk-s3 = "1.136.0"
 aws-credential-types = "1.2.14"
 axum = { version = "0.7.9", default-features = false }
 axum-extra = { version = "0.9.6", features = ["json-lines"] }
-base64 = "0.22"
+base64 = "0.22.1"
 bytes = "1.11.1"
 chrono = { version = "0.4.43", default-features = false, features = ["std", "serde"] }
 clap = { version = "4.5", default-features = false }
