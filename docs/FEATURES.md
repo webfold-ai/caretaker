@@ -86,6 +86,7 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 | service | page | what it is |
 |---|---|---|
 | `caretakerd` | [`architecture.md`](architecture.md), [`PLAN.md`](PLAN.md) | webhooks, merge candidates, the reconciliation loop |
+| `caretakerd` runner git endpoint (`/git/v1`, off unless `CARETAKER_RUNNER_GIT_RESOLVE_URL` is set) | [`runner-git-endpoint.md`](runner-git-endpoint.md) | lease-authenticated git fetch and push for runners that hold no forge credential; Orca item 186 |
 | `caretaker-reviewd` | [`CODE-REVIEW-SERVICE.md`](CODE-REVIEW-SERVICE.md) | isolated code and security review worker |
 | `caretaker-dashboard` | [`PLAN.md`](PLAN.md) | axum pages over fleet inventory and dependencies |
 
@@ -112,6 +113,7 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 
 | page | read it when |
 |---|---|
+| [`runner-git-endpoint.md`](runner-git-endpoint.md) | a runner must fetch or push git without a forge credential: the lease, the per-run ref namespace, the boundaries |
 | `architecture.md` — Architecture | first, always |
 | `capability-map.md` — Capability map | deciding what caretaker owns |
 | `PLAN.md` — plan + state | the roadmap behind the code |

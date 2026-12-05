@@ -433,6 +433,33 @@ forge, and `docs/forgemark-integration.md` says so explicitly. A
 forge-transport figure is only a ceiling when the generator runs next to
 the forge.
 
+
+### 3.14 Runner git requests (`runner_git`)
+
+Source: the runner-facing git endpoint of `caretakerd` ([design](runner-git-endpoint.md)). One event per
+request to `/git/v1/…`, allowed or denied, including requests that never authenticated. The event
+carries the lease tenant and principal (`subject:<sub>` or `key:<id>`), the repository slug, the
+work-order id, the operation, the refs a push named (sanitised and bounded), the outcome, a **fixed
+reason code**, the HTTP status and the request bytes. It never carries a bearer, a lease key, a forge
+credential or any text the forge returned.
+
+```jsonc
+{
+  "kind": "runner_git",
+  "ts": "2026-12-05T10:00:00Z",
+  "tenant_id": "tenant-a",
+  "principal": "key:k_9f2c",
+  "repository": "repo-1",
+  "work_order_id": "wo-1",
+  "operation": "receive_pack",
+  "refs": ["refs/heads/run/wo-1/attempt-1"],
+  "outcome": "allowed",
+  "reason": "ok",
+  "status": 200,
+  "bytes_in": 18342
+}
+```
+
 ## 4. Access-control matrix (the heart of the spec)
 
 Every control framework asks "who can do what". Here is the canonical
