@@ -109,7 +109,8 @@ forwarded in the shape git sends it, so protocol v2 fetches work.
 | `CARETAKER_RUNNER_GIT_UPSTREAM_TOKEN_FILE` | file (0600) holding caretaker's own forge token (the same token the adapter holds) |
 | `CARETAKER_RUNNER_GIT_UPSTREAM_USER` | HTTP basic user for that token, default `x-access-token` |
 | `CARETAKER_RUNNER_GIT_MAX_PUSH_BYTES` | push body limit, default 16 MiB |
-| `CARETAKER_RUNNER_GIT_MAX_IN_FLIGHT` | requests served at once across all runners, default 16; the rest get `503 busy` |
+| `CARETAKER_RUNNER_GIT_MAX_PRE_AUTH` | requests still authenticating, default 4; the rest get `503 pre_auth_busy` |
+| `CARETAKER_RUNNER_GIT_MAX_IN_FLIGHT` | authenticated requests served at once across all runners, default 16; the rest get `503 busy` |
 | `CARETAKER_RUNNER_GIT_MAX_PER_LEASE` | requests served at once for one lease, default 2; the rest get `429 lease_busy` |
 | `CARETAKER_RUNNER_GIT_MAX_RESOLVES` | concurrent Kleis `keys.resolve` calls, default 8; the rest get `503 resolver_busy` |
 | `CARETAKER_RUNNER_GIT_NEGATIVE_TTL_SECS` | how long a bearer Kleis rejected is remembered, default 5; 0 disables |
@@ -120,9 +121,12 @@ A partial or invalid configuration stops the daemon at start; it never serves le
 
 Both are bounded before any body is buffered or any upstream is contacted, and both shed instead of queueing.
 
-* **Concurrency (F1).** A global lane (`MAX_IN_FLIGHT`) is taken first, before authentication, then a per-lease
-  lane (`MAX_PER_LEASE`, keyed by the lease scope) once the lease is verified. A request that finds a lane
-  full is answered at once (`503 busy` / `429 lease_busy`) with an event, and its body is never read. Worst
+* **Concurrency (F1, G1).** Unauthenticated traffic can only occupy a small **pre-auth lane**
+  (`MAX_PRE_AUTH`, default 4, held while a request authenticates; full: `503 pre_auth_busy`, no resolver call).
+  Once a lease is verified the pre-auth permit is released and a **global lane** (`MAX_IN_FLIGHT`) is taken,
+  then a per-lease lane (`MAX_PER_LEASE`, keyed by the lease scope). Because the global lane is only
+  reachable with a valid lease, garbage bearers cannot starve authenticated runners of it. A request that finds a lane
+  full is answered at once (`503 pre_auth_busy` / `503 busy` / `429 lease_busy`) with an event, and its body is never read. Worst
   case buffering is `MAX_IN_FLIGHT x MAX_PUSH_BYTES` (default 16 x 16 MiB = 256 MiB); one leaked key holds at
   most `MAX_PER_LEASE` lanes. Permits cover reading the request and the upstream round trip; a streamed fetch
   response is relayed chunk by chunk, never buffered, and is not counted once its headers are sent.
@@ -175,5 +179,11 @@ accepted but rejected per ref is recorded as `forge_ref_rejected`.
 * **B2 - fetch exposes every ref and object the forge token can read**, including other runs'
   `run/<other-wo>/*` branches in the same repository, as a consequence of repo-level fetch. Refs are not hidden
   in this endpoint. Do not put anything in a run branch that another run of the same repository must not read.
+* **Residual: the pre-auth lane is shared with legitimate runners and sheds instead of waiting.** While Kleis is
+  slow, `MAX_PRE_AUTH` (default 4) or more concurrent distinct garbage bearers occupy the lane and a legitimate
+  runner arriving then gets `503 pre_auth_busy`; memory is protected, authentication availability under such a
+  flood is not. Named follow-ups (issue #71): a short bounded wait for the lane and per-peer fairness (webfold-ai/caretaker
+  issue linked from PR #70). Pinned by `a_full_pre_auth_lane_still_sheds_a_legitimate_runner` and the ignored
+  control `z1_a_full_pre_auth_lane_should_not_shed_a_legitimate_runner`.
 * The lease binds `(tenant, repo, work order)`; it does not by itself expire a run. Expiry is the Kleis key's
   lifetime.

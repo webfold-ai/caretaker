@@ -1011,10 +1011,11 @@ async fn shed_status(h: &Harness, wo: &str, key: &str) -> u16 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn global_cap_sheds_before_auth_or_buffering_and_never_touches_the_forge() {
+async fn global_cap_sheds_authenticated_requests_before_buffering_and_never_touches_the_forge() {
     let h = Arc::new(
         harness(Limits {
             max_in_flight: 1,
+            max_pre_auth: 16,
             ..Limits::default()
         })
         .await,
@@ -1024,17 +1025,7 @@ async fn global_cap_sheds_before_auth_or_buffering_and_never_touches_the_forge()
         h.admission.global.available_permits() == 0
     })
     .await;
-    // The lease lane is taken after authentication: once it is held the holder's own resolver
-    // call has been made, so the baseline below counts only what the shed requests cost.
-    wait_until("the holder to pass authentication", || {
-        h.admission
-            .per_lease
-            .lock()
-            .values()
-            .any(|lane| lane.available_permits() < DEFAULT_MAX_PER_LEASE)
-    })
-    .await;
-    let resolves = h.kleis.calls.load(Ordering::SeqCst);
+    // The global lane is taken only after a valid lease, so the holder is authenticated here.
 
     // Five concurrent pushes (each declaring 8 MB) beyond the cap: all shed at once.
     let mut shed = Vec::new();
@@ -1049,12 +1040,14 @@ async fn global_cap_sheds_before_auth_or_buffering_and_never_touches_the_forge()
         (event.outcome.as_str(), event.reason.as_str(), event.status),
         ("denied", "busy", 503)
     );
-    assert_eq!(event.principal, "-", "shed before authentication");
     assert_eq!(
-        h.kleis.calls.load(Ordering::SeqCst),
-        resolves,
-        "a shed request cost a resolver call"
+        event.principal, "key:kid-key-good2",
+        "shed after authentication, attributed to the lease"
     );
+    wait_until("the pre-auth lane to drain", || {
+        h.admission.pre_auth.available_permits() == 16
+    })
+    .await;
     assert_eq!(h.forge_hits(), 0, "a shed request reached the forge");
 
     // The lane frees when the holder goes away, and the same request then succeeds.
@@ -1092,6 +1085,7 @@ async fn per_lease_cap_sheds_one_lease_and_leaves_the_others_alone() {
         harness(Limits {
             max_in_flight: 8,
             max_per_lease: 1,
+            max_pre_auth: 16,
             ..Limits::default()
         })
         .await,
@@ -1156,6 +1150,7 @@ async fn a_burst_of_garbage_bearers_costs_at_most_the_resolver_cap() {
             max_in_flight: 256,
             max_per_lease: 256,
             max_resolves: 4,
+            max_pre_auth: 256,
             ..Limits::default()
         })
         .await,
@@ -1315,4 +1310,154 @@ async fn a_duplicate_authorization_header_is_refused() {
     assert_eq!(reply.status().as_u16(), 401);
     assert_eq!(h.last().reason, "bad_bearer");
     assert_eq!(h.forge_hits(), 0);
+}
+
+// ---------- G1: pre-auth traffic cannot starve authenticated runners ----------
+
+async fn get_with(h: &Harness, wo: &str, bearer: &str) -> reqwest::Response {
+    h.http
+        .get(format!(
+            "{}/git/v1/tenant-a/{wo}/repo-1/info/refs?service=git-upload-pack",
+            h.base
+        ))
+        .header("authorization", format!("Bearer {bearer}"))
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn garbage_bearers_in_flight_cannot_starve_a_legitimate_runner() {
+    // Y1: two global lanes, Kleis slowed to 500 ms, two distinct garbage bearers in flight.
+    let h = Arc::new(
+        harness(Limits {
+            max_in_flight: 2,
+            ..Limits::default()
+        })
+        .await,
+    );
+    h.kleis.delay_ms.store(500, Ordering::SeqCst);
+    let mut garbage = Vec::new();
+    for i in 0..2 {
+        let h = h.clone();
+        garbage.push(tokio::spawn(async move {
+            get_with(&h, "wo-1", &format!("garbage-y1-{i}"))
+                .await
+                .status()
+                .as_u16()
+        }));
+    }
+    wait_until("both garbage bearers at the resolver", || {
+        h.kleis.calls.load(Ordering::SeqCst) >= 2
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    let reply = get_with(&h, "wo-1", "key-good").await;
+    assert_eq!(
+        reply.status().as_u16(),
+        200,
+        "a valid lease was starved by unauthenticated traffic"
+    );
+    for g in garbage {
+        assert_eq!(g.await.unwrap(), 401);
+    }
+    assert!(
+        h.events().iter().all(|e| e.reason != "busy"),
+        "the global lane was shed although only garbage was in flight"
+    );
+    h.assert_events_clean();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pre_auth_flood_beyond_its_lane_is_shed_without_reaching_the_resolver() {
+    let h = Arc::new(
+        harness(Limits {
+            max_pre_auth: 2,
+            max_in_flight: 256,
+            max_per_lease: 256,
+            max_resolves: 64,
+            ..Limits::default()
+        })
+        .await,
+    );
+    h.kleis.delay_ms.store(400, Ordering::SeqCst);
+    let mut tasks = Vec::new();
+    for i in 0..10 {
+        let h = h.clone();
+        tasks.push(tokio::spawn(async move {
+            get_with(&h, "wo-1", &format!("flood-{i}"))
+                .await
+                .status()
+                .as_u16()
+        }));
+    }
+    let mut statuses = Vec::new();
+    for t in tasks {
+        statuses.push(t.await.unwrap());
+    }
+    let calls = h.kleis.calls.load(Ordering::SeqCst);
+    assert!(
+        calls <= 2,
+        "{calls} resolver calls for a flood through a 2-wide pre-auth lane"
+    );
+    assert_eq!(statuses.iter().filter(|s| **s == 401).count(), calls);
+    assert_eq!(statuses.iter().filter(|s| **s == 503).count(), 10 - calls);
+    let shed = h
+        .events()
+        .iter()
+        .filter(|e| e.reason == "pre_auth_busy" && e.status == 503)
+        .count();
+    assert_eq!(shed, 10 - calls, "every shed request has an event");
+    assert_eq!(h.forge_hits(), 0);
+
+    // The lane drains, and a valid lease passes right after the flood.
+    h.kleis.delay_ms.store(0, Ordering::SeqCst);
+    wait_until("the pre-auth lane to drain", || {
+        h.admission.pre_auth.available_permits() == 2
+    })
+    .await;
+    assert_eq!(get_with(&h, "wo-1", "key-good").await.status().as_u16(), 200);
+    h.assert_events_clean();
+}
+
+// ---------- documented residual: the pre-auth lane is shared with legitimate runners ----------
+
+/// Fill the whole pre-auth lane with distinct garbage bearers against a slow Kleis, then send a
+/// legitimate runner. Returns that runner's status.
+async fn legit_runner_during_a_pre_auth_flood() -> (Arc<Harness>, u16) {
+    let h = Arc::new(harness(Limits::default()).await);
+    h.kleis.delay_ms.store(600, Ordering::SeqCst);
+    for i in 0..DEFAULT_MAX_PRE_AUTH {
+        let h = h.clone();
+        tokio::spawn(async move {
+            get_with(&h, "wo-1", &format!("garbage-z1-{i}")).await;
+        });
+    }
+    wait_until("the pre-auth lane to fill", || {
+        h.admission.pre_auth.available_permits() == 0
+    })
+    .await;
+    let status = get_with(&h, "wo-1", "key-good").await.status().as_u16();
+    (h, status)
+}
+
+/// DOCUMENTED BOUNDARY (docs/runner-git-endpoint.md, "Residual"): today the pre-auth lane sheds
+/// instead of waiting, so a legitimate runner arriving while it is full gets 503. This test pins
+/// the current behaviour; when the bounded wait / per-peer fairness follow-up lands it must flip
+/// to the z1 control below.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_pre_auth_lane_still_sheds_a_legitimate_runner() {
+    let (h, status) = legit_runner_during_a_pre_auth_flood().await;
+    assert_eq!(status, 503);
+    assert_eq!(h.last().reason, "pre_auth_busy");
+    assert_eq!(h.forge_hits(), 0);
+}
+
+/// The control the follow-up must make pass: a legitimate runner is served during the flood.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "known residual: pre-auth lane sheds a legitimate runner (follow-up: bounded wait, per-peer fairness)"]
+async fn z1_a_full_pre_auth_lane_should_not_shed_a_legitimate_runner() {
+    let (_h, status) = legit_runner_during_a_pre_auth_flood().await;
+    assert_eq!(status, 200);
 }
