@@ -20,25 +20,7 @@ fn identity() -> RepoIdentity {
     )
 }
 
-/// Any `{{…}}` that is not a GitHub `${{ … }}` expression.
-fn leaked(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while let Some(off) = text[i..].find("{{") {
-        let at = i + off;
-        let dollar = at > 0 && bytes[at - 1] == b'$';
-        if let Some(end) = text[at..].find("}}") {
-            if !dollar {
-                out.push(text[at..at + end + 2].to_owned());
-            }
-            i = at + 2;
-        } else {
-            break;
-        }
-    }
-    out
-}
+use caretaker_ossf::unrendered_placeholders as leaked;
 
 #[test]
 fn rendered_output_has_no_unrendered_placeholder_of_any_name() {
@@ -54,6 +36,9 @@ fn control_the_detector_sees_the_original_leak() {
     // The bytes that reached saas-api: the raw template.
     let raw = "run: cargo build --release --locked --bin {{CRATE_NAME}}\n  \"^https://github.com/{{REPO_PATH}}/x\"\n  TAG: ${{ github.ref_name }}\n";
     assert_eq!(leaked(raw), ["{{CRATE_NAME}}", "{{REPO_PATH}}"]);
+    // GitHub expressions are not placeholders; a spaced `{{ x }}` outside `$` is.
+    assert!(leaked("${{ secrets.X }} ${{github.ref_name}}").is_empty());
+    assert_eq!(leaked("a {{ x }} b"), ["{{ x }}"]);
 }
 
 #[test]
@@ -63,7 +48,10 @@ fn an_identity_value_that_carries_a_placeholder_is_refused() {
     let mut id = identity();
     id.import_entry = "example_service::{{SURPRISE}}::import".to_owned();
     let r = rust_service_files(&id);
-    assert!(r.is_err(), "a value carrying a placeholder was rendered into the output");
+    assert!(
+        r.is_err(),
+        "a value carrying a placeholder was rendered into the output"
+    );
 }
 
 #[test]
@@ -75,7 +63,10 @@ fn a_value_cannot_smuggle_a_known_placeholder_past_the_renderer() {
             "crate_name" => id.crate_name = "{{REPO_PATH}}".to_owned(),
             _ => id.import_entry = "{{CRATE_NAME}}".to_owned(),
         }
-        assert!(rust_service_files(&id).is_err(), "{field} carrying a placeholder was accepted");
+        assert!(
+            rust_service_files(&id).is_err(),
+            "{field} carrying a placeholder was accepted"
+        );
     }
 }
 
@@ -117,5 +108,8 @@ fn a_template_with_a_placeholder_cannot_be_copied_raw_under_a_live_name() {
             live.push(f.strip_prefix(&root).unwrap().display().to_string());
         }
     }
-    assert!(live.is_empty(), "placeholder-bearing templates under live names: {live:?}");
+    assert!(
+        live.is_empty(),
+        "placeholder-bearing templates under live names: {live:?}"
+    );
 }

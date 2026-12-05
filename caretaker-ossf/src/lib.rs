@@ -35,7 +35,8 @@ mod template_table;
 
 pub use apply::{apply, compliance_branch_name, AppliedSummary};
 pub use assets::{
-    default_branch_ruleset_payload, rust_service_files, RepoIdentity, PROFILE_TARGET_CHECKS, RULESET_NAME,
+    default_branch_ruleset_payload, rust_service_files, unrendered_placeholders, RepoIdentity,
+    PROFILE_TARGET_CHECKS, RULESET_NAME,
 };
 pub use error::OssfError;
 pub use plan::CompliancePlan;

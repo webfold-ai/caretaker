@@ -10,6 +10,9 @@ pub enum OssfError {
     #[error("unresolved template placeholder {placeholder} after substitution in {path}")]
     UnresolvedPlaceholder { placeholder: String, path: String },
 
+    #[error("invalid identity: {field} {reason}")]
+    InvalidIdentity { field: &'static str, reason: String },
+
     #[error("code owners list is empty — the ruleset requires code-owner review")]
     EmptyCodeOwners,
 

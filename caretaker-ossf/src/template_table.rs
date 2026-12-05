@@ -24,16 +24,16 @@ pub(crate) fn template_source(path: &str) -> &'static str {
         "workflows/codeql.yml" => include_str!("../templates/workflows/codeql.yml"),
         "workflows/supply-chain.yml" => include_str!("../templates/workflows/supply-chain.yml"),
         "workflows/fuzz.yml" => include_str!("../templates/workflows/fuzz.yml"),
-        "workflows/release.yml" => include_str!("../templates/workflows/release.yml"),
+        "workflows/release.yml" => include_str!("../templates/workflows/release.yml.tmpl"),
         "dependabot.yml" => include_str!("../templates/dependabot.yml"),
-        "CODEOWNERS" => include_str!("../templates/CODEOWNERS"),
+        "CODEOWNERS" => include_str!("../templates/CODEOWNERS.tmpl"),
         "fuzz/Cargo.toml" => include_str!("../templates/fuzz/Cargo.toml.tmpl"),
         "fuzz/.gitignore" => include_str!("../templates/fuzz/.gitignore"),
         "fuzz/fuzz_targets/fuzz_import.rs" => {
-            include_str!("../templates/fuzz/fuzz_targets/fuzz_import.rs")
+            include_str!("../templates/fuzz/fuzz_targets/fuzz_import.rs.tmpl")
         }
         "fuzz/fuzz_targets/fuzz_http.rs" => {
-            include_str!("../templates/fuzz/fuzz_targets/fuzz_http.rs")
+            include_str!("../templates/fuzz/fuzz_targets/fuzz_http.rs.tmpl")
         }
         _ => "",
     }
