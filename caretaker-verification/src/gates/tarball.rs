@@ -849,15 +849,34 @@ mod tests {
 
     #[test]
     fn refusal_7_github_tokens() {
-        let classic = format!("t = \"ghs_{}\"\n", "A".repeat(36));
-        let fine_grained = format!("t = \"github_pat_{}\"\n", "B".repeat(45));
-        for (n, body) in [("a.txt", classic), ("b.txt", fine_grained)] {
+        // Every classic prefix, one at a time: dropping any one from the pattern must fail here.
+        let mut cases: Vec<(String, String)> = ["ghp", "gho", "ghu", "ghs", "ghr"]
+            .iter()
+            .map(|p| (format!("{p}.txt"), format!("t = \"{p}_{}\"\n", "A".repeat(36))))
+            .collect();
+        cases.push((
+            "pat.txt".to_owned(),
+            format!("t = \"github_pat_{}\"\n", "B".repeat(45)),
+        ));
+        for (n, body) in cases {
             let full = format!("widget-0.2.0/{n}");
             let p = problems_with(&[(full.as_str(), EntryType::Regular, "", body.as_bytes())]);
             assert!(has(&p, "GitHub token"), "{n}: {p:?}");
         }
         // Control: a short look-alike is not a token.
         let p = problems_with(&[("widget-0.2.0/c.txt", EntryType::Regular, "", b"ghs_short")]);
+        assert!(!has(&p, "GitHub token"), "{p:?}");
+        // Anchors, by design: the pattern is `\b<prefix>_` + exactly 36 alphanumerics + `\b`.
+        // A longer run (40) has no word boundary after 36, and a leading letter has none before.
+        let longer = format!("t = \"ghp_{}\"\n", "A".repeat(40));
+        let p = problems_with(&[("widget-0.2.0/e.txt", EntryType::Regular, "", longer.as_bytes())]);
+        assert!(!has(&p, "GitHub token"), "ghp_ + 40 must not match: {p:?}");
+        let led = format!("t = \"xghp_{}\"\n", "A".repeat(36));
+        let p = problems_with(&[("widget-0.2.0/f.txt", EntryType::Regular, "", led.as_bytes())]);
+        assert!(!has(&p, "GitHub token"), "a leading x must not match: {p:?}");
+        // Control: right length but an unknown prefix is not a token either.
+        let other = format!("t = \"ghx_{}\"\n", "A".repeat(36));
+        let p = problems_with(&[("widget-0.2.0/d.txt", EntryType::Regular, "", other.as_bytes())]);
         assert!(!has(&p, "GitHub token"), "{p:?}");
     }
 
