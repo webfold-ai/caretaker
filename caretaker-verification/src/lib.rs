@@ -168,6 +168,16 @@ impl VerificationProfile {
         }
     }
 
+    /// The pre-publish gate: the built tarball of every publishable package matches its manifest.
+    pub fn rust_publish() -> Self {
+        Self {
+            id: ProfileId::new("rust-publish".to_owned()),
+            description: "built package tarballs match their manifests before anything is published"
+                .to_owned(),
+            commands: vec![ProfileCommand::PublishTarball],
+        }
+    }
+
     /// The research-claim gate: a published claim carries the fields WF-RD-001 requires. Opt-in; run it
     /// where a paper or a public claim is being released.
     pub fn rust_research() -> Self {
@@ -196,6 +206,7 @@ impl VerificationProfile {
             .push(ProfileCommand::CargoSemverChecks("check-release".to_owned()));
         p.commands
             .push(ProfileCommand::Cargo("package --allow-dirty".to_owned()));
+        p.commands.push(ProfileCommand::PublishTarball);
         p
     }
 }
@@ -232,6 +243,10 @@ pub enum ProfileCommand {
     /// approved wording, and no wording states a confidence level and a likelihood in one sentence
     /// (WF-RD-001). No register passes and says `VACUOUS`. See [`gates::research`].
     ResearchClaims,
+    /// Gate: before a publish, each publishable package's built `.crate` tarball matches its manifest
+    /// (file list, hashes, version, licence files) and holds no unsafe member. A missing tarball fails;
+    /// a workspace with nothing publishable passes and says `VACUOUS`. See [`gates::tarball`].
+    PublishTarball,
     /// Gate: each binary (`bins`, default the checkout's own) is on `PATH`, reports the version
     /// `Cargo.toml` builds, and no older copy shadows it.
     InstalledBinary {
@@ -684,6 +699,7 @@ fn kind_name(kind: EvidenceKind) -> &'static str {
         EvidenceKind::ReleaseConsistency => "caretaker-release-config",
         EvidenceKind::DocClaim => "caretaker-doc-claim",
         EvidenceKind::InstalledBinary => "caretaker-installed-binary",
+        EvidenceKind::PublishTarball => "caretaker-publish-tarball",
         EvidenceKind::ResearchClaims => "caretaker-research-claims",
     }
 }
@@ -769,6 +785,7 @@ impl Verifier {
                 ProfileCommand::BaseFresh => Box::new(gates::base_fresh::BaseFreshDriver::from_env()),
                 ProfileCommand::ReleaseConfig => Box::new(gates::release::ReleaseConfigDriver),
                 ProfileCommand::DocClaim => Box::new(gates::release::DocClaimDriver),
+                ProfileCommand::PublishTarball => Box::new(gates::tarball::PublishTarballDriver),
                 ProfileCommand::ResearchClaims => Box::new(gates::research::ResearchClaimsDriver),
                 ProfileCommand::InstalledBinary { bins } => {
                     Box::new(gates::release::InstalledBinaryDriver::new(bins.clone(), None))
