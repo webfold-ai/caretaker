@@ -271,9 +271,32 @@ mod tests {
 
     #[test]
     fn render_leaves_github_expressions_alone() {
-        let t = "run: echo ${{ github.ref_name }} ${{CRATE_NAME}}";
-        // `${{CRATE_NAME}}` is a GitHub expression, not our placeholder: kept as is, not an error.
+        let t = "run: echo ${{ github.ref_name }} ${{github.sha}} $${{ x }}";
         assert_eq!(render(t, &SUBS, "p").unwrap(), t);
+    }
+
+    #[test]
+    fn a_dollar_before_a_known_name_is_still_our_unrendered_placeholder() {
+        // Decision: `${{CRATE_NAME}}` is not a GitHub context (it names no context); leaving it would
+        // ship it unrendered and unseen, so the renderer refuses it.
+        for t in ["a ${{CRATE_NAME}} b", "a $${{CRATE_NAME}} b", "${{REPO_PATH}}"] {
+            let err = render(t, &SUBS, "f.yml").unwrap_err();
+            assert!(
+                matches!(err, OssfError::UnresolvedPlaceholder { .. }),
+                "{t}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn second_order_a_value_ending_in_a_dollar_cannot_hide_a_following_placeholder() {
+        // The value is substituted first; the scan must not see its `$` as a GitHub-expression prefix.
+        let subs = [("CRATE_NAME", "a$")];
+        let err = render("{{CRATE_NAME}}{{X}}", &subs, "p").unwrap_err();
+        assert!(
+            matches!(&err, OssfError::UnresolvedPlaceholder { placeholder, .. } if placeholder == "{{X}}"),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -296,5 +319,23 @@ mod tests {
         assert!(unrendered_placeholders("nothing here").is_empty());
         // An unterminated `{{` is not a placeholder and must not panic or loop.
         assert!(unrendered_placeholders("a {{ never closed").is_empty());
+    }
+
+    #[test]
+    fn detector_decides_dollar_prefixed_known_names_and_broken_braces() {
+        // A known name is ours whatever precedes it: one dollar, two dollars.
+        assert_eq!(
+            unrendered_placeholders("x ${{CRATE_NAME}} y"),
+            ["${{CRATE_NAME}}"]
+        );
+        assert_eq!(unrendered_placeholders("$${{REPO_PATH}}"), ["$${{REPO_PATH}}"]);
+        // A single closing brace, or none, after a known name is a malformed placeholder, flagged.
+        assert_eq!(unrendered_placeholders("a {{CRATE_NAME} b"), ["{{CRATE_NAME}"]);
+        assert_eq!(unrendered_placeholders("a {{CODE_OWNERS"), ["{{CODE_OWNERS"]);
+        // GitHub expressions and longer identifiers stay alone.
+        assert!(unrendered_placeholders("${{ github.ref }} ${{github.sha}} $${{ x }}").is_empty());
+        assert!(unrendered_placeholders("${{CRATE_NAMES}}").is_empty());
+        // Without a dollar an unknown complete placeholder is still flagged.
+        assert_eq!(unrendered_placeholders("{{CRATE_NAMES}}"), ["{{CRATE_NAMES}}"]);
     }
 }
