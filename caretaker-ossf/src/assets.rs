@@ -83,6 +83,11 @@ impl RepoIdentity {
             if value.contains("{{") || value.contains("}}") {
                 return Err(bad(field, "carries a `{{...}}` placeholder"));
             }
+            // A newline starts a new CODEOWNERS rule; any control character can break out of the
+            // line the value is rendered into.
+            if value.chars().any(char::is_control) {
+                return Err(bad(field, "carries a newline or control character"));
+            }
         }
         let mut parts = self.repo_path.split('/');
         let (owner, name, rest) = (parts.next(), parts.next(), parts.next());
@@ -98,6 +103,32 @@ impl RepoIdentity {
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         {
             return Err(bad("crate_name", "must be non-empty and use only [A-Za-z0-9_-]"));
+        }
+        // import_entry is spliced into Rust source: a path of identifiers and `::`, nothing else.
+        let ident_ok = |s: &str| {
+            let mut c = s.chars();
+            c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+                && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        if !self.import_entry.split("::").all(ident_ok) {
+            return Err(bad(
+                "import_entry",
+                "must be a Rust path: identifiers separated by `::`",
+            ));
+        }
+        // code_owners becomes the owner list of a CODEOWNERS rule: only `@handle` tokens.
+        let owner_ok = |t: &str| {
+            t.len() > 1
+                && t.starts_with('@')
+                && t[1..]
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c))
+        };
+        if !self.code_owners.split_whitespace().all(owner_ok) {
+            return Err(bad(
+                "code_owners",
+                "must be space-separated `@owner` or `@org/team` handles",
+            ));
         }
         Ok(())
     }

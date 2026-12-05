@@ -277,3 +277,14 @@ fn the_values_the_fleet_uses_still_pass_and_render_exactly_one_rule_and_one_call
         }
     }
 }
+
+#[test]
+fn every_code_owner_token_is_an_at_handle() {
+    for extra in ["foo", "@", "a@b.c", "@a/b;", "@a/b#x", "!@a/b"] {
+        let id = with(|i| i.code_owners = format!("@example-org/a @example-org/b {extra}"));
+        assert!(
+            rust_service_files(&id).is_err(),
+            "code_owners token {extra:?} was accepted"
+        );
+    }
+}
