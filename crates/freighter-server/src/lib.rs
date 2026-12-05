@@ -29,6 +29,19 @@ pub mod api;
 
 pub mod downloads;
 
+#[cfg(feature = "oci")]
+pub mod oci;
+
+/// The OCI Distribution surface. **Default OFF**: nothing is mounted unless `enabled: true` and the binary has the `oci` feature.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct OciConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Directory for the OCI metadata (RocksDB), staged uploads and blobs: local disk, an interim exception to "durable state is iotaDB".
+    #[serde(default)]
+    pub data_dir: Option<std::path::PathBuf>,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct ServiceConfig {
     pub address: SocketAddr,
@@ -47,6 +60,10 @@ pub struct ServiceConfig {
     /// This includes both the metadata and the crate tarball.
     #[serde(default = "default_crate_size_limit")]
     pub crate_size_limit: usize,
+
+    /// See [`OciConfig`].
+    #[serde(default)]
+    pub oci: OciConfig,
 }
 
 impl ServiceConfig {
@@ -91,6 +108,20 @@ pub fn router(
     storage_client: Box<dyn StorageProvider + Send + Sync + 'static>,
     auth_client: Box<dyn AuthProvider + Send + Sync + 'static>,
 ) -> Router {
+    router_with(config, index_client, storage_client, auth_client, |_| Router::new())
+}
+
+/// [`router`] plus extra routes built from the shared service state (the OCI surface uses it; the Cargo-only server passes none).
+pub fn router_with<F>(
+    config: ServiceConfig,
+    index_client: Box<dyn IndexProvider + Send + Sync + 'static>,
+    storage_client: Box<dyn StorageProvider + Send + Sync + 'static>,
+    auth_client: Box<dyn AuthProvider + Send + Sync + 'static>,
+    extra: F,
+) -> Router
+where
+    F: FnOnce(Arc<ServiceState>) -> Router,
+{
     let crate_size_limit = config.crate_size_limit;
     let state = Arc::new(ServiceState::new(
         config,
@@ -98,6 +129,8 @@ pub fn router(
         storage_client,
         auth_client,
     ));
+
+    let extra_routes = extra(state.clone());
 
     Router::new()
         .nest("/downloads", downloads::downloads_router())
@@ -111,6 +144,7 @@ pub fn router(
         .route("/healthcheck", get(healthcheck))
         .route("/", get(root_page))
         .with_state(state)
+        .merge(extra_routes)
         .fallback(handle_global_fallback)
         .layer(CatchPanicLayer::custom(|_| {
             counter!("freighter_panics_total").increment(1);
@@ -238,4 +272,58 @@ const fn default_true() -> bool {
 #[inline(always)]
 const fn default_crate_size_limit() -> usize {
     16 * 1024 * 1024
+}
+
+/// The checks `freighter` makes at startup when the OCI surface is configured. Returns the reason to refuse, or `Ok` (always `Ok` while the surface is off).
+///
+/// `auth_accepts_any_header` is true for a backend that accepts any `Authorization` header (the `yes` backend): `auth_required` must not be satisfiable by it.
+///
+/// # Errors
+/// A named reason when `service.oci.enabled` is true but the build, the authentication configuration or the data directory cannot support it.
+pub fn check_oci_startup(
+    oci: &OciConfig,
+    auth_required: bool,
+    oci_compiled_in: bool,
+    auth_accepts_any_header: bool,
+) -> Result<(), &'static str> {
+    if !oci.enabled {
+        return Ok(());
+    }
+    if !oci_compiled_in {
+        return Err("service.oci.enabled is true but this binary was built without the `oci` feature");
+    }
+    if !auth_required {
+        return Err("service.oci.enabled requires service.auth_required: the OCI surface is never served unauthenticated");
+    }
+    if auth_accepts_any_header {
+        return Err("service.oci.enabled is refused with the `yes` authentication backend: it accepts any Authorization header, so auth_required would protect nothing");
+    }
+    if oci.data_dir.is_none() {
+        return Err("service.oci.data_dir is required when service.oci.enabled is true");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod oci_startup_tests {
+    use super::*;
+
+    fn on() -> OciConfig {
+        OciConfig { enabled: true, data_dir: Some("/var/lib/x/oci".into()) }
+    }
+
+    #[test]
+    fn off_is_always_fine() {
+        assert_eq!(check_oci_startup(&OciConfig::default(), false, false, true), Ok(()));
+    }
+
+    #[test]
+    fn on_needs_the_feature_authentication_a_real_backend_and_a_directory() {
+        assert_eq!(check_oci_startup(&on(), true, true, false), Ok(()));
+        assert!(check_oci_startup(&on(), true, false, false).unwrap_err().contains("without the `oci` feature"));
+        assert!(check_oci_startup(&on(), false, true, false).unwrap_err().contains("auth_required"));
+        assert!(check_oci_startup(&on(), true, true, true).unwrap_err().contains("`yes` authentication backend"));
+        let no_dir = OciConfig { enabled: true, data_dir: None };
+        assert!(check_oci_startup(&no_dir, true, true, false).unwrap_err().contains("data_dir"));
+    }
 }

@@ -21,6 +21,16 @@ cfg_if::cfg_if! {
         use freighter_auth::no_backend::NoAuthProvider as SelectedAuthProvider;
     }
 }
+cfg_if::cfg_if! {
+    if #[cfg(any(feature = "filesystem-auth-backend", feature = "cloudflare-auth-backend"))] {
+        const AUTH_ACCEPTS_ANY_HEADER: bool = false;
+    } else if #[cfg(feature = "yes-auth-backend")] {
+        // the `yes` backend accepts any Authorization header
+        const AUTH_ACCEPTS_ANY_HEADER: bool = true;
+    } else {
+        const AUTH_ACCEPTS_ANY_HEADER: bool = false;
+    }
+}
 use freighter_storage::s3_client::S3StorageProvider;
 use metrics_exporter_prometheus::PrometheusBuilder;
 use std::fs::read_to_string;
@@ -59,6 +69,15 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    let oci = service.oci.clone();
+    freighter_server::check_oci_startup(
+        &oci,
+        service.auth_required,
+        cfg!(feature = "oci"),
+        AUTH_ACCEPTS_ANY_HEADER,
+    )
+    .map_err(anyhow::Error::msg)?;
+
     PrometheusBuilder::new()
         .with_http_listener(service.metrics_address)
         .set_buckets(&[
@@ -90,15 +109,34 @@ async fn main() -> anyhow::Result<()> {
     let auth_client =
         SelectedAuthProvider::new(auth_config).context("Failed to initialize auth client")?;
 
-    let router = freighter_server::router(
+    #[cfg(feature = "oci")]
+    let oci_registry = if oci.enabled {
+        let dir = oci
+            .data_dir
+            .as_deref()
+            .context("service.oci.data_dir is required when service.oci.enabled is true")?;
+        Some(freighter_server::oci::open_registry(dir).map_err(anyhow::Error::msg)?)
+    } else {
+        None
+    };
+    let router = freighter_server::router_with(
         service,
         Box::new(index_client),
         Box::new(storage_client),
         Box::new(auth_client),
+        |state| {
+            #[cfg(feature = "oci")]
+            if let Some(registry) = oci_registry {
+                return freighter_server::oci::from_parts(registry, state);
+            }
+            let _ = state;
+            axum::Router::new()
+        },
     );
 
     tracing::info!(
         ?addr,
+        oci_enabled = oci.enabled,
         "Starting freighter instance with {} index and {} auth",
         std::any::type_name::<SelectedIndexProvider>(),
         std::any::type_name::<SelectedAuthProvider>()
