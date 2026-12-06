@@ -2,8 +2,12 @@
 //!
 //! Exit codes: 0 clean or warnings only, 1 at least one error-severity finding,
 //! 2 the audit could not run.
+//!
+//! The ratchet and the output lines live in `caretaker_drift::baseline`, shared with
+//! `caretakerctl drift`.
 
-use caretaker_drift::{audit, load_allow, BaselineEntry, DriftConfig, Finding, Severity};
+use caretaker_drift::baseline::{ratchet, read_baseline, render_line, write_baseline};
+use caretaker_drift::{audit, load_allow, DriftConfig};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -13,7 +17,7 @@ fn main() -> ExitCode {
     let mut org = None::<String>;
     let mut json = false;
     let mut baseline = None::<std::path::PathBuf>;
-    let mut write_baseline = false;
+    let mut write = false;
 
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some("audit") {
@@ -27,7 +31,7 @@ fn main() -> ExitCode {
             "--org" => org = args.next(),
             "--json" => json = true,
             "--baseline" => baseline = args.next().map(std::path::PathBuf::from),
-            "--write-baseline" => write_baseline = true,
+            "--write-baseline" => write = true,
             other => {
                 eprintln!("unknown argument: {other}");
                 return ExitCode::from(2);
@@ -56,75 +60,58 @@ fn main() -> ExitCode {
         }
     };
 
-    // The ratchet: a checked-in baseline makes existing debt visible and
-    // countable, while any NEW finding fails. Removing an entry is the work.
-    let mut known = 0usize;
-    let mut new_findings: Vec<&Finding> = findings.iter().collect();
-    if let Some(path) = &baseline {
-        match std::fs::read_to_string(path) {
-            Ok(text) => {
-                let prior: Vec<BaselineEntry> = serde_json::from_str(&text).unwrap_or_default();
-                let keys: std::collections::BTreeSet<String> = prior.iter().map(BaselineEntry::key).collect();
-                new_findings.retain(|f| !keys.contains(&BaselineEntry::from(*f).key()));
-                known = findings.len() - new_findings.len();
-            }
-            Err(_) if write_baseline => {}
-            Err(e) => {
-                eprintln!("reading baseline {}: {e}", path.display());
-                return ExitCode::from(2);
-            }
-        }
-    }
-    if write_baseline {
+    if write {
         let Some(path) = &baseline else {
             eprintln!("--write-baseline needs --baseline <file>");
             return ExitCode::from(2);
         };
-        let entries: Vec<BaselineEntry> = findings.iter().map(BaselineEntry::from).collect();
-        let text = serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".into());
-        if let Err(e) = std::fs::write(path, text) {
-            eprintln!("writing baseline {}: {e}", path.display());
+        if let Err(e) = write_baseline(path, &findings) {
+            eprintln!("{e}");
             return ExitCode::from(2);
         }
         eprintln!("wrote {} finding(s) to {}", findings.len(), path.display());
         return ExitCode::SUCCESS;
     }
 
+    // The ratchet: existing debt is known, any NEW finding fails.
+    let prior = match &baseline {
+        Some(path) => match read_baseline(path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(2);
+            }
+        },
+        None => Vec::new(),
+    };
+    let split = ratchet(&findings, &prior);
+
     if json {
-        match serde_json::to_string_pretty(&new_findings) {
+        match serde_json::to_string_pretty(&split.new) {
             Ok(s) => println!("{s}"),
             Err(e) => {
                 eprintln!("{e}");
                 return ExitCode::from(2);
             }
         }
-    } else if new_findings.is_empty() {
-        if known > 0 {
-            println!("caretaker-drift: no new drift ({known} known)");
+    } else if split.new.is_empty() {
+        if split.known > 0 {
+            println!("caretaker-drift: no new drift ({} known)", split.known);
         } else {
             println!("caretaker-drift: clean");
         }
     } else {
-        for f in &new_findings {
-            let loc = match f.line {
-                Some(n) => format!("{}:{}", f.path, n),
-                None => f.path.clone(),
-            };
-            let level = match f.severity {
-                Severity::Error => "error",
-                Severity::Warn => "warn ",
-            };
-            println!("{level} {} {loc}: {}", f.code, f.detail);
+        for f in &split.new {
+            println!("{}", render_line(f));
         }
     }
-
-    let errors = new_findings
-        .iter()
-        .filter(|f| f.severity == Severity::Error)
-        .count();
-    let warns = new_findings.len() - errors;
-    eprintln!("{errors} new error(s), {warns} new warning(s), {known} known");
-    if errors > 0 {
+    eprintln!(
+        "{} new error(s), {} new warning(s), {} known",
+        split.new_errors(),
+        split.new_warnings(),
+        split.known
+    );
+    if split.new_errors() > 0 {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS

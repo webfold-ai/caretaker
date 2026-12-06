@@ -22,6 +22,8 @@
 //! migration note exempts the *file* in `drift-allow.txt`, which is a visible,
 //! reviewable act rather than a silent exception.
 
+pub mod baseline;
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;

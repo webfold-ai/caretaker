@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod assess;
 pub mod candidate;
 pub mod stack;
 
