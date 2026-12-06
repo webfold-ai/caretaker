@@ -417,3 +417,55 @@ fn drift_json_stdout_is_only_the_json() {
     let v: serde_json::Value = serde_json::from_str(&stdout(&o)).unwrap();
     assert!(v.is_array());
 }
+
+/// The two JSON documents `merge` prints (assessment, then candidate outcome).
+fn second_json(out: &str) -> serde_json::Value {
+    serde_json::Deserializer::from_str(out)
+        .into_iter::<serde_json::Value>()
+        .nth(1)
+        .expect("a candidate outcome after the assessment")
+        .unwrap()
+}
+
+#[test]
+fn merge_refuses_a_repo_root_inside_a_checkout_and_the_parent_is_untouched() {
+    let d = fixture();
+    let p = d.path();
+    std::fs::create_dir(p.join("sub")).unwrap();
+    let head = git(p, &["rev-parse", "HEAD"]).trim().to_owned();
+    let cands = tempfile::tempdir().unwrap();
+    let before = snapshot(p);
+    let o = ctl(&[
+        "merge", "--change-id", CHG, "--repository-id", REPO,
+        "--repo-root", p.join("sub").to_str().unwrap(),
+        "--candidates-dir", cands.path().to_str().unwrap(),
+        "--target-sha", &head, "--head-sha", &head,
+    ]);
+    assert!(!o.status.success(), "must refuse:\n{}", stdout(&o));
+    assert!(stderr(&o).contains("inside the checkout"), "named refusal expected:\n{}", stderr(&o));
+    assert_eq!(snapshot(p), before);
+    assert!(!p.join(".caretaker").exists());
+    assert!(std::fs::read_dir(cands.path()).unwrap().next().is_none(), "a refusal must create nothing");
+}
+
+#[test]
+fn merge_builds_its_candidate_outside_the_checkout_and_leaves_the_parent_byte_identical() {
+    let d = fixture();
+    let p = d.path();
+    let target = git(p, &["rev-parse", "v0.1.0"]).trim().to_owned();
+    let head = git(p, &["rev-parse", "HEAD"]).trim().to_owned();
+    let cands = tempfile::tempdir().unwrap();
+    let before = snapshot(p);
+    let o = ctl(&[
+        "merge", "--change-id", CHG, "--repository-id", REPO, "--method", "squash",
+        "--repo-root", p.to_str().unwrap(), "--candidates-dir", cands.path().to_str().unwrap(),
+        "--target-sha", &target, "--head-sha", &head,
+    ]);
+    assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
+    let outcome = second_json(&stdout(&o));
+    assert_eq!(outcome["candidate"]["state"], "built");
+    let wt = std::fs::canonicalize(outcome["worktree"].as_str().unwrap()).unwrap();
+    assert!(!wt.starts_with(std::fs::canonicalize(p).unwrap()), "{wt:?} is inside the checkout");
+    assert!(wt.join("NOTES.txt").is_file(), "the change is in the candidate");
+    assert_eq!(snapshot(p), before, "the parent checkout changed");
+}

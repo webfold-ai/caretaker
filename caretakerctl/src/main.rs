@@ -111,8 +111,11 @@ enum Cmd {
     /// Asks the embedded authorizer whether --principal may build a candidate, approve for merge
     /// and merge this change, and lists its Depends-On trailers. With --dry-run that is all:
     /// nothing is built, nothing is emitted. Without it, if the principal may build a candidate,
-    /// the candidate engine builds the synthetic merge under <repo-root>/.caretaker/candidates and
-    /// prints it. THIS COMMAND NEVER MERGES: the forge merge call belongs to the daemon, behind a
+    /// the candidate engine builds the synthetic merge in an isolated git worktree outside every
+    /// checkout (under --candidates-dir, default $XDG_STATE_HOME/caretaker/candidates) and prints
+    /// it; it refuses, naming why, if --repo-root is not the top level of a checkout or the
+    /// candidates directory is inside one, and it never runs a merge command in --repo-root.
+    /// THIS COMMAND NEVER MERGES: the forge merge call belongs to the daemon, behind a
     /// human approval, and is not reachable from here.
     Merge(remediate_cmd::MergeArgs),
     /// Run a verification profile against a local checkout — standalone,

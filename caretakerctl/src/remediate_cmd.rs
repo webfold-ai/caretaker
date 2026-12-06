@@ -376,9 +376,14 @@ pub struct MergeArgs {
     /// Treat the repository as Tier-0: the Merge action is refused for every principal.
     #[arg(long)]
     tier0: bool,
-    /// Checkout the candidate is built in.
+    /// Top level of the checkout the change is merged against. Read, never modified: the candidate
+    /// is built in a separate worktree.
     #[arg(long, default_value = ".")]
     repo_root: PathBuf,
+    /// Directory candidate worktrees are made under; must be outside every checkout. Default:
+    /// $XDG_STATE_HOME/caretaker/candidates.
+    #[arg(long)]
+    candidates_dir: Option<PathBuf>,
     /// Protected target SHA (needed to build a candidate).
     #[arg(long)]
     target_sha: Option<String>,
@@ -435,7 +440,10 @@ pub async fn merge(a: MergeArgs) -> Result<()> {
     let head_sha = a
         .head_sha
         .context("--head-sha is required to build a candidate")?;
-    let engine = CandidateEngine::with_authorizer(Arc::new(RepositoryQueue::new()), Arc::new(authorizer));
+    let mut engine = CandidateEngine::with_authorizer(Arc::new(RepositoryQueue::new()), Arc::new(authorizer));
+    if let Some(dir) = a.candidates_dir {
+        engine = engine.with_candidates_root(dir);
+    }
     let policy_digest = engine.authorizer().policy_digest().to_string();
     let outcome = engine
         .prepare_candidate(CandidateRequest {
