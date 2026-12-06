@@ -745,6 +745,8 @@ fn evidence_git_ignores_is_written_not_committed_and_named_in_the_receipt() {
     assert!(!files_in_head(p).contains(&"evidence.jsonl".to_owned()));
     assert!(p.join("evidence.jsonl").is_file(), "ignored evidence should still be on disk");
     assert!(stdout(&o).contains("written but NOT committed: git ignores it"), "{}", stdout(&o));
+    // It was written and signed, so the receipt names the signer (here a throwaway one, and says so).
+    assert!(stdout(&o).contains("signed by ed25519:"), "written-but-ignored evidence was signed; the receipt must say by whom:\n{}", stdout(&o));
     assert!(stderr(&o).contains("warning: evidence:"), "{}", stderr(&o));
     assert_eq!(git(p, &["status", "--porcelain", "-uall"]), "", "an ignored file must not show as untracked");
 }
@@ -994,4 +996,36 @@ fn evidence_pubkey_applies_the_same_seed_mode_rule() {
     assert!(stderr(&o).contains("0644"), "{}", stderr(&o));
     set_mode(&seed, 0o600);
     assert!(ctl(&["evidence", "pubkey", "--signing-key-file", seed.to_str().unwrap()]).status.success());
+}
+
+#[test]
+fn an_unwritable_tracked_evidence_file_gives_a_not_written_receipt_with_no_signer_anywhere() {
+    let d = bump_fixture();
+    let p = d.path();
+    if !modes_are_enforced(p) {
+        return;
+    }
+    let keys = tempfile::tempdir().unwrap();
+    let gnupg = tempfile::tempdir().unwrap();
+    // A real configured key, so a receipt that named a signer anyway would have one to name.
+    let seed = write_seed(keys.path(), "seed", SEED_A);
+    let key_id = {
+        let o = ctl(&["evidence", "pubkey", "--signing-key-file", seed.to_str().unwrap(), "--keys-dir", keys.path().join("t").to_str().unwrap()]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        stdout(&o).split("for key ").nth(1).unwrap().trim().to_owned()
+    };
+    put(p, "evidence.jsonl", "{\"earlier\":\"release\"}\n");
+    git(p, &["add", "evidence.jsonl"]);
+    git(p, &["commit", "-q", "-m", "chore: track evidence"]);
+    set_read_only(&p.join("evidence.jsonl"));
+    let before = read(p, "evidence.jsonl");
+
+    let o = bump_real(p, &["--no-sign", "--signing-key-file", seed.to_str().unwrap()], gnupg.path());
+    assert!(o.status.success(), "the bump itself completes:\n{}\n{}", stdout(&o), stderr(&o));
+    let all = format!("{}\n{}", stdout(&o), stderr(&o));
+    assert!(all.contains("evidence: NOT WRITTEN"), "{all}");
+    for forbidden in ["signed by", "verify with", "ed25519", key_id.as_str()] {
+        assert!(!all.contains(forbidden), "a not-written receipt must not mention `{forbidden}`:\n{all}");
+    }
+    assert_eq!(read(p, "evidence.jsonl"), before);
 }

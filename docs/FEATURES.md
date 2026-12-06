@@ -46,6 +46,19 @@ because `fleet-update.sh`, `semver.yml` and `drift.yml` call them. `merge` stops
 authorizer and, without `--dry-run`, builds a candidate. It has no path to the forge merge call, which is the
 daemon's, behind a human approval. Offline `plan` takes `--versions-file`; without it `plan` asks crates.io.
 
+### Evidence signing key (`caretakers-bump`, `caretakerctl bump`)
+
+A bump writes a signed evidence event to `evidence.jsonl` in the repo root and commits it in the release commit. Who signed it is in the receipt both CLIs print.
+
+* **Configured key (verifiable):** `--signing-key-file` or `CARETAKERS_BUMP_SIGNING_KEY_FILE`, a file holding a 32-byte seed as 64 hex characters. Publish its public half with `caretakerctl evidence pubkey --signing-key-file F --keys-dir D` (writes `D/<key id>.pem`) and check a log with `caretakerctl evidence verify evidence.jsonl --keys-dir D`.
+* **No key configured (not verifiable):** the event is signed by a key generated for that bump and thrown away. The receipt says so (`CANNOT be verified against any key`). This is still the default in the workflows.
+* **Not written:** if the evidence file cannot be written the bump still completes, and the receipt says `evidence: NOT WRITTEN` with no signer, no key id and no verify instruction, because nothing was signed. Written-but-ignored-by-git evidence *was* signed, so its receipt names the signer.
+* **The seed file must be owner-only.** A seed that group or other users can access (`mode & 0o077`) is refused with the mode named, before the file is read (`Signer::from_seed_file`, Unix only). 0400 and 0600 work.
+
+**Known bound on the seed check.** The check is `metadata()` followed by `read_to_string()`: two lookups of the same path, not an `fstat` on the opened handle. Someone who can write to the seed's *directory* could replace the file between the two (a time-of-check to time-of-use race), so the mode that was checked is not guaranteed to be the mode of the bytes that were read. The check is real protection against a key left world-readable; it is not protection against an attacker who already controls the directory. **Mitigation: keep the seed in a directory only its owner can write** (for example mode 0700). Closing the gap in code means opening once and checking the handle; that is not done.
+
+Not covered by any of this: key rotation, a registry of key ids, and the workflows still use the throwaway default (wiring the key in needs `.github/workflows` edits).
+
 ## The daily pipeline (`fleet-update`)
 
 The one thing that changes the fleet without a person: CronJob `fleet-update` in namespace `caretaker`,
