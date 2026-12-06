@@ -105,6 +105,24 @@
         "url": "https://github.com/Ptyktos/hashtrinity"
       }
     },
+    "iotadb": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792735246,
+        "narHash": "sha256-GnTqeff3978wRiEhw5cqffxcofhxX/50jIorXDpQqSE=",
+        "ref": "refs/heads/main",
+        "rev": "657dc93c3506ccb7f1c7d9169d4e149964857f20",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/iotadb"
+      },
+      "original": {
+        "rev": "657dc93c3506ccb7f1c7d9169d4e149964857f20",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/webfold-ai/iotadb"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1792503283,
@@ -127,13 +145,13 @@
         "rev": "84169b1a5720828eb0d4925fb840c1afd88f9df8",
         "shallow": true,
         "type": "git",
-        "url": "https://github.com/Ptyktos/relayfold"
+        "url": "https://github.com/webfold-ai/relayfold"
       },
       "original": {
         "rev": "84169b1a5720828eb0d4925fb840c1afd88f9df8",
         "shallow": true,
         "type": "git",
-        "url": "https://github.com/Ptyktos/relayfold"
+        "url": "https://github.com/webfold-ai/relayfold"
       }
     },
     "relayfold_2": {
@@ -158,9 +176,9 @@
       "inputs": {
         "apeiron": "apeiron",
         "hashtrinity": "hashtrinity",
+        "iotadb": "iotadb",
         "relayfold": "relayfold",
         "saga": "saga",
-        "iotadb": "iotadb",
         "tas-nix": "tas-nix",
         "transport": "transport_2"
       }
@@ -220,24 +238,6 @@
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Tasmanian-Cloud/saga"
-      }
-    },
-    "iotadb": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1792735246,
-        "narHash": "sha256-GnTqeff3978wRiEhw5cqffxcofhxX/50jIorXDpQqSE=",
-        "ref": "refs/heads/main",
-        "rev": "657dc93c3506ccb7f1c7d9169d4e149964857f20",
-        "shallow": true,
-        "type": "git",
-        "url": "https://github.com/webfold-ai/iotadb"
-      },
-      "original": {
-        "rev": "657dc93c3506ccb7f1c7d9169d4e149964857f20",
-        "shallow": true,
-        "type": "git",
-        "url": "https://github.com/webfold-ai/iotadb"
       }
     },
     "servelet": {
@@ -315,13 +315,13 @@
         "rev": "829b91fe7295559649842dcacd6a224b69ac6999",
         "shallow": true,
         "type": "git",
-        "url": "https://github.com/Ptyktos/transport"
+        "url": "https://github.com/webfold-ai/transport"
       },
       "original": {
         "rev": "829b91fe7295559649842dcacd6a224b69ac6999",
         "shallow": true,
         "type": "git",
-        "url": "https://github.com/Ptyktos/transport"
+        "url": "https://github.com/webfold-ai/transport"
       }
     }
   },

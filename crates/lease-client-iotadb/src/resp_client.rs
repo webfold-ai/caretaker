@@ -36,6 +36,12 @@ pub enum RespScalar {
 pub enum RespError {
     #[error("connection error: {0}")]
     Io(#[from] std::io::Error),
+    /// The host did not accept a connection within the bound: refuse with the address and the wait, never hang.
+    #[error("iotadb at {addr} unreachable: no connection within {after:?}")]
+    ConnectTimeout { addr: String, after: std::time::Duration },
+    /// The connect attempt itself failed (refused, no route, DNS): the address and the OS reason.
+    #[error("iotadb at {addr} unreachable: {reason}")]
+    Unreachable { addr: String, reason: String },
     #[error("connection closed by peer")]
     ConnectionClosed,
     #[error("malformed RESP reply: {0}")]
@@ -62,12 +68,23 @@ impl RespConnection {
         Ok(Self { reader: BufReader::new(read_half), writer })
     }
 
+    /// Connect, but give up after `timeout` with [`RespError::ConnectTimeout`] (or [`RespError::Unreachable`] when the
+    /// attempt fails sooner). A plain `TcpStream::connect` to an unroutable host waits for the OS SYN timeout (minutes);
+    /// the admission path must refuse with a named reason instead.
+    pub async fn connect_bounded(addr: &str, timeout: std::time::Duration) -> Result<Self, RespError> {
+        match tokio::time::timeout(timeout, Self::connect(addr)).await {
+            Err(_) => Err(RespError::ConnectTimeout { addr: addr.to_owned(), after: timeout }),
+            Ok(Err(RespError::Io(e))) => Err(RespError::Unreachable { addr: addr.to_owned(), reason: e.to_string() }),
+            Ok(other) => other,
+        }
+    }
+
     /// Connect and, when a key is configured, send `AUTH <key>` first (the only thing an authenticating iotadb server
     /// hears from a new RESP connection). A refused key is `RespError::AuthRejected`, never a silent unauthenticated
     /// connection. With no key nothing is sent; a server that demands one then answers `-NOAUTH` to the first
     /// command, which [`Self::command`] reports as `RespError::AuthRequired`.
     pub async fn connect_with_key(addr: &str, key: Option<&str>, timeout: std::time::Duration) -> Result<Self, RespError> {
-        let mut conn = Self::connect(addr).await?;
+        let mut conn = Self::connect_bounded(addr, timeout).await?;
         if let Some(key) = key {
             match conn.command(&[b"AUTH", key.as_bytes()], timeout).await {
                 Ok(_) => {}
@@ -319,5 +336,35 @@ mod tests {
         let err = RespConnection::connect_with_key(&addr, Some("tc_bad"), T).await.err().expect("must be Err");
         assert!(matches!(err, RespError::AuthRejected(_)), "{err:?}");
         assert!(!err.to_string().contains("tc_bad"), "the key is never echoed: {err}");
+    }
+
+    /// REFUSE-ON-UNREACHABLE (item 198): nothing listening is a named refusal carrying the address, not a hang.
+    #[tokio::test]
+    async fn connecting_to_a_closed_port_is_a_named_unreachable_refusal() {
+        let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = l.local_addr().expect("addr").to_string();
+        drop(l); // the port is now closed
+        let err = RespConnection::connect_with_key(&addr, None, T).await.err().expect("must be Err");
+        assert!(matches!(&err, RespError::Unreachable { addr: a, .. } if *a == addr), "{err:?}");
+        assert!(err.to_string().contains(&addr) && err.to_string().contains("unreachable"), "{err}");
+    }
+
+    /// An unroutable address (TEST-NET-1) must come back within the bound, as ConnectTimeout (packets dropped) or
+    /// Unreachable (no route: some hosts answer at once), never as the multi-minute OS SYN timeout.
+    #[tokio::test]
+    async fn connecting_to_a_blackhole_returns_within_the_bound_with_a_named_reason() {
+        let start = std::time::Instant::now();
+        let err = RespConnection::connect_bounded("192.0.2.1:6379", std::time::Duration::from_millis(300)).await.err().expect("must be Err");
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
+        assert!(matches!(err, RespError::ConnectTimeout { .. } | RespError::Unreachable { .. }), "{err:?}");
+        assert!(err.to_string().contains("192.0.2.1:6379"), "{err}");
+    }
+
+    /// HAPPY PATH: a listening server connects within the bound.
+    #[tokio::test]
+    async fn connect_bounded_succeeds_against_a_live_listener() {
+        let (addr, _) = spawn_script(vec![b"+PONG\r\n"]).await;
+        let mut conn = RespConnection::connect_bounded(&addr, T).await.expect("connect");
+        assert_eq!(conn.command(&[b"PING"], T).await.expect("ping"), RespReply::Simple("PONG".into()));
     }
 }

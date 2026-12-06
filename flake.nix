@@ -27,11 +27,11 @@
       flake = false;
     };
     relayfold = {
-      url = "git+https://github.com/Ptyktos/relayfold?rev=84169b1a5720828eb0d4925fb840c1afd88f9df8&shallow=1";
+      url = "git+https://github.com/webfold-ai/relayfold?rev=84169b1a5720828eb0d4925fb840c1afd88f9df8&shallow=1";
       flake = false;
     };
     transport = {
-      url = "git+https://github.com/Ptyktos/transport?rev=829b91fe7295559649842dcacd6a224b69ac6999&shallow=1";
+      url = "git+https://github.com/webfold-ai/transport?rev=829b91fe7295559649842dcacd6a224b69ac6999&shallow=1";
       flake = false;
     };
     iotadb = {
@@ -109,8 +109,8 @@
       gitInputs = {
         "https://github.com/Ptyktos/apeiron" = inputs.apeiron;
         "https://github.com/Ptyktos/hashtrinity" = hashtrinity;
-        "https://github.com/Ptyktos/relayfold" = inputs.relayfold;
-        "https://github.com/Ptyktos/transport" = inputs.transport;
+        "https://github.com/webfold-ai/relayfold" = inputs.relayfold;
+        "https://github.com/webfold-ai/transport" = inputs.transport;
         "https://github.com/webfold-ai/iotadb" = inputs.iotadb;
         "https://github.com/Tasmanian-Cloud/saga" = saga;
       };

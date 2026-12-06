@@ -23,5 +23,5 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 # Test-only: a real iotadb RESP server for the round-trip tests. Not linked into consumers.
-iotadb = { git = "https://github.com/webfold-ai/iotadb", branch = "main" }
+iotadb = { git = "https://github.com/webfold-ai/iotadb", rev = "6849fad7520d45ee343c3a1663978ed2018e0a0e" }
 tokio = { workspace = true, features = ["test-util"] }
