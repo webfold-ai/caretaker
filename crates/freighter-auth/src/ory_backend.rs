@@ -147,6 +147,10 @@ pub struct OryAuthProvider {
     keys: RwLock<KeySet>,
     /// Seconds added to the clock; only [`OryAuthProvider::advance_clock`] (test support) ever sets it.
     skew_secs: std::sync::atomic::AtomicU64,
+    /// Construction time and a flag that, once set by [`OryAuthProvider::freeze_clock`] (test support), makes the clock `epoch + skew`, so a
+    /// test can sit EXACTLY on the staleness bound; real time never stops in a production build.
+    epoch: Instant,
+    frozen: std::sync::atomic::AtomicBool,
 }
 
 fn valid_scopes(set: &HashSet<String>) -> bool {
@@ -195,14 +199,24 @@ impl OryAuthProvider {
             http,
             keys: RwLock::new(KeySet { fetched: None, attempted: None, keys: HashMap::new() }),
             skew_secs: std::sync::atomic::AtomicU64::new(0),
+            epoch: Instant::now(),
+            frozen: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     fn now(&self) -> Instant {
-        Instant::now() + Duration::from_secs(self.skew_secs.load(std::sync::atomic::Ordering::Relaxed))
+        let base = if self.frozen.load(std::sync::atomic::Ordering::Relaxed) { self.epoch } else { Instant::now() };
+        base + Duration::from_secs(self.skew_secs.load(std::sync::atomic::Ordering::Relaxed))
     }
 
-    /// Move this provider's clock forward (test support: lets a test age the cached keys without sleeping for hours).
+    /// Stop the clock at construction time (test support): afterwards time only moves by [`OryAuthProvider::advance_clock`], so a test can
+    /// age the cached keys to an exact second without sleeping for hours.
+    #[cfg(feature = "ory-testkit")]
+    pub fn freeze_clock(&self) {
+        self.frozen.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Move this provider's clock forward (test support; see [`OryAuthProvider::freeze_clock`]).
     #[cfg(feature = "ory-testkit")]
     pub fn advance_clock(&self, by: Duration) {
         self.skew_secs.fetch_add(by.as_secs(), std::sync::atomic::Ordering::Relaxed);
@@ -212,6 +226,8 @@ impl OryAuthProvider {
     /// issuer declared a length; no content decoding is enabled, so a compressed body cannot expand past the bound.
     async fn fetch(&self) -> anyhow::Result<HashMap<String, DecodingKey>> {
         let mut response = self.http.get(&self.jwks_url).send().await?.error_for_status()?;
+        // Defence in depth, not the guard: the streamed cap below already stops an oversized body, declared length or not, so removing
+        // this check changes no outcome (a mutant that drops it survives by design). It only saves reading a body we will refuse.
         if let Some(declared) = response.content_length() {
             anyhow::ensure!(declared <= JWKS_MAX_BYTES as u64, "jwks_body_too_large: the issuer declared {declared} bytes, the limit is {JWKS_MAX_BYTES}");
         }
@@ -673,6 +689,7 @@ mod tests {
         let key = Signer::generate("k1");
         let issuer = Issuer::start(&[&key]).await;
         let auth = provider_for(&issuer); // bound: 3600 s
+        auth.freeze_clock(); // time moves only by advance_clock, so the exact bound can be tested
         let token = key.mint(&claims(&issuer.url, AUD, "someone", 100_000));
         // keys fetched
         assert!(auth.verify(&token).await.is_ok());
@@ -681,8 +698,12 @@ mod tests {
         // just under the bound: the refetch fails, the cached key still serves
         auth.advance_clock(Duration::from_secs(3599));
         assert!(auth.verify(&token).await.is_ok(), "age 3599 s of a 3600 s bound is accepted");
+        // EXACTLY at the bound: accepted. The rule is "refused when strictly older than the bound" (age > bound), so age == bound is the last
+        // accepted second.
+        auth.advance_clock(Duration::from_secs(1));
+        assert!(auth.verify(&token).await.is_ok(), "age 3600 s of a 3600 s bound is accepted");
         // just over the bound: refused with the named reason, even though the token itself is fine
-        auth.advance_clock(Duration::from_secs(2));
+        auth.advance_clock(Duration::from_secs(1));
         assert_eq!(refused(auth.verify(&token).await), Some(Refusal::JwksStale), "age 3601 s is refused");
         // every operation, both surfaces
         assert!(matches!(auth.auth_crate_download(&token, "c").await, Err(AuthError::TokenRefused(Refusal::JwksStale))));
