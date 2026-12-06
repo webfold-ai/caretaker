@@ -89,7 +89,7 @@ cargo run -p freighter -- -c config.yaml
 
 ## Login (auth.webfold.ai)
 
-Freighter built with `ory-auth-backend` accepts a Bearer token minted by our identity service, `auth.webfold.ai` (see `docs/REGISTRY-PLAN.md`, "Authentication"). The registry config names `auth_issuer`, `auth_audience`, `auth_publish_subjects` (and optionally `auth_jwks_url`).
+Freighter built with `ory-auth-backend` accepts a Bearer token minted by our identity service, `auth.webfold.ai` (see `docs/REGISTRY-PLAN.md`, "Authentication"). The registry config names `auth_issuer`, `auth_audience`, `auth_publish_subjects` (and optionally `auth_jwks_url`, `auth_read_scopes`, `auth_push_scopes`, `auth_jwks_max_stale_secs`). Mint tokens with the scopes `freighter.read` (reads) and `freighter.push` (writes); they are read from the `scp` or `scope` claim.
 
 Edit `~/.cargo/credentials.toml`, and add at the top, if `"cargo:token"` isn't there already:
 

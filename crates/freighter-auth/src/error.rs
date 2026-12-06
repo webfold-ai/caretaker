@@ -23,6 +23,8 @@ pub enum Refusal {
     WrongAudience,
     /// The `exp` claim is in the past.
     Expired,
+    /// The cached signing keys are older than the configured bound and the issuer could not be reached to refresh them.
+    JwksStale,
     /// The `nbf` claim is in the future.
     NotYetValid,
 }
@@ -39,6 +41,7 @@ impl Refusal {
             Self::WrongAudience => "wrong_audience",
             Self::Expired => "token_expired",
             Self::NotYetValid => "token_not_yet_valid",
+            Self::JwksStale => "issuer_jwks_stale",
         }
     }
 }
@@ -54,6 +57,9 @@ pub enum AuthError {
     /// A token-validating backend refused the token for a named reason (see [`Refusal`]). Always HTTP 401.
     #[error("The token was refused: {}", .0.name())]
     TokenRefused(Refusal),
+    /// The token is valid but lacks a scope this operation requires (HTTP 403). The scope name is configuration, not a secret.
+    #[error("The token lacks the required scope: {0}")]
+    InsufficientScope(String),
     #[error("This operation is not implemented")]
     Unimplemented,
     #[error("The requested crate does not exist")]
@@ -65,7 +71,7 @@ pub enum AuthError {
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
         let code = match &self {
-            Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::Forbidden | Self::InsufficientScope(_) => StatusCode::FORBIDDEN,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::CrateNotFound => StatusCode::NOT_FOUND,
             Self::InvalidCredentials | Self::TokenRefused(_) => StatusCode::UNAUTHORIZED,

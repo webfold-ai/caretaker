@@ -202,6 +202,7 @@ fn denied(error: &AuthError) -> Response {
             &format!("token refused: {}", refusal.name()),
             true,
         ),
+        AuthError::InsufficientScope(scope) => oci_error(StatusCode::FORBIDDEN, "DENIED", &format!("insufficient scope: {scope}"), false),
         AuthError::Forbidden | AuthError::CrateNotFound => oci_error(StatusCode::FORBIDDEN, "DENIED", "requested access to the resource is denied", false),
         AuthError::Unimplemented => oci_error(StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED", "this authentication backend does not support registry access", false),
         AuthError::ServiceError(_) => oci_error(StatusCode::INTERNAL_SERVER_ERROR, "UNKNOWN", "internal error", false),

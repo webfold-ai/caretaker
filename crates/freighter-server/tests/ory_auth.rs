@@ -31,6 +31,9 @@ async fn app(issuer: &Issuer, dir: &std::path::Path) -> Router {
         auth_audience: AUD.into(),
         auth_jwks_url: None,
         auth_publish_subjects: ["ci-publisher".to_owned()].into(),
+        auth_read_scopes: ["freighter.read".to_owned()].into(),
+        auth_push_scopes: ["freighter.push".to_owned()].into(),
+        auth_jwks_max_stale_secs: 14400,
     })
     .expect("config");
     router_with(config, Box::new(MockIndexProvider::default()), Box::new(MockStorageProvider), Box::new(auth), |s| {
@@ -57,7 +60,7 @@ async fn both_surfaces_answer_the_same_token_the_same_way() {
     let dir = tempfile::tempdir().unwrap();
     let app = app(&issuer, dir.path()).await;
     let iss = issuer.url.as_str();
-    let claims = |iss, aud, exp_in| Claims { iss, aud, sub: "someone", exp_in, nbf_in: None };
+    let claims = |iss, aud, exp_in| Claims { iss, aud, sub: "someone", exp_in, nbf_in: None, extra: Some(serde_json::json!({ "scp": ["freighter.read"] })) };
 
     // (label, token or none, the refusal named in both bodies when refused)
     let cases: Vec<(&str, Option<String>, Option<&str>)> = vec![
@@ -101,7 +104,56 @@ async fn basic_auth_with_the_token_as_password_is_the_same_token_on_oci() {
     let issuer = Issuer::start(&[&key]).await;
     let dir = tempfile::tempdir().unwrap();
     let app = app(&issuer, dir.path()).await;
-    let token = key.mint(&Claims { iss: &issuer.url, aud: AUD, sub: "someone", exp_in: 300, nbf_in: None });
+    let token = key.mint(&Claims { iss: &issuer.url, aud: AUD, sub: "someone", exp_in: 300, nbf_in: None, extra: Some(serde_json::json!({ "scp": ["freighter.read"] })) });
     let basic = format!("Basic {}", STANDARD.encode(format!("ignored:{token}")));
     assert_eq!(get(&app, "/v2/", Some(basic)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn scopes_are_enforced_on_the_oci_surface_with_a_named_reason() {
+    use axum::http::Method;
+    let key = Signer::generate("k1");
+    let issuer = Issuer::start(&[&key]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(&issuer, dir.path()).await;
+    let mint = |sub: &str, extra: Option<serde_json::Value>| key.mint(&Claims { iss: &issuer.url, aud: AUD, sub, exp_in: 300, nbf_in: None, extra });
+    let post = |token: String| {
+        let app = app.clone();
+        async move {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri("/v2/r/blobs/uploads/")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            (status, String::from_utf8_lossy(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).into_owned())
+        }
+    };
+    // read-only token: pull works, push is refused for the missing scope, by name
+    let reader = mint("ci-publisher", Some(serde_json::json!({ "scp": ["freighter.read"] })));
+    assert_eq!(get(&app, "/v2/", Some(format!("Bearer {reader}"))).await.0, StatusCode::OK);
+    let (status, body) = post(reader).await;
+    assert_eq!((status, body.contains("insufficient scope: freighter.push")), (StatusCode::FORBIDDEN, true), "{body}");
+    // push-only token: cannot read, by name
+    let pusher = mint("ci-publisher", Some(serde_json::json!({ "scope": "freighter.push" })));
+    let (status, body) = get(&app, "/v2/", Some(format!("Bearer {pusher}"))).await;
+    assert_eq!((status, body.contains("insufficient scope: freighter.read")), (StatusCode::FORBIDDEN, true), "{body}");
+    // both scopes and an allow-listed subject: the upload starts
+    let both = mint("ci-publisher", Some(serde_json::json!({ "scp": ["freighter.read", "freighter.push"] })));
+    assert_eq!(post(both).await.0, StatusCode::ACCEPTED);
+    // the push scope without the allow-listed subject is still forbidden (not a scope problem)
+    let stranger = mint("someone", Some(serde_json::json!({ "scp": ["freighter.read", "freighter.push"] })));
+    let (status, body) = post(stranger).await;
+    assert_eq!((status, body.contains("insufficient scope")), (StatusCode::FORBIDDEN, false), "{body}");
+    // no scope claim at all: refused for reads too
+    let bare = mint("ci-publisher", None);
+    assert_eq!(get(&app, "/v2/", Some(format!("Bearer {bare}"))).await.0, StatusCode::FORBIDDEN);
+    // and the Cargo surface says the same
+    assert_eq!(get(&app, "/index/cr/at/crate", Some(pusher_header(&key, &issuer))).await.0, StatusCode::FORBIDDEN);
+}
+
+fn pusher_header(key: &Signer, issuer: &Issuer) -> String {
+    key.mint(&Claims { iss: &issuer.url, aud: AUD, sub: "x", exp_in: 300, nbf_in: None, extra: Some(serde_json::json!({ "scp": ["freighter.push"] })) })
 }
