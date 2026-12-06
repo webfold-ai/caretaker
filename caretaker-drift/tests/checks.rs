@@ -267,3 +267,26 @@ fn drift004_can_be_exempted_in_writing() {
     let findings = audit(dir.path(), &cfg).unwrap();
     assert!(findings.is_empty(), "a written exemption suppresses the vendored-copy finding: {findings:#?}");
 }
+
+#[test]
+fn drift001_a_live_name_is_not_flagged_and_a_retired_one_is_with_its_successor() {
+    // `iotadb` is a live repository: naming it is not drift.
+    let (dir, cfg) = clean("caretaker");
+    write(dir.path(), "src/a.rs", "use iotadb::Client;\n");
+    let findings = audit(dir.path(), &cfg).unwrap();
+    assert!(findings.is_empty(), "iotadb is live, not retired: {findings:#?}");
+
+    // `webtrainer` is retired; the finding says what replaced it.
+    write(dir.path(), "src/b.rs", "use webtrainer::Trainer;\n");
+    let findings = audit(dir.path(), &cfg).unwrap();
+    assert_eq!(codes(&findings), vec!["DRIFT001"]);
+    assert_eq!(findings[0].path, "src/b.rs");
+    assert!(findings[0].detail.contains("webtrainer"), "{}", findings[0].detail);
+    assert!(findings[0].detail.contains("omnigenous"), "{}", findings[0].detail);
+
+    // A name with no successor still reports without one.
+    write(dir.path(), "src/c.rs", "use hashtrinity::Table;\n");
+    let findings = audit(dir.path(), &cfg).unwrap();
+    let c = findings.iter().find(|f| f.path == "src/c.rs").unwrap();
+    assert!(!c.detail.contains("(now"), "{}", c.detail);
+}

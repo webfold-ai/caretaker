@@ -207,7 +207,7 @@ fn drift_dry_run_mutates_nothing_even_when_asked_to_write_a_baseline() {
 fn drift_fails_on_a_new_error_and_a_baseline_makes_it_known() {
     let d = fixture();
     let p = d.path().to_str().unwrap();
-    put(d.path(), "old.md", "this still says hashtrinity\n");
+    put(d.path(), "old.md", "this still says hashtrinity\n"); // drift-allow: DRIFT001
     let args = ["drift", "--root", p, "--repo", "fx", "--org", "webfold-ai"];
     let o = ctl(&args);
     assert!(

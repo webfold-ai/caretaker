@@ -50,7 +50,15 @@ const TEXT_EXTS: &[&str] = &["rs", "md", "toml", "yml", "yaml", "json", "txt", "
 
 /// Default retired substrate names. Add to this list when a name is retired;
 /// never remove, because the point is that the name stays dead.
-pub const DEFAULT_RETIRED: &[&str] = &["hashtrinity", "bedrock", "iotadb", "sangorm"];
+///
+/// A name goes here only once nothing live carries it. `iotadb` was listed by mistake after the
+/// sangdb -> iotadb rename: it is a live repository, so every mention was a permanent false
+/// positive, and `drift006_scratch_file_at_the_root` failed at base because of it.
+pub const DEFAULT_RETIRED: &[&str] = &["hashtrinity", "bedrock", "webtrainer", "sangorm"];
+
+/// What a retired name became, where it became something. Named in the finding so the fix is in
+/// the message. `webtrainer` -> `omnigenous` landed 2026-12-05.
+pub const DEFAULT_SUCCESSORS: &[(&str, &str)] = &[("webtrainer", "omnigenous")];
 
 /// Crates that are published from their own repository, so a copy of one
 /// inside another repository is a duplicate rather than a member.
@@ -157,6 +165,8 @@ pub struct DriftConfig {
     /// The organisation that owns it, e.g. `webfold-ai`.
     pub org: String,
     pub retired_names: Vec<String>,
+    /// Retired name -> what replaced it, for the finding text.
+    pub successors: std::collections::BTreeMap<String, String>,
     pub published_crates: BTreeSet<String>,
     /// Repository-relative paths exempt from `DRIFT001` (see `drift-allow.txt`).
     pub allow: BTreeSet<String>,
@@ -168,6 +178,10 @@ impl DriftConfig {
             repo_name: repo_name.into(),
             org: org.into(),
             retired_names: DEFAULT_RETIRED.iter().map(|s| s.to_string()).collect(),
+            successors: DEFAULT_SUCCESSORS
+                .iter()
+                .map(|(old, new)| (old.to_string(), new.to_string()))
+                .collect(),
             published_crates: DEFAULT_PUBLISHED.iter().map(|s| s.to_string()).collect(),
             allow: BTreeSet::new(),
         }
@@ -335,7 +349,12 @@ fn check_retired_names(root: &Path, cfg: &DriftConfig, out: &mut Vec<Finding>) -
                             "DRIFT001",
                             Severity::Error,
                             rel.clone(),
-                            format!("retired name {display:?}: {}", line.trim()),
+                            match cfg.successors.get(needle.as_str()) {
+                                Some(new) => {
+                                    format!("retired name {display:?} (now {new:?}): {}", line.trim())
+                                }
+                                None => format!("retired name {display:?}: {}", line.trim()),
+                            },
                         )
                         .at(i + 1),
                     );

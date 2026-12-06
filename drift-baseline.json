@@ -9,43 +9,8 @@
   {
     "code": "DRIFT001",
     "severity": "error",
-    "path": "benchmarks/README.md",
-    "line": 103,
-    "detail": "retired name \"iotadb\": | `candidate_state_machine/serialise_roundtrip` | < 10 µs | iotadb write cost per merge event |"
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "benchmarks/README.md",
-    "line": 122,
-    "detail": "retired name \"iotadb\": - **iotadb event-log write throughput** — once `caretaker-evidence` opens"
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "benchmarks/README.md",
-    "line": 123,
-    "detail": "retired name \"iotadb\": a real `iotadb::Client`, the `iotadb` substrate has its own micro-bench"
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "benchmarks/spbench_evidence.sh",
-    "line": 14,
-    "detail": "retired name \"iotadb\": #   - spbench stores results in iotadb (RESP + PG); the same store"
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "caretaker-bench/benches/bench_candidate.rs",
-    "line": 90,
-    "detail": "retired name \"iotadb\": // 3) Serialise round-trip — what we'd write into iotadb."
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
     "path": "caretaker-bump/src/plan.rs",
-    "line": 224,
+    "line": 267,
     "detail": "retired name \"hashtrinity\": \"build(deps): bump hashtrinity\","
   },
   {
@@ -61,13 +26,6 @@
     "path": "caretaker-emit/src/lib.rs",
     "line": 16,
     "detail": "retired name \"hashtrinity\": //! webfold-ci uses hashtrinity's `SyntaxTerm::Bu` for canonical field"
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "caretaker-spbench/src/agent_trial.rs",
-    "line": 16,
-    "detail": "retired name \"iotadb\": //! iotadb's kv face, the verifier runs as a bounded exec inside the trial."
   },
   {
     "code": "DRIFT001",
@@ -94,43 +52,8 @@
     "code": "DRIFT001",
     "severity": "error",
     "path": "caretaker-verification/src/gates/pins_gate.rs",
-    "line": 254,
-    "detail": "retired name \"iotadb\": pin(\"iotadb\", \"aaaaaaaa\"),"
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "caretaker-verification/src/gates/pins_gate.rs",
     "line": 272,
     "detail": "retired name \"hashtrinity\": \"STALE  Cargo.toml `hashtrinity`\","
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "caretaker-verification/src/gates/pins_gate.rs",
-    "line": 274,
-    "detail": "retired name \"iotadb\": \"UNREACHABLE  Cargo.toml `iotadb`\","
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "codspeed.yml",
-    "line": 3,
-    "detail": "retired name \"iotadb\": # spbench = Webfold's fork of CodSpeed, with iotadb-backed storage"
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "codspeed.yml",
-    "line": 8,
-    "detail": "retired name \"iotadb\": # stored runs land in ~/.sang-codspeed/db (iotadb). Our evidence"
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "codspeed.yml",
-    "line": 19,
-    "detail": "retired name \"iotadb\": # - All bench results land in iotadb (the same append-only store"
   },
   {
     "code": "DRIFT001",
@@ -142,9 +65,9 @@
   {
     "code": "DRIFT001",
     "severity": "error",
-    "path": "nix/README.md",
-    "line": 80,
-    "detail": "retired name \"iotadb\": is Rust (`caretakerctl`), not more shell. (3) Consumers (hosting-runtime, webfold, memoryfold, iotadb and others)"
+    "path": "docs/practices/property-and-ui-testing.md",
+    "line": 210,
+    "detail": "retired name \"hashtrinity\": `Store`/`Table` types (hashtrinity-based) are inside it: UNKNOWN. Until the extraction runs, treat L1–L4 as hand-written"
   },
   {
     "code": "DRIFT001",
@@ -229,20 +152,6 @@
     "path": "renovate.json",
     "line": 20,
     "detail": "retired name \"hashtrinity\": \"description\": \"Pin caretakers' own private dependencies (iotadb, sangsec, hashtrinity) to main branch — these are internal Webfold crates that don't follow SemVer.\","
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "renovate.json",
-    "line": 20,
-    "detail": "retired name \"iotadb\": \"description\": \"Pin caretakers' own private dependencies (iotadb, sangsec, hashtrinity) to main branch — these are internal Webfold crates that don't follow SemVer.\","
-  },
-  {
-    "code": "DRIFT001",
-    "severity": "error",
-    "path": "renovate.json",
-    "line": 23,
-    "detail": "retired name \"iotadb\": \"iotadb\","
   },
   {
     "code": "DRIFT001",
