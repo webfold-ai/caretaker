@@ -108,7 +108,7 @@ enum Cmd {
     Plan(remediate_cmd::PlanArgs),
     /// Assess a change against merge policy and build its candidate (never merges).
     ///
-    /// Asks the embedded authorizer whether --principal may build a candidate, approve for merge
+    /// Asks the authorizer whether --principal may build a candidate, approve for merge
     /// and merge this change, and lists its Depends-On trailers. With --dry-run that is all:
     /// nothing is built, nothing is emitted. Without it, if the principal may build a candidate,
     /// the candidate engine builds the synthetic merge in an isolated git worktree outside every
@@ -116,7 +116,9 @@ enum Cmd {
     /// it; it refuses, naming why, if --repo-root is not the top level of a checkout or the
     /// candidates directory is inside one, and it never runs a merge command in --repo-root.
     /// THIS COMMAND NEVER MERGES: the forge merge call belongs to the daemon, behind a
-    /// human approval, and is not reachable from here.
+    /// human approval, and is not reachable from here. The authorizer is CedarStubAuthorizer: a
+    /// hard-coded allowlist per principal, not Cedar and not read from a policy bundle, so a verdict
+    /// here says what the stub allows, not what a deployed policy would.
     Merge(remediate_cmd::MergeArgs),
     /// Run a verification profile against a local checkout — standalone,
     /// no daemon required. Exits non-zero if any step fails.
@@ -342,7 +344,9 @@ fn main() -> Result<()> {
 }
 
 fn init_tracing() {
+    // Logs go to stderr: stdout is the command's output (often JSON), and a warning on it corrupts it.
     let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),

@@ -11,10 +11,22 @@
 //!     caretakers-bump apply --auto-push
 //! ```
 //!
-//! `apply` is intentionally destructive (it commits + tags). The
-//! preview action is `plan` in [`crate::plan`].
+//! `apply` commits and tags. The preview action is `plan` in [`crate::plan`].
+//!
+//! ## What it will and will not touch
+//!
+//! * The commit contains only the files the bump changed: the manifest, the lockfile (when it
+//!   changed and is not ignored) and the changelog. It is made with an explicit pathspec, so
+//!   untracked files in the checkout are not added and files someone else staged are not swept in.
+//!   (It used to `git add .`, which committed every stray file in the tree.)
+//! * Any failure up to and including the tag restores the manifest, lockfile, changelog and
+//!   evidence file byte-identically, undoes the commit if one was made, and returns an error that
+//!   names the step that failed ([`ApplyError::RolledBack`]). If a restore itself fails, that is a
+//!   different error ([`ApplyError::RestoreFailed`]) naming the files left changed.
+//! * A failed *push* is not rolled back: the commit and tag are complete and local, and the error
+//!   ([`ApplyError::PushFailed`]) says so.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
@@ -36,44 +48,181 @@ pub struct ApplyRequest<'a> {
     /// Sign the tag with GPG (`git tag -s`). `false` makes an unsigned annotated tag, and only when
     /// the caller said so.
     pub sign: bool,
+    /// Free text recorded in the commit body, e.g. why a bump was forced. `None` adds nothing.
+    pub note: Option<&'a str>,
+}
+
+/// The bytes of every file `apply` may write, taken before it writes anything. `None` means the
+/// file did not exist, so restoring removes it.
+struct Snapshot {
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl Snapshot {
+    fn take(paths: &[&Path]) -> Result<Self, ApplyError> {
+        let mut files = Vec::new();
+        for p in paths {
+            let bytes = match std::fs::read(p) {
+                Ok(b) => Some(b),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    return Err(ApplyError::Io {
+                        path: p.display().to_string(),
+                        error: e.to_string(),
+                    })
+                }
+            };
+            files.push((p.to_path_buf(), bytes));
+        }
+        Ok(Self { files })
+    }
+
+    /// Put every file back. Returns the files that could not be.
+    fn restore(&self) -> Vec<String> {
+        let mut failed = Vec::new();
+        for (path, bytes) in &self.files {
+            let r = match bytes {
+                Some(b) => std::fs::write(path, b),
+                None if path.is_dir() => Ok(()),
+                None => match std::fs::remove_file(path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    other => other,
+                },
+            };
+            if let Err(e) = r {
+                failed.push(format!("{} ({e})", path.display()));
+            }
+        }
+        failed
+    }
+
+    fn names(&self) -> String {
+        self.files
+            .iter()
+            .filter(|(_, b)| b.is_some())
+            .map(|(p, _)| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
     if req.plan.bump == crate::version::BumpKind::None {
         return Err(ApplyError::NothingToDo);
     }
+    let lock = req.cargo_toml.with_file_name("Cargo.lock");
+    let evidence_path = req.repo_root.join("evidence.jsonl");
+    let snapshot = Snapshot::take(&[req.cargo_toml, &lock, req.changelog, &evidence_path])?;
+    let tag = format!("v{}", req.plan.next);
 
-    // Step 1: rewrite Cargo.toml.
-    let cargo_src = std::fs::read_to_string(req.cargo_toml).map_err(|e| ApplyError::Io {
-        path: req.cargo_toml.display().to_string(),
-        error: e.to_string(),
+    // Nothing is written until these hold.
+    let orig_head = preflight(&req, &tag).map_err(|e| ApplyError::RolledBack {
+        step: "preflight",
+        cause: e.to_string(),
+        restored: "nothing had been written".to_owned(),
     })?;
-    let cargo_new =
-        rewrite_cargo_toml(&cargo_src, req.plan.next).map_err(|e| ApplyError::Rewrite(e.to_string()))?;
-    std::fs::write(req.cargo_toml, &cargo_new).map_err(|e| ApplyError::Io {
-        path: req.cargo_toml.display().to_string(),
-        error: e.to_string(),
+
+    let mut committed = false;
+    match run_steps(&req, &lock, &evidence_path, &snapshot, &tag, &mut committed) {
+        Ok(outcome) => finish(&req, outcome, &tag),
+        Err((step, cause)) => {
+            let mut notes = Vec::new();
+            if let Err(e) = undo_git(&req, &orig_head, &snapshot, committed) {
+                notes.push(format!("could not undo the git changes: {e}"));
+            }
+            let failed = snapshot.restore();
+            if failed.is_empty() && notes.is_empty() {
+                Err(ApplyError::RolledBack {
+                    step,
+                    cause: cause.to_string(),
+                    restored: format!("restored {} byte-identically", snapshot.names()),
+                })
+            } else {
+                notes.extend(failed);
+                Err(ApplyError::RestoreFailed {
+                    step,
+                    cause: cause.to_string(),
+                    left: notes.join("; "),
+                })
+            }
+        }
+    }
+}
+
+/// Everything that can be refused before a byte is written. Returns the HEAD to roll back to.
+fn preflight(req: &ApplyRequest<'_>, tag: &str) -> Result<String, ApplyError> {
+    let head = git_head(req.repo_root)?;
+    if head.is_empty() {
+        return Err(ApplyError::Git {
+            error: format!("{} has no commit to bump from", req.repo_root.display()),
+        });
+    }
+    let exists = std::process::Command::new("git")
+        .args(["rev-parse", "-q", "--verify", &format!("refs/tags/{tag}")])
+        .current_dir(req.repo_root)
+        .output()
+        .map_err(|e| ApplyError::Git { error: e.to_string() })?;
+    if exists.status.success() {
+        return Err(ApplyError::Git {
+            error: format!("tag {tag} already exists"),
+        });
+    }
+    Ok(head)
+}
+
+/// Rewrite, stage, commit, tag. On error returns the step that failed.
+fn run_steps(
+    req: &ApplyRequest<'_>,
+    lock: &Path,
+    evidence_path: &Path,
+    snapshot: &Snapshot,
+    tag: &str,
+    committed: &mut bool,
+) -> Result<ApplyOutcome, (&'static str, ApplyError)> {
+    // Step 1: rewrite Cargo.toml.
+    let cargo_src = std::fs::read_to_string(req.cargo_toml).map_err(|e| {
+        (
+            "read Cargo.toml",
+            ApplyError::Io {
+                path: req.cargo_toml.display().to_string(),
+                error: e.to_string(),
+            },
+        )
+    })?;
+    let cargo_new = rewrite_cargo_toml(&cargo_src, req.plan.next)
+        .map_err(|e| ("rewrite Cargo.toml", ApplyError::Rewrite(e.to_string())))?;
+    std::fs::write(req.cargo_toml, &cargo_new).map_err(|e| {
+        (
+            "write Cargo.toml",
+            ApplyError::Io {
+                path: req.cargo_toml.display().to_string(),
+                error: e.to_string(),
+            },
+        )
     })?;
 
     // Step 2: Cargo.lock bump.
     refresh_cargo_lock(req.cargo_toml, req.package_name, req.plan.next)
-        .map_err(|e| ApplyError::Rewrite(format!("cargo update: {e}")))?;
+        .map_err(|e| ("refresh Cargo.lock", ApplyError::Rewrite(format!("cargo update: {e}"))))?;
 
     // Step 3: prepend to CHANGELOG.md if present, or create one.
     let existing = std::fs::read_to_string(req.changelog).unwrap_or_default();
-    let section = req.plan.changelog.clone();
-    let new_changelog = changelog::prepend_to_changelog_file(&existing, &section);
-    std::fs::write(req.changelog, new_changelog).map_err(|e| ApplyError::Io {
-        path: req.changelog.display().to_string(),
-        error: e.to_string(),
+    let new_changelog = changelog::prepend_to_changelog_file(&existing, &req.plan.changelog);
+    std::fs::write(req.changelog, new_changelog).map_err(|e| {
+        (
+            "write CHANGELOG.md",
+            ApplyError::Io {
+                path: req.changelog.display().to_string(),
+                error: e.to_string(),
+            },
+        )
     })?;
 
     // Step 4: install an evidence sink and emit a §3.2 event.
-    let evidence_path = req.repo_root.join("evidence.jsonl");
-    if let Ok(signer) = read_or_generate_signer(&evidence_path) {
+    if let Ok(signer) = read_or_generate_signer(evidence_path) {
         // Best-effort; if the path isn't writable (e.g. CI), we
         // skip evidence rather than fail the bump.
-        let _ = install_file_sink(&evidence_path, signer);
+        let _ = install_file_sink(evidence_path, signer);
         let event = VersionBumpEvent::new(
             req.package_name,
             &req.plan.current.to_string(),
@@ -84,32 +233,94 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
         let _ = emit_bump(&event);
     }
 
-    // Step 5: git commit + tag.
-    git_run(req.repo_root, &["add", "."])?;
-    let commit_msg = format!(
+    // Step 5: stage and commit exactly the files this bump changed. The pathspec on `commit` is what
+    // keeps anything else in the index out of the release commit.
+    let paths = changed_paths(req, lock, snapshot).map_err(|e| ("select files", e))?;
+    let mut add: Vec<&str> = vec!["add", "--"];
+    add.extend(paths.iter().map(String::as_str));
+    git_run(req.repo_root, &add).map_err(|e| ("stage", e))?;
+    let mut commit_msg = format!(
         "release({}): bump {} → {} [caretakers-bump]",
         req.package_name, req.plan.current, req.plan.next
     );
-    git_run(req.repo_root, &["commit", "-m", &commit_msg])?;
+    if let Some(note) = req.note {
+        commit_msg.push_str("\n\n");
+        commit_msg.push_str(note);
+    }
+    let mut commit: Vec<&str> = vec!["commit", "-m", &commit_msg, "--"];
+    commit.extend(paths.iter().map(String::as_str));
+    git_run(req.repo_root, &commit).map_err(|e| ("commit", e))?;
+    *committed = true;
 
-    let tag = format!("v{}", req.plan.next);
     git_run(
         req.repo_root,
-        &["tag", if req.sign { "-s" } else { "-a" }, &tag, "-m", &commit_msg],
-    )?;
-
-    // Step 6: optionally push.
-    if req.auto_push {
-        git_run(req.repo_root, &["push", "origin", "HEAD"])?;
-        git_run(req.repo_root, &["push", "origin", &tag])?;
-    }
+        &["tag", if req.sign { "-s" } else { "-a" }, tag, "-m", &commit_msg],
+    )
+    .map_err(|e| ("tag", e))?;
 
     Ok(ApplyOutcome {
         from: req.plan.current,
         to: req.plan.next,
-        tag,
+        tag: tag.to_owned(),
         commit_sha: git_head(req.repo_root).unwrap_or_default(),
     })
+}
+
+/// The files the commit may contain: the manifest and changelog always, the lockfile when it
+/// changed and git would take it (a repository that ignores `Cargo.lock` does not get it forced in).
+fn changed_paths(req: &ApplyRequest<'_>, lock: &Path, snapshot: &Snapshot) -> Result<Vec<String>, ApplyError> {
+    let mut out = vec![
+        req.cargo_toml.to_string_lossy().into_owned(),
+        req.changelog.to_string_lossy().into_owned(),
+    ];
+    let before = snapshot
+        .files
+        .iter()
+        .find(|(p, _)| p == lock)
+        .and_then(|(_, b)| b.as_ref());
+    let now = std::fs::read(lock).ok();
+    if now.is_some() && now.as_ref() != before {
+        let ignored = std::process::Command::new("git")
+            .args(["check-ignore", "-q", "--"])
+            .arg(lock)
+            .current_dir(req.repo_root)
+            .status()
+            .map_err(|e| ApplyError::Git { error: e.to_string() })?;
+        if !ignored.success() {
+            out.push(lock.to_string_lossy().into_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// Move the branch back to where it was and unstage the bump's paths, leaving every other staged
+/// change as it was. Never `--hard`: it would discard work that is not ours.
+fn undo_git(
+    req: &ApplyRequest<'_>,
+    orig_head: &str,
+    snapshot: &Snapshot,
+    committed: bool,
+) -> Result<(), ApplyError> {
+    if committed {
+        git_run(req.repo_root, &["reset", "--soft", orig_head])?;
+    }
+    let mut unstage: Vec<String> = vec!["reset".into(), "-q".into(), orig_head.into(), "--".into()];
+    unstage.extend(snapshot.files.iter().map(|(p, _)| p.to_string_lossy().into_owned()));
+    let args: Vec<&str> = unstage.iter().map(String::as_str).collect();
+    git_run(req.repo_root, &args)
+}
+
+/// Push, if asked. The bump itself is complete by now.
+fn finish(req: &ApplyRequest<'_>, outcome: ApplyOutcome, tag: &str) -> Result<ApplyOutcome, ApplyError> {
+    if req.auto_push {
+        git_run(req.repo_root, &["push", "origin", "HEAD"])
+            .and_then(|()| git_run(req.repo_root, &["push", "origin", tag]))
+            .map_err(|e| ApplyError::PushFailed {
+                tag: tag.to_owned(),
+                cause: e.to_string(),
+            })?;
+    }
+    Ok(outcome)
 }
 
 /// Generate or load a stable signer so the §3.2 events are
@@ -119,14 +330,19 @@ fn read_or_generate_signer(_evidence_path: &Path) -> Result<Signer> {
 }
 
 fn git_run(cwd: &Path, args: &[&str]) -> Result<(), ApplyError> {
-    let status = std::process::Command::new("git")
+    let out = std::process::Command::new("git")
         .args(args)
         .current_dir(cwd)
-        .status()
+        .output()
         .map_err(|e| ApplyError::Git { error: e.to_string() })?;
-    if !status.success() {
+    if !out.status.success() {
         return Err(ApplyError::Git {
-            error: format!("git {} exited {status}", args.join(" ")),
+            error: format!(
+                "git {} exited {}: {}",
+                args.first().copied().unwrap_or(""),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
         });
     }
     Ok(())
@@ -159,6 +375,23 @@ pub enum ApplyError {
     Git { error: String },
     #[error("no bumps in plan — nothing to do")]
     NothingToDo,
+    /// A step failed and every file was put back: the checkout is as it was.
+    #[error("bump failed at step `{step}`: {cause}; {restored}")]
+    RolledBack {
+        step: &'static str,
+        cause: String,
+        restored: String,
+    },
+    /// A step failed and putting things back also failed. `left` names what is still changed.
+    #[error("bump failed at step `{step}`: {cause}; AND THE ROLLBACK FAILED, still changed: {left}")]
+    RestoreFailed {
+        step: &'static str,
+        cause: String,
+        left: String,
+    },
+    /// The bump is committed and tagged locally; only the push failed.
+    #[error("bump committed and tagged {tag} locally, but the push failed: {cause}")]
+    PushFailed { tag: String, cause: String },
 }
 
 #[cfg(test)]
@@ -212,6 +445,7 @@ mod tests {
             commits: &[],
             auto_push: false,
             sign: false,
+            note: None,
         });
         assert!(matches!(commit_msg, Err(ApplyError::NothingToDo)));
     }

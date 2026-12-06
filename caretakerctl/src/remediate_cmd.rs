@@ -68,8 +68,12 @@ pub struct BumpArgs {
     #[arg(long)]
     range: Option<String>,
     /// Force a bump kind (none, patch, minor, major) instead of reading it off the commits.
-    #[arg(long, value_parser = ["none", "patch", "minor", "major"])]
+    #[arg(long, value_parser = ["none", "patch", "minor", "major"], requires = "reason")]
     force: Option<String>,
+    /// Why the bump is forced. Required with --force, refused without it, and recorded in the
+    /// commit body: overriding what the commits say is a decision someone should be able to read.
+    #[arg(long, requires = "force")]
+    reason: Option<String>,
     /// Compute and print the plan; write nothing (no files, no commit, no tag).
     #[arg(long)]
     dry_run: bool,
@@ -93,6 +97,11 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         let kind = BumpKind::parse_forced(s).context("--force must be none, patch, minor or major")?;
         plan = plan.with_forced_bump(kind);
     }
+    let note = match (&a.force, a.reason.as_deref().map(str::trim)) {
+        (Some(_), Some("")) => bail!("--reason must say why the bump is forced; it is empty"),
+        (Some(kind), Some(why)) => Some(format!("forced {kind} bump: {why}")),
+        _ => None,
+    };
     let bump_word = format!("{:?}", plan.bump).to_lowercase();
     if a.json {
         let out = serde_json::json!({
@@ -102,6 +111,7 @@ pub fn bump(a: BumpArgs) -> Result<()> {
             "commits": plan.commits.len(),
             "changelog": plan.changelog,
             "dry_run": a.dry_run,
+            "note": note,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
@@ -133,6 +143,7 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         commits: &commits,
         auto_push: a.auto_push,
         sign: !a.no_sign,
+        note: note.as_deref(),
     })
     .context("applying the bump")?;
     println!(

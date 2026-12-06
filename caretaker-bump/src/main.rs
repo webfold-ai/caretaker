@@ -191,6 +191,7 @@ fn main() -> Result<()> {
                 commits: &final_plan.commits,
                 auto_push,
                 sign: !cli.no_sign,
+                note: None,
             })?;
             println!(
                 "bumped {} {} → {} (tag {})",
