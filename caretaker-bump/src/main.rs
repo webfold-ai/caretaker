@@ -14,8 +14,9 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 
 use caretaker_bump::apply::{apply, ApplyRequest};
-use caretaker_bump::commit::{from_git_log, ConventionalCommit};
-use caretaker_bump::plan::{plan_bump, BumpPlan};
+use caretaker_bump::commit::ConventionalCommit;
+use caretaker_bump::history::{git_log, latest_tag, release_range};
+use caretaker_bump::plan::plan_bump;
 use caretaker_bump::version::SemVer;
 
 #[derive(Debug, Parser)]
@@ -175,20 +176,9 @@ fn main() -> Result<()> {
             let final_plan = match force {
                 Some(s) => {
                     use caretaker_bump::version::BumpKind;
-                    let kind = match s.as_str() {
-                        "none" => BumpKind::None,
-                        "patch" => BumpKind::Patch,
-                        "minor" => BumpKind::Minor,
-                        "major" => BumpKind::Major,
-                        _ => unreachable!(),
-                    };
-                    BumpPlan {
-                        current: plan.current,
-                        next: plan.current.bump(kind),
-                        bump: kind,
-                        commits: plan.commits,
-                        changelog: plan.changelog,
-                    }
+                    let kind =
+                        BumpKind::parse_forced(&s).context("--force must be none, patch, minor or major")?;
+                    plan.with_forced_bump(kind)
                 }
                 None => plan,
             };
@@ -240,63 +230,6 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// The commits a release considers: the caller's range if given, otherwise everything since the
-/// latest tag, otherwise all of `HEAD`.
-///
-/// Defaulting to all of `HEAD` while also reading the latest tag was a bug: every run re-counted
-/// the whole history, so one old `feat:` made every later run a minor bump and a bump was never
-/// idempotent.
-fn release_range(repo_root: &std::path::Path, explicit: Option<String>) -> Result<String> {
-    if let Some(r) = explicit {
-        return Ok(r);
-    }
-    Ok(latest_tag_name(repo_root)?.map_or_else(|| "HEAD".to_owned(), |t| format!("{t}..HEAD")))
-}
-
-/// The nearest reachable tag, as written (`v0.1.0`).
-fn latest_tag_name(repo_root: &std::path::Path) -> Result<Option<String>> {
-    let out = std::process::Command::new("git")
-        .args(["describe", "--tags", "--abbrev=0"])
-        .current_dir(repo_root)
-        .output()
-        .context("git describe")?;
-    if !out.status.success() {
-        return Ok(None);
-    }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    Ok(if s.is_empty() { None } else { Some(s) })
-}
-
-fn latest_tag(repo_root: &std::path::Path) -> Result<Option<SemVer>> {
-    let out = std::process::Command::new("git")
-        .args(["describe", "--tags", "--abbrev=0"])
-        .current_dir(repo_root)
-        .output()
-        .context("git describe")?;
-    if !out.status.success() {
-        return Ok(None);
-    }
-    let s = String::from_utf8_lossy(&out.stdout);
-    let s = s.trim();
-    if s.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(SemVer::parse(s)?))
-}
-
-fn git_log(repo_root: &std::path::Path, range: &str) -> Result<Vec<ConventionalCommit>> {
-    let out = std::process::Command::new("git")
-        .args(["log", "-z", "--pretty=format:%H%x00%s%x00%b%x00%x00", range])
-        .current_dir(repo_root)
-        .output()
-        .context("git log")?;
-    if !out.status.success() {
-        anyhow::bail!("git log failed: {}", String::from_utf8_lossy(&out.stderr));
-    }
-    let raw = String::from_utf8_lossy(&out.stdout).into_owned();
-    Ok(from_git_log(&raw))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,12 +249,13 @@ mod tests {
         assert!(st.success(), "git {args:?}");
     }
 
+    /// The binary and `caretakerctl bump` share `caretaker_bump::history`; this keeps the binary's
+    /// own regression test (same name as before the move) exercising it through the binary's imports.
     #[test]
     fn the_default_range_starts_at_the_latest_tag() {
         let tmp = tempfile::tempdir().unwrap();
         let d = tmp.path();
         git(d, &["init", "-q", "-b", "main"]);
-        // No tag yet: everything counts.
         git(d, &["commit", "-q", "--allow-empty", "-m", "feat: first"]);
         assert_eq!(release_range(d, None).unwrap(), "HEAD");
 
@@ -334,8 +268,6 @@ mod tests {
             1,
             "the feat before the tag must not be counted again: {log:?}"
         );
-
-        // An explicit range always wins.
         assert_eq!(release_range(d, Some("HEAD".into())).unwrap(), "HEAD");
     }
 }

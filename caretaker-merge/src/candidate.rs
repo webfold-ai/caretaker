@@ -60,6 +60,27 @@ pub enum CandidateError {
 
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+
+    /// `repository_root` is not a git checkout at all.
+    #[error("isolation refused: {0} is not a git repository")]
+    NotARepository(PathBuf),
+
+    /// `repository_root` is a subdirectory of a checkout (or otherwise not its top level), so
+    /// git would resolve to a repository the caller did not point at.
+    #[error("isolation refused: {root} is inside the checkout {toplevel}; pass the checkout's top level")]
+    RepoRootNotToplevel { root: PathBuf, toplevel: PathBuf },
+
+    /// The directory the candidate would be built in is, or sits inside, a checkout.
+    #[error("isolation refused: candidate directory {dir} is inside the checkout {toplevel}")]
+    CandidateDirInsideCheckout { dir: PathBuf, toplevel: PathBuf },
+
+    /// No place outside every checkout could be named for the candidate.
+    #[error("isolation refused: no candidates directory (set one, or set XDG_STATE_HOME or HOME)")]
+    NoCandidatesDirectory,
+
+    /// After creating the worktree, git did not report what an isolated one must report.
+    #[error("isolation not proven: {0}")]
+    IsolationNotProven(String),
 }
 
 pub type CandidateResult<T> = std::result::Result<T, CandidateError>;
@@ -141,6 +162,8 @@ pub struct CandidateRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CandidateOutcome {
     pub candidate: MergeCandidate,
+    /// The isolated git worktree the candidate was built in. It is outside every checkout.
+    pub worktree: PathBuf,
     pub stdout: String,
     pub stderr: String,
     pub elapsed_ms: u64,
@@ -150,6 +173,8 @@ pub struct CandidateOutcome {
 pub struct CandidateEngine {
     queue: std::sync::Arc<RepositoryQueue>,
     authorizer: std::sync::Arc<dyn caretaker_domain::authorize::Authorizer>,
+    /// Where candidate worktrees are made. `None` means [`default_candidates_root`].
+    candidates_root: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for CandidateEngine {
@@ -170,6 +195,7 @@ impl CandidateEngine {
         Self {
             queue,
             authorizer: std::sync::Arc::new(caretaker_domain::authorize::DenyAllAuthorizer::new()),
+            candidates_root: None,
         }
     }
 
@@ -179,7 +205,19 @@ impl CandidateEngine {
         queue: std::sync::Arc<RepositoryQueue>,
         authorizer: std::sync::Arc<dyn caretaker_domain::authorize::Authorizer>,
     ) -> Self {
-        Self { queue, authorizer }
+        Self {
+            queue,
+            authorizer,
+            candidates_root: None,
+        }
+    }
+
+    /// Build candidates under `root` instead of the default state directory. `root` must be
+    /// outside every checkout: `prepare_candidate` refuses otherwise.
+    #[must_use]
+    pub fn with_candidates_root(mut self, root: PathBuf) -> Self {
+        self.candidates_root = Some(root);
+        self
     }
 
     /// The active authorizer (for tests + future telemetry).
@@ -187,44 +225,118 @@ impl CandidateEngine {
         self.authorizer.as_ref()
     }
 
-    /// Build a candidate locally and capture its SHA.
-    #[instrument(skip(self, req))]
+    /// Build a candidate in an isolated git worktree and capture its SHA.
+    ///
+    /// Isolation is structural, not a flag:
+    ///
+    /// 1. `repository_root` must be the top level of a git checkout ([`CandidateError::NotARepository`],
+    ///    [`CandidateError::RepoRootNotToplevel`]).
+    /// 2. The candidate is made by `git worktree add --detach` into a directory under the candidates
+    ///    root, which must be outside every checkout ([`CandidateError::CandidateDirInsideCheckout`]).
+    ///    It is never made inside `repository_root`: git run in a subdirectory of a checkout
+    ///    resolves to that checkout, so a "candidate directory" in there would be the user's own
+    ///    working tree.
+    /// 3. Before any merge command runs, git is asked what the new directory is, and the answer must
+    ///    be: its own top level, a different git dir from the source's, the same common dir
+    ///    ([`CandidateError::IsolationNotProven`]).
+    ///
+    /// The source checkout's branch, index and working tree are never an argument to a merge command.
+    /// (Its `.git` gains a `worktrees/` entry, which is how git records a linked worktree.)
+    #[instrument(skip(self, req), err)]
     pub async fn prepare_candidate(&self, req: CandidateRequest) -> CandidateResult<CandidateOutcome> {
         let started = std::time::Instant::now();
-        // 1. Construct the bare candidate tree under the worktree.
-        let worktree_path = worktree_path_for(&req.repository_root, &req.change_id);
-        ensure_clean_worktree(&worktree_path).await?;
+        let source = prove_source_checkout(&req.repository_root).await?;
+        let root = match &self.candidates_root {
+            Some(r) => r.clone(),
+            None => default_candidates_root()?,
+        };
+        let worktree = prove_candidate_dir(&source, &root, &req.change_id).await?;
 
-        // 2. Fetch the protected target SHA into the candidate worktree.
-        run_git(&worktree_path, &["fetch", "origin", &req.target_sha]).await?;
+        // 1. A fresh linked worktree, detached at the protected target. A stale one from a
+        //    crashed run is removed through git first, so the source's worktree list stays true.
+        if worktree.exists() {
+            // Only ours to remove if git says it is a linked worktree of this very source. Anything
+            // else at that path is somebody's directory: refuse, never delete.
+            if prove_worktree_isolated(&source, &worktree).await.is_err() {
+                return Err(CandidateError::IsolationNotProven(format!(
+                    "{} already exists and is not a worktree of {}",
+                    worktree.display(),
+                    source.display()
+                )));
+            }
+            discard_worktree(&source, &worktree).await;
+        }
+        tokio::fs::create_dir_all(worktree.parent().unwrap_or(&root)).await?;
+        let have_target = run_git(
+            &source,
+            &["cat-file", "-e", &format!("{}^{{commit}}", req.target_sha)],
+        )
+        .await?
+        .status
+        .success();
+        let wt = worktree.to_string_lossy().into_owned();
+        let at = if have_target { req.target_sha.as_str() } else { "HEAD" };
+        let added = run_git(&source, &["worktree", "add", "--detach", &wt, at]).await?;
+        if !added.status.success() {
+            return Err(CandidateError::Worktree(
+                String::from_utf8_lossy(&added.stderr).trim().to_owned(),
+            ));
+        }
 
-        // 3. Synthesise the merge.
+        // 2. Prove the new directory is what we think, before any command that changes a tree.
+        if let Err(e) = prove_worktree_isolated(&source, &worktree).await {
+            discard_worktree(&source, &worktree).await;
+            return Err(e);
+        }
+
+        // 3. Fetch the protected target into the candidate if the source did not have it.
+        if !have_target {
+            let fetched = run_git(&worktree, &["fetch", "origin", &req.target_sha]).await?;
+            if !fetched.status.success() {
+                return Err(CandidateError::Git(format!(
+                    "fetch of target {}: {}",
+                    req.target_sha,
+                    String::from_utf8_lossy(&fetched.stderr).trim()
+                )));
+            }
+            run_git(&worktree, &["checkout", "--detach", "FETCH_HEAD"]).await?;
+        }
+
+        // 4. Synthesise the merge — in the worktree, which is the only tree these commands see.
         let strategy = MergeStrategy::Synthetic;
+        let msg = merge_message(&req.change_id);
         let merge_output = match req.method {
             MergeMethod::Merge => {
-                run_git(
-                    &worktree_path,
-                    &[
-                        "merge",
-                        "--no-ff",
-                        "-m",
-                        &merge_message(&req.change_id),
-                        &req.change_head_sha,
-                    ],
+                run_git_as_caretaker(
+                    &worktree,
+                    &["merge", "--no-ff", "-m", &msg, &req.change_head_sha],
                 )
                 .await?
             }
             MergeMethod::Squash => {
-                run_git(&worktree_path, &["merge", "--squash", &req.change_head_sha]).await?;
-                run_git(&worktree_path, &["commit", "-m", &merge_message(&req.change_id)]).await?
+                let squashed =
+                    run_git_as_caretaker(&worktree, &["merge", "--squash", &req.change_head_sha]).await?;
+                if squashed.status.success() {
+                    run_git_as_caretaker(&worktree, &["commit", "-m", &msg]).await?
+                } else {
+                    squashed
+                }
             }
-            MergeMethod::Rebase => run_git(&worktree_path, &["rebase", &req.target_sha]).await?,
+            MergeMethod::Rebase => {
+                let on_head =
+                    run_git_as_caretaker(&worktree, &["checkout", "--detach", &req.change_head_sha]).await?;
+                if on_head.status.success() {
+                    run_git_as_caretaker(&worktree, &["rebase", &req.target_sha]).await?
+                } else {
+                    on_head
+                }
+            }
             MergeMethod::FastForward => {
-                run_git(&worktree_path, &["merge", "--ff-only", &req.change_head_sha]).await?
+                run_git_as_caretaker(&worktree, &["merge", "--ff-only", &req.change_head_sha]).await?
             }
         };
 
-        let candidate_sha = head_sha(&worktree_path).await?;
+        let candidate_sha = head_sha(&worktree).await?;
         let state = if merge_output.status.success() {
             CandidateState::Built
         } else {
@@ -248,6 +360,7 @@ impl CandidateEngine {
 
         Ok(CandidateOutcome {
             candidate,
+            worktree,
             stdout: String::from_utf8_lossy(&merge_output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&merge_output.stderr).into_owned(),
             elapsed_ms: started.elapsed().as_millis() as u64,
@@ -397,20 +510,187 @@ fn merge_message(change_id: &ChangeId) -> String {
     format!("caretaker: merge {change_id}")
 }
 
-fn worktree_path_for(repo_root: &Path, change_id: &ChangeId) -> PathBuf {
-    let safe = change_id.as_str().replace(['/', '\\', ' '], "_");
-    repo_root.join(".caretaker").join("candidates").join(safe)
+/// Where candidate worktrees live unless the engine is told otherwise:
+/// `$XDG_STATE_HOME/caretaker/candidates`, else `$HOME/.local/state/caretaker/candidates`. Never
+/// inside a repository; `prepare_candidate` still proves that for whatever it ends up with.
+pub fn default_candidates_root() -> CandidateResult<PathBuf> {
+    let base = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        Some(x) => PathBuf::from(x),
+        None => match std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            Some(h) => PathBuf::from(h).join(".local").join("state"),
+            None => return Err(CandidateError::NoCandidatesDirectory),
+        },
+    };
+    Ok(base.join("caretaker").join("candidates"))
 }
 
-async fn ensure_clean_worktree(path: &Path) -> CandidateResult<()> {
-    if path.exists() {
-        // Best-effort: remove any stale candidate worktree from a prior
-        // crashed run. Real `cargo clean`-style behaviour without
-        // breaking the protected branch.
-        let _ = tokio::fs::remove_dir_all(path).await;
+/// Keep only characters that cannot climb out of a directory.
+fn path_safe(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if t.is_empty() {
+        "_".to_owned()
+    } else {
+        t
     }
-    tokio::fs::create_dir_all(path).await?;
+}
+
+/// FNV-1a, so a source checkout gets a stable directory name without a hashing dependency.
+fn fnv8(s: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{:08x}", (h >> 32) as u32 ^ h as u32)
+}
+
+/// The canonical top level of the git checkout `dir` is in, or `None` if it is in none (or does not
+/// exist).
+async fn git_toplevel(dir: &Path) -> CandidateResult<Option<PathBuf>> {
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    let out = run_git(dir, &["rev-parse", "--show-toplevel"]).await?;
+    if !out.status.success() {
+        return Ok(None);
+    }
+    let top = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if top.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(tokio::fs::canonicalize(top).await?))
+}
+
+/// `repository_root` must exist and be the top level of a git checkout.
+async fn prove_source_checkout(repo_root: &Path) -> CandidateResult<PathBuf> {
+    let Some(top) = git_toplevel(repo_root).await? else {
+        return Err(CandidateError::NotARepository(repo_root.to_path_buf()));
+    };
+    let given = tokio::fs::canonicalize(repo_root).await?;
+    if given != top {
+        return Err(CandidateError::RepoRootNotToplevel {
+            root: repo_root.to_path_buf(),
+            toplevel: top,
+        });
+    }
+    Ok(top)
+}
+
+/// Name the candidate directory and prove it is outside every checkout, without creating anything:
+/// the nearest existing ancestor must be in no git checkout, and the path must not be under `source`.
+async fn prove_candidate_dir(source: &Path, root: &Path, change_id: &ChangeId) -> CandidateResult<PathBuf> {
+    let root = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(root)
+    };
+    let key = format!(
+        "{}-{}",
+        path_safe(source.file_name().and_then(|n| n.to_str()).unwrap_or("repo")),
+        fnv8(&source.to_string_lossy())
+    );
+    let dir = root.join(key).join(path_safe(change_id.as_str()));
+
+    // Resolve symlinks in the part that exists; keep the rest lexical.
+    let mut existing = dir.clone();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        match existing.file_name() {
+            Some(n) => tail.push(n.to_owned()),
+            None => break,
+        }
+        if !existing.pop() {
+            break;
+        }
+    }
+    let mut resolved = tokio::fs::canonicalize(&existing).await?;
+    for part in tail.iter().rev() {
+        resolved.push(part);
+    }
+    if resolved.starts_with(source) {
+        return Err(CandidateError::CandidateDirInsideCheckout {
+            dir: resolved,
+            toplevel: source.to_path_buf(),
+        });
+    }
+    // A leftover candidate from an earlier run is itself a linked worktree; judge where it sits by
+    // its parent, and let the caller decide whether it is ours to reuse.
+    let probe = if dir.exists() { dir.parent().unwrap_or(&existing).to_path_buf() } else { existing };
+    if let Some(top) = git_toplevel(&probe).await? {
+        return Err(CandidateError::CandidateDirInsideCheckout { dir: resolved, toplevel: top });
+    }
+    Ok(resolved)
+}
+
+/// Ask git what the freshly added directory is, and refuse unless it is a linked worktree of
+/// `source` that is its own top level and lies outside `source`.
+async fn prove_worktree_isolated(source: &Path, worktree: &Path) -> CandidateResult<()> {
+    let not = |what: String| Err(CandidateError::IsolationNotProven(what));
+    let wt = tokio::fs::canonicalize(worktree).await?;
+    if wt.starts_with(source) {
+        return not(format!("{} is inside {}", wt.display(), source.display()));
+    }
+    match git_toplevel(&wt).await? {
+        Some(top) if top == wt => {}
+        other => return not(format!("top level of {} is {other:?}, not itself", wt.display())),
+    }
+    let git_dir = |dir: PathBuf, flag: &'static str| async move {
+        let out = run_git(&dir, &["rev-parse", "--path-format=absolute", flag]).await?;
+        if !out.status.success() {
+            return Err(CandidateError::IsolationNotProven(format!(
+                "git rev-parse {flag} failed in {}",
+                dir.display()
+            )));
+        }
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        Ok::<PathBuf, CandidateError>(tokio::fs::canonicalize(p).await?)
+    };
+    let wt_git = git_dir(wt.clone(), "--absolute-git-dir").await?;
+    let src_git = git_dir(source.to_path_buf(), "--absolute-git-dir").await?;
+    if wt_git == src_git {
+        return not(format!("{} shares the source's git dir {}", wt.display(), src_git.display()));
+    }
+    let wt_common = git_dir(wt.clone(), "--git-common-dir").await?;
+    let src_common = git_dir(source.to_path_buf(), "--git-common-dir").await?;
+    if wt_common != src_common {
+        return not(format!(
+            "common dir {} is not the source's {}",
+            wt_common.display(),
+            src_common.display()
+        ));
+    }
     Ok(())
+}
+
+/// Remove a candidate worktree through git, then whatever is left of the directory. Only ever
+/// called with a directory `prove_candidate_dir` placed outside every checkout. Best-effort: a
+/// worktree that is already gone is the goal, not an error.
+async fn discard_worktree(source: &Path, worktree: &Path) {
+    let wt = worktree.to_string_lossy().into_owned();
+    let _ = run_git(source, &["worktree", "remove", "--force", &wt]).await;
+    let _ = run_git(source, &["worktree", "prune"]).await;
+    if worktree.exists() {
+        let _ = tokio::fs::remove_dir_all(worktree).await;
+    }
+}
+
+/// `git`, as the candidate builder: a fixed identity, no signing, and no hooks from the source repo.
+async fn run_git_as_caretaker(cwd: &Path, args: &[&str]) -> CandidateResult<CapturedOutput> {
+    let mut full = vec![
+        "-c",
+        "user.name=caretaker",
+        "-c",
+        "user.email=caretaker@localhost",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ];
+    full.extend_from_slice(args);
+    run_git(cwd, &full).await
 }
 
 #[derive(Debug)]
@@ -427,6 +707,13 @@ async fn run_git(cwd: &Path, args: &[&str]) -> CandidateResult<CapturedOutput> {
     let mut cmd = Command::new("git");
     cmd.args(args)
         .current_dir(cwd)
+        // An inherited GIT_DIR / GIT_WORK_TREE would point git at some other repository than `cwd`,
+        // which is exactly the confusion isolation exists to rule out.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_PREFIX")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let out = cmd.output().await?;
@@ -658,10 +945,10 @@ mod tests {
 
     #[test]
     fn worktree_path_sanitises_id() {
-        let p = worktree_path_for(Path::new("/repo"), &ChangeId("chg_01J/abc".to_owned()));
-        // The trailing filename is the sanitised id, not a slash-bearing
-        // component.
-        let file = p.file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(file, "chg_01J_abc");
+        // The component made from a change id is the sanitised id: no slash, and no dot, so it
+        // cannot climb out of the candidates directory.
+        assert_eq!(path_safe("chg_01J/abc"), "chg_01J_abc");
+        assert_eq!(path_safe("../../etc"), "______etc");
+        assert_eq!(path_safe(""), "_");
     }
 }

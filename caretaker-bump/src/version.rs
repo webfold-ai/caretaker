@@ -108,6 +108,17 @@ pub enum BumpKind {
 }
 
 impl BumpKind {
+    /// Parse the spelling `--force` accepts: `none`, `patch`, `minor`, `major`.
+    pub fn parse_forced(s: &str) -> Option<Self> {
+        match s {
+            "none" => Some(Self::None),
+            "patch" => Some(Self::Patch),
+            "minor" => Some(Self::Minor),
+            "major" => Some(Self::Major),
+            _ => None,
+        }
+    }
+
     /// Conservative max: when multiple commits conflict (e.g. one
     /// `feat` and one `BREAKING CHANGE`) the higher-impact bump
     /// wins. `release-plz` does the same; see their

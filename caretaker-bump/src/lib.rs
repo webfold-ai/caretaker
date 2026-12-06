@@ -44,6 +44,7 @@ pub mod apply;
 pub mod changelog;
 pub mod commit;
 pub mod evidence;
+pub mod history;
 pub mod plan;
 pub mod rewrite;
 pub mod version;

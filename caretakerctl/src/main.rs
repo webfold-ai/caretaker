@@ -17,8 +17,17 @@
 //!   for it: run it alongside the repo's existing `cargo fmt`/`clippy`/
 //!   `test` steps (which still print full compiler output on failure)
 //!   to get a caretaker-native, digest-backed evidence record on top.
+//! - `bump` — conventional-commit semver bump: plan, or apply (Cargo.toml, lockfile, changelog, tag).
+//! - `drift` — fleet drift audit with a baseline ratchet.
+//! - `plan` — dependency-update plan for a checkout (crates.io, or an offline `--versions-file`).
+//! - `merge` — assess a change against merge policy and build its candidate; never merges.
+//!
+//!   Each of those four takes `--dry-run`: compute and print, write nothing. They call the
+//!   `caretaker-bump`, `caretaker-drift`, `caretaker-planner` and `caretaker-merge` libraries; see
+//!   `remediate_cmd.rs`.
 
 mod qa_cmd;
+mod remediate_cmd;
 
 use std::path::PathBuf;
 use std::process::Command as StdCommand;
@@ -75,6 +84,40 @@ enum Cmd {
         #[command(subcommand)]
         cmd: qa_cmd::QaCmd,
     },
+    /// Plan or apply a conventional-commit semver bump (Cargo.toml, Cargo.lock, CHANGELOG.md, tag).
+    ///
+    /// Reads the conventional commits since the latest tag (or --range), decides the next semver,
+    /// and, unless --dry-run, rewrites Cargo.toml, Cargo.lock and CHANGELOG.md, commits, and tags
+    /// (GPG-signed unless --no-sign). Calls the caretaker-bump library, which the caretakers-bump
+    /// binary also uses.
+    Bump(remediate_cmd::BumpArgs),
+    /// Fleet drift audit: retired names, README identity, vendored crates, scratch files.
+    ///
+    /// Runs the offline drift checks (DRIFT001-DRIFT007) against a checkout. Exits non-zero on any
+    /// NEW error-severity finding; findings listed in --baseline are known debt. --write-baseline
+    /// records the current findings as the baseline (name it drift-baseline.json so the audit does
+    /// not scan it); with --dry-run it only says how many it would record.
+    Drift(remediate_cmd::DriftArgs),
+    /// Plan dependency updates for a checkout (versions from crates.io, or --versions-file).
+    ///
+    /// Reads Cargo.toml and Cargo.lock, asks crates.io (or reads --versions-file, a JSON object of
+    /// crate name to version set, for offline use) which version each registry dependency should
+    /// move to under the default policy, and prints the update plan (docs/plan-format.md). Git and
+    /// path dependencies are not planned: git pins belong to caretaker-pins. The plan is written
+    /// only with --out, and --dry-run suppresses even that.
+    Plan(remediate_cmd::PlanArgs),
+    /// Assess a change against merge policy and build its candidate (never merges).
+    ///
+    /// Asks the embedded authorizer whether --principal may build a candidate, approve for merge
+    /// and merge this change, and lists its Depends-On trailers. With --dry-run that is all:
+    /// nothing is built, nothing is emitted. Without it, if the principal may build a candidate,
+    /// the candidate engine builds the synthetic merge in an isolated git worktree outside every
+    /// checkout (under --candidates-dir, default $XDG_STATE_HOME/caretaker/candidates) and prints
+    /// it; it refuses, naming why, if --repo-root is not the top level of a checkout or the
+    /// candidates directory is inside one, and it never runs a merge command in --repo-root.
+    /// THIS COMMAND NEVER MERGES: the forge merge call belongs to the daemon, behind a
+    /// human approval, and is not reachable from here.
+    Merge(remediate_cmd::MergeArgs),
     /// Run a verification profile against a local checkout — standalone,
     /// no daemon required. Exits non-zero if any step fails.
     Verify {
@@ -282,6 +325,13 @@ fn main() -> Result<()> {
         Cmd::Policy { cmd } => rt.block_on(policy(cmd)),
         Cmd::Evidence { cmd } => evidence(cmd),
         Cmd::Ossf { cmd } => ossf(rt, cmd),
+        Cmd::Bump(a) => remediate_cmd::bump(a),
+        Cmd::Drift(a) => remediate_cmd::drift(a),
+        Cmd::Plan(a) => {
+            let base = git_head_sha(&a.workdir)?;
+            rt.block_on(remediate_cmd::plan(a, base))
+        }
+        Cmd::Merge(a) => rt.block_on(remediate_cmd::merge(a)),
         Cmd::Verify {
             workdir,
             profile,

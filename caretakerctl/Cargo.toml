@@ -19,6 +19,12 @@ caretaker-verification = { path = "../caretaker-verification" }
 caretaker-runner = { path = "../caretaker-runner" }
 caretaker-forge-github = { path = "../caretaker-forge-github" }
 caretaker-evidence = { path = "../caretaker-evidence" }
+caretaker-bump = { path = "../caretaker-bump" }
+caretaker-drift = { path = "../caretaker-drift" }
+caretaker-planner = { path = "../caretaker-planner" }
+caretaker-merge = { path = "../caretaker-merge" }
+caretaker-datasource = { path = "../caretaker-datasource" }
+caretaker-policy = { path = "../caretaker-policy" }
 
 clap = { workspace = true }
 tokio = { workspace = true }
@@ -33,6 +39,5 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 caretaker-dashboard = { path = "../caretaker-dashboard" }
-caretaker-policy = { path = "../caretaker-policy" }
 axum = { workspace = true }
 tempfile = "3"

@@ -24,8 +24,13 @@ impl RiskScorer {
         role: DependencyRole,
         target_is_advisory: bool,
     ) -> RiskClass {
+        self.score_with(ctx.is_high_risk(), role, target_is_advisory)
+    }
+
+    /// [`Self::score_update`] without a whole `PlannerContext`: only the repository's tier matters.
+    pub fn score_with(&self, high_risk: bool, role: DependencyRole, target_is_advisory: bool) -> RiskClass {
         let mut score: u32 = 0;
-        if ctx.is_high_risk() {
+        if high_risk {
             score += 1;
         }
         score += match role {

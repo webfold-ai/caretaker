@@ -25,7 +25,7 @@ change will take effect anywhere.
 | `caretaker-pins` | `caretaker-datasource` | moves every stale `git` dependency pin to what its remote offers, aligns duplicates, refreshes the lock (`check`, `apply`, `sync`) | `fleet-update.sh` stage 1–2 (daily CronJob) |
 | `caretaker-toolchain` | `caretaker-datasource` | makes every compiler pin agree (`rust-toolchain.toml`, Dockerfile, `flake.nix`, workflows) and raises MSRV to what the graph needs | `fleet-update.sh` stage 3 |
 | `caretakers-bump` | `caretaker-bump` | conventional commits → semver bump + `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` + tag (`plan`, `apply`, `tag`) | `fleet-update.sh` stage 4; `semver.yml` gate; `release-on-main.yml` in the crates |
-| `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain` | a person, and `caretakerctl verify` in CI profiles |
+| `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain`, and the remediation libraries `bump`, `drift`, `plan`, `merge` (each with `--dry-run`; see below) | a person, and `caretakerctl verify` in CI profiles |
 | `caretaker-gate` | `caretaker-gates` | one mechanical gate, run standalone (`build-box`, `profile`) | `caretakerctl verify`, the box |
 | `cargo-slot` | `caretaker-gates` | the build lane: resource gate (disk, memory, swap churn, swap headroom), one flock slot, capped systemd scope; exit 75 = could not start | workers, the box; see the build-slot practice |
 | `spbench` | `caretaker-spbench` | benchmark runner and statistics for wall-clock runs of external commands | a person / `caretaker-harness` |
@@ -35,6 +35,16 @@ change will take effect anywhere.
 | `caretaker-reviewd` | `caretaker-reviewd` | isolated internal HTTP worker for code review | a service; see `CODE-REVIEW-SERVICE.md` |
 | `caretakerd` | `caretakerd` | the daemon: webhooks, merge candidates, the reconciliation loop | a deployment |
 | `faultbox`, `faultbox-seal-token` | `caretaker-chaos` | toxiproxy-shaped TCP chaos proxy with a REST control plane | a person / `caretaker-harness` |
+
+### `caretakerctl bump | drift | plan | merge`
+
+The four remediation libraries (`caretaker-bump`, `caretaker-drift`, `caretaker-planner`, `caretaker-merge`)
+are callable from the one operator binary, in `caretakerctl/src/remediate_cmd.rs`. That file holds no policy:
+each subcommand is a call into its library, and `--dry-run` computes and prints without writing. `bump` and
+`drift` share their library code with the `caretakers-bump` and `caretaker-drift` binaries above; those stay,
+because `fleet-update.sh`, `semver.yml` and `drift.yml` call them. `merge` stops at "propose": it asks the
+authorizer and, without `--dry-run`, builds a candidate. It has no path to the forge merge call, which is the
+daemon's, behind a human approval. Offline `plan` takes `--versions-file`; without it `plan` asks crates.io.
 
 ## The daily pipeline (`fleet-update`)
 

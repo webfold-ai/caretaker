@@ -21,6 +21,19 @@ pub struct BumpPlan {
     pub changelog: String,
 }
 
+impl BumpPlan {
+    /// The same plan with the bump kind chosen by the caller instead of read off the commits.
+    /// `next` is recomputed from `current`; the commits and changelog draft are kept.
+    #[must_use]
+    pub fn with_forced_bump(self, kind: BumpKind) -> Self {
+        Self {
+            next: self.current.bump(kind),
+            bump: kind,
+            ..self
+        }
+    }
+}
+
 /// Decides what the next bump should be. Exposed for callers
 /// (CLI, CI) that want to know *why* a particular BumpKind was
 /// chosen.
@@ -168,6 +181,36 @@ mod tests {
         let plan = plan_bump(&cargo, None, vec![]).unwrap();
         assert_eq!(plan.current, plan.next);
         assert_eq!(plan.bump, BumpKind::None);
+    }
+
+    #[test]
+    fn a_forced_bump_recomputes_next_and_keeps_the_commits() {
+        let plan = BumpPlan {
+            current: SemVer {
+                major: 1,
+                minor: 2,
+                patch: 3,
+            },
+            next: SemVer {
+                major: 1,
+                minor: 2,
+                patch: 3,
+            },
+            bump: BumpKind::None,
+            commits: vec![],
+            changelog: "x".to_owned(),
+        };
+        let forced = plan.with_forced_bump(BumpKind::parse_forced("minor").unwrap());
+        assert_eq!(
+            forced.next,
+            SemVer {
+                major: 1,
+                minor: 3,
+                patch: 0
+            }
+        );
+        assert_eq!(forced.changelog, "x");
+        assert!(BumpKind::parse_forced("huge").is_none());
     }
 
     #[test]

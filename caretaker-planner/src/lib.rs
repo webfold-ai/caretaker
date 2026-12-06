@@ -29,6 +29,7 @@ use caretaker_domain::{
 };
 use caretaker_inventory::{Criticality, LifecycleState, RepositoryRecord};
 
+pub mod checkout;
 pub mod grouping;
 pub mod policy;
 pub mod risk;
@@ -248,6 +249,34 @@ impl Planner {
             .map_err(|e| PlannerError::Datasource(e.to_string()))?;
         let choice = choose_target(crate_name, current, &set, policy);
         Ok(choice)
+    }
+
+    /// Fetch the crates.io version set of each name (one lookup each, through this planner's
+    /// crates.io datasource and cache). The first failed lookup is an error: a plan built from the
+    /// names that happened to answer would silently omit the rest.
+    #[tracing::instrument(err, skip(self, names))]
+    pub async fn fetch_version_sets(
+        &self,
+        names: &[String],
+    ) -> Result<BTreeMap<String, VersionSet>, PlannerError> {
+        let Some(ds) = self.inner.datasources.iter().find(|d| d.name() == "crates-io") else {
+            return Err(PlannerError::Datasource(
+                "no crates-io datasource configured".to_owned(),
+            ));
+        };
+        let mut out = BTreeMap::new();
+        for name in names {
+            let key = caretaker_datasource::LookupKey::CratesIoCrate {
+                tenant_id: self.inner.policy.tenant_id(),
+                name: name.clone(),
+            };
+            let set = ds
+                .lookup(&key)
+                .await
+                .map_err(|e| PlannerError::Datasource(format!("{name}: {e}")))?;
+            out.insert(name.clone(), set);
+        }
+        Ok(out)
     }
 }
 
