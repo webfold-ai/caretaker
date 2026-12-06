@@ -299,10 +299,11 @@ fn run_steps(
         }
         Ok(()) => EvidenceOutcome::IgnoredNotCommitted(evidence_path.to_path_buf()),
     };
-    let evidence = EvidenceReceipt {
-        outcome,
-        signer: signer_receipt.clone(),
+    let signer = match &outcome {
+        EvidenceOutcome::NotWritten(_) => None,
+        _ => Some(signer_receipt.clone()),
     };
+    let evidence = EvidenceReceipt { outcome, signer };
     let mut add: Vec<&str> = vec!["add", "--"];
     add.extend(paths.iter().map(String::as_str));
     git_run(req.repo_root, &add).map_err(|e| ("stage", e))?;
@@ -512,11 +513,13 @@ impl SignerReceipt {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EvidenceReceipt {
     pub outcome: EvidenceOutcome,
-    pub signer: SignerReceipt,
+    /// `None` exactly when nothing was written: there is no signature to name, and a receipt that
+    /// named a signer anyway would tell the reader a signature exists when it does not.
+    pub signer: Option<SignerReceipt>,
 }
 
 impl EvidenceReceipt {
-    /// Two lines for the operator: the path, then the signer. The signer line never implies a
+    /// One or two lines for the operator: the path, then (only if something was written) the signer. The signer line never implies a
     /// chain that cannot be checked.
     pub fn describe(&self) -> String {
         let place = match &self.outcome {
@@ -528,7 +531,11 @@ impl EvidenceReceipt {
             }
             EvidenceOutcome::NotWritten(why) => format!("evidence: NOT WRITTEN: {why}"),
         };
-        let who = match &self.signer {
+        // No signer line unless something was written and signed: nothing written, nothing to verify.
+        let Some(signer) = &self.signer else {
+            return place;
+        };
+        let who = match signer {
             SignerReceipt::Stable { key_id, key_file } => format!(
                 "signed by {key_id} (key from {}); verify with `caretakerctl evidence verify` against a keys \
                  directory holding that key's public PEM (`caretakerctl evidence pubkey` prints it)",
@@ -549,7 +556,7 @@ impl EvidenceReceipt {
 
     /// `true` when something can be checked: committed, and signed by a key that is not thrown away.
     pub fn is_verifiable(&self) -> bool {
-        self.is_committed() && self.signer.is_verifiable()
+        self.is_committed() && self.signer.as_ref().is_some_and(SignerReceipt::is_verifiable)
     }
 }
 
@@ -561,10 +568,7 @@ pub const SIGNING_KEY_ENV: &str = "CARETAKERS_BUMP_SIGNING_KEY_FILE";
 fn select_signer(key_file: Option<&Path>) -> Result<(Signer, SignerReceipt), String> {
     match key_file {
         Some(path) => {
-            let text = std::fs::read_to_string(path)
-                .map_err(|e| format!("signing key file {}: {e}", path.display()))?;
-            let signer = Signer::from_seed_hex(&text)
-                .map_err(|e| format!("signing key file {}: {e}", path.display()))?;
+            let signer = Signer::from_seed_file(path).map_err(|e| e.to_string())?;
             let receipt = SignerReceipt::Stable {
                 key_id: signer.signing_key_id().to_owned(),
                 key_file: path.to_path_buf(),
@@ -725,7 +729,7 @@ mod evidence_receipt_tests {
     }
 
     fn receipt(outcome: EvidenceOutcome, signer: SignerReceipt) -> EvidenceReceipt {
-        EvidenceReceipt { outcome, signer }
+        EvidenceReceipt { outcome, signer: Some(signer) }
     }
 
     fn stable() -> SignerReceipt {
@@ -764,11 +768,32 @@ mod evidence_receipt_tests {
         assert!(e.is_committed() && !e.is_verifiable());
     }
 
+    /// A key file as an operator should make it: owner-only.
+    fn write_key(path: &Path, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn a_receipt_for_evidence_that_was_not_written_names_no_signer_and_no_verify_instruction() {
+        let r = EvidenceReceipt {
+            outcome: EvidenceOutcome::NotWritten("disk full".into()),
+            signer: None,
+        };
+        let d = r.describe();
+        assert_eq!(d, "evidence: NOT WRITTEN: disk full", "{d}");
+        for forbidden in ["signed by", "verify", "ed25519", "key"] {
+            assert!(!d.contains(forbidden), "a not-written receipt must not mention `{forbidden}`: {d}");
+        }
+        assert!(!r.is_committed() && !r.is_verifiable());
+    }
+
     #[test]
     fn a_configured_key_is_used_or_the_bump_refuses_never_a_quiet_throwaway() {
         let tmp = tempfile::tempdir().unwrap();
         let key = tmp.path().join("seed");
-        std::fs::write(&key, "00".repeat(31) + "07\n").unwrap();
+        write_key(&key, &("00".repeat(31) + "07\n"));
         let (_, r1) = select_signer(Some(&key)).unwrap();
         let (_, r2) = select_signer(Some(&key)).unwrap();
         assert_eq!(r1.key_id(), r2.key_id(), "a configured key is the same every time");
@@ -779,7 +804,7 @@ mod evidence_receipt_tests {
         assert!(!e1.is_verifiable());
         // A key file that is missing or malformed is an error, not a fallback.
         assert!(select_signer(Some(&tmp.path().join("missing"))).is_err());
-        std::fs::write(&key, "not a seed").unwrap();
+        write_key(&key, "not a seed");
         let err = select_signer(Some(&key)).unwrap_err();
         assert!(err.contains("64 hex") && !err.contains("not a seed"), "{err}");
     }

@@ -291,6 +291,33 @@ impl Signer {
         Ok(Self::from_keypair(ed25519_compact::KeyPair::from_seed(seed)))
     }
 
+    /// A signer from a seed file (see [`Self::from_seed_hex`]). The file's permissions are checked
+    /// BEFORE it is read: if group or other users have any access to it (mode & 0o077, the rule ssh
+    /// applies to private keys) it is refused, naming the mode, and its contents are never loaded. A
+    /// signing key every process on the host can read is not a key. Unix only; elsewhere there is no
+    /// mode to check and none is claimed.
+    pub fn from_seed_file(path: &std::path::Path) -> Result<Self, EvidenceError> {
+        let shown = path.display();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path)
+                .map_err(|e| EvidenceError::Internal(format!("signing key file {shown}: {e}")))?
+                .permissions()
+                .mode()
+                & 0o777;
+            if mode & 0o077 != 0 {
+                return Err(EvidenceError::Internal(format!(
+                    "signing key file {shown}: mode {mode:04o} lets group or other users access it; a signing key \
+                     that other processes can read is not a key (chmod 600 {shown})"
+                )));
+            }
+        }
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| EvidenceError::Internal(format!("signing key file {shown}: {e}")))?;
+        Self::from_seed_hex(&text).map_err(|e| EvidenceError::Internal(format!("signing key file {shown}: {e}")))
+    }
+
     /// Sign an event. The signature is computed over the canonical
     /// serialised JSON of the event minus the `signature` and
     /// `signing_key_id` fields.
@@ -1189,6 +1216,40 @@ fn hex_nibble(b: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_seed_file_that_group_or_other_can_access_is_refused_before_it_is_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("seed");
+        // Garbage content: if the file were read the error would be about the seed, not the mode.
+        std::fs::write(&path, "garbage that is not a seed").unwrap();
+        for (mode, shown) in [(0o644, "0644"), (0o640, "0640"), (0o604, "0604"), (0o660, "0660"), (0o666, "0666")] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let err = Signer::from_seed_file(&path).unwrap_err().to_string();
+            assert!(err.contains(shown) && err.contains("group or other"), "{shown}: {err}");
+            assert!(!err.contains("64 hex"), "{shown}: the file must be refused before it is read: {err}");
+            assert!(!err.contains("garbage"), "{shown}: the error must not echo the file: {err}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_owner_only_seed_file_is_accepted_at_0400_and_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("seed");
+        std::fs::write(&path, "00".repeat(31) + "07\n").unwrap();
+        let expected = Signer::from_seed_hex(&("00".repeat(31) + "07")).unwrap();
+        for mode in [0o400, 0o600] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let s = Signer::from_seed_file(&path).unwrap_or_else(|e| panic!("{mode:o}: {e}"));
+            assert_eq!(s.signing_key_id(), expected.signing_key_id());
+        }
+        // A missing file is still an error.
+        assert!(Signer::from_seed_file(&dir.path().join("missing")).is_err());
+    }
+
     #[test]
     fn a_seed_gives_the_same_signer_every_time_and_bad_seeds_are_refused() {
         let seed = "00".repeat(31) + "07";

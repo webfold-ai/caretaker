@@ -566,10 +566,8 @@ fn evidence(cmd: EvidenceCmd) -> Result<()> {
             signing_key_file,
             keys_dir,
         } => {
-            let text = std::fs::read_to_string(&signing_key_file)
-                .with_context(|| format!("reading {}", signing_key_file.display()))?;
-            let signer = caretaker_evidence::Signer::from_seed_hex(&text)
-                .map_err(|e| anyhow::anyhow!("{}: {e}", signing_key_file.display()))?;
+            let signer = caretaker_evidence::Signer::from_seed_file(&signing_key_file)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
             let pem = caretaker_evidence::verify::public_key_to_pem(signer.public_key());
             match keys_dir {
                 Some(dir) => {

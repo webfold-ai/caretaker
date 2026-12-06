@@ -756,9 +756,15 @@ fn evidence_git_ignores_is_written_not_committed_and_named_in_the_receipt() {
 const SEED_A: &str = "0000000000000000000000000000000000000000000000000000000000000007";
 const SEED_B: &str = "0000000000000000000000000000000000000000000000000000000000000008";
 
+fn set_mode(p: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
 fn write_seed(dir: &Path, name: &str, seed: &str) -> std::path::PathBuf {
     let p = dir.join(name);
     std::fs::write(&p, format!("{seed}\n")).unwrap();
+    set_mode(&p, 0o600);
     p
 }
 
@@ -823,6 +829,7 @@ fn a_signing_key_file_that_cannot_be_used_stops_the_bump_instead_of_falling_back
     let gnupg = tempfile::tempdir().unwrap();
     let bad = keys.path().join("bad");
     std::fs::write(&bad, "this is not a seed").unwrap();
+    set_mode(&bad, 0o600);
     let before = state(p);
     for key in [bad.to_str().unwrap().to_owned(), keys.path().join("missing").to_str().unwrap().to_owned()] {
         let o = bump_real(p, &["--no-sign", "--signing-key-file", &key], gnupg.path());
@@ -936,4 +943,55 @@ fn an_evidence_path_that_is_a_directory_fails_the_bump_before_any_write() {
     assert!(stderr(&o).contains("evidence.jsonl"), "the error must name the path:\n{}", stderr(&o));
     assert_eq!(state(p), before);
     assert!(p.join("evidence.jsonl").join("keep").is_file());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The signing seed must be owner-only.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_world_readable_seed_is_refused_by_name_with_its_mode_before_anything_is_written_or_signed() {
+    let d = bump_fixture();
+    let p = d.path();
+    let keys = tempfile::tempdir().unwrap();
+    let gnupg = tempfile::tempdir().unwrap();
+    let seed = write_seed(keys.path(), "seed", SEED_A);
+    let before = state(p);
+    for (mode, shown) in [(0o644, "0644"), (0o640, "0640"), (0o604, "0604")] {
+        set_mode(&seed, mode);
+        let o = bump_real(p, &["--no-sign", "--signing-key-file", seed.to_str().unwrap()], gnupg.path());
+        assert!(!o.status.success(), "{shown}: must be refused:\n{}", stdout(&o));
+        let err = stderr(&o);
+        assert!(err.contains("bump failed at step `signer`"), "{shown}: {err}");
+        assert!(err.contains(shown) && err.contains("group or other"), "{shown}: the error must name the mode:\n{err}");
+        // Nothing was written, committed, tagged or signed.
+        assert_eq!(state(p), before, "{shown}: a refused bump changed the checkout");
+        assert!(!p.join("evidence.jsonl").exists(), "{shown}: evidence was written under a refused key");
+        assert!(!stdout(&o).contains("signed by"), "{shown}: nothing was signed:\n{}", stdout(&o));
+    }
+}
+
+#[test]
+fn an_owner_only_seed_is_accepted_at_0400() {
+    let d = bump_fixture();
+    let p = d.path();
+    let keys = tempfile::tempdir().unwrap();
+    let gnupg = tempfile::tempdir().unwrap();
+    let seed = write_seed(keys.path(), "seed", SEED_A);
+    set_mode(&seed, 0o400);
+    let o = bump_real(p, &["--no-sign", "--signing-key-file", seed.to_str().unwrap()], gnupg.path());
+    assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
+    assert!(stdout(&o).contains("signed by ed25519:"), "{}", stdout(&o));
+}
+
+#[test]
+fn evidence_pubkey_applies_the_same_seed_mode_rule() {
+    let keys = tempfile::tempdir().unwrap();
+    let seed = write_seed(keys.path(), "seed", SEED_A);
+    set_mode(&seed, 0o644);
+    let o = ctl(&["evidence", "pubkey", "--signing-key-file", seed.to_str().unwrap()]);
+    assert!(!o.status.success(), "{}", stdout(&o));
+    assert!(stderr(&o).contains("0644"), "{}", stderr(&o));
+    set_mode(&seed, 0o600);
+    assert!(ctl(&["evidence", "pubkey", "--signing-key-file", seed.to_str().unwrap()]).status.success());
 }
