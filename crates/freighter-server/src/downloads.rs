@@ -2,6 +2,7 @@ use crate::ServiceState;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::routing::get;
+use freighter_auth::{AuthError, Refusal};
 use axum::Router;
 use semver::Version;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ async fn serve_crate(
         let token = state
             .auth
             .token_from_headers(&headers)?
-            .ok_or(StatusCode::UNAUTHORIZED)?;
+            .ok_or(AuthError::TokenRefused(Refusal::Absent))?;
         state.auth.auth_crate_download(token, &name).await?;
     }
 

@@ -13,6 +13,10 @@ service:
 
 A file that is named but missing, unreadable or invalid stops the registry from starting (fail closed). `proxy_file` or `admission_file` with `enabled: false`, or in a binary built without `oci`, is refused too: a policy that is not enforced is never ignored. Neither file is re-read while the registry runs.
 
+## Authentication
+
+The OCI surface authenticates against our own stack: a `Bearer` JWT from `auth.webfold.ai` (Ory Hydra), or the same token as the password of `Basic` auth, verified against the issuer's JWKS by `ory-auth-backend` (issuer, audience and expiry are checked; each failure is refused with a named reason in the body, e.g. `token refused: wrong_audience`). The Cargo surface uses the same backend and the same check, so one token gets one answer on both. Reads need a valid token; push and delete need the token's subject in `auth_publish_subjects`. Admission and proxy policy below apply after authentication. Details and limits: `docs/REGISTRY-PLAN.md`, "Authentication". The Cloudflare Access backend in the tree is upstream carry-over and unused.
+
 ## Admission control
 
 An allow-list of repositories, optionally pinned to manifest digests, applied to PULLS (manifest and blob reads, tag lists, referrers, and a mount's source repository). A pull the list does not allow gets `403` with the OCI error code `DENIED` and a message that names the reason and the rule. Pushes are not affected (they are authorized per repository by the credential).

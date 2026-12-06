@@ -5,7 +5,7 @@ COPY Cargo.toml .
 COPY Cargo.lock .
 COPY crates/ crates
 
-RUN cargo install --path crates/freighter --features filesystem-index-backend --features cloudflare-auth-backend
+RUN cargo install --path crates/freighter --features filesystem-index-backend --features ory-auth-backend
 
 FROM debian:trixie-slim
 COPY --from=builder /usr/local/cargo/bin/freighter /usr/local/bin/freighter

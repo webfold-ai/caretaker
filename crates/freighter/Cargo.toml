@@ -41,7 +41,10 @@ oci = ["freighter-server/oci", "dep:freighter-oci-sync", "dep:freighter-oci-prox
 postgresql-index-backend = ["dep:freighter-pg-index"]
 filesystem-index-backend = ["dep:freighter-fs-index"]
 
+# Our own auth: Bearer JWTs from auth.webfold.ai, verified against its JWKS. The supported production backend.
+ory-auth-backend = ["freighter-auth/ory-backend"]
 filesystem-auth-backend = ["freighter-auth/fs-backend"]
+# Upstream carry-over from cloudflare/freighter. Unused by us: no config, package or image we ship selects it.
 cloudflare-auth-backend = ["freighter-auth/cf-backend"]
 yes-auth-backend = ["freighter-auth/yes-backend"]
 

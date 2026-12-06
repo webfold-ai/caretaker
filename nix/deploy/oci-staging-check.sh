@@ -1,6 +1,6 @@
 #!/bin/bash
 # OCI surface receipts with SELF-MINTED auth (filesystem-auth-backend), flag `service.oci.enabled=true`, blobs and metadata on the host's local disk
-# (storage=fs). NOT the Cloudflare Access path. Every result line starts with "[oci=on storage=fs]" so a receipt can never be read as a statement
+# (storage=fs). NOT the production auth path (auth.webfold.ai). Every result line starts with "[oci=on storage=fs]" so a receipt can never be read as a statement
 # about a deployment that has the surface off. Same guards as proof-staging.sh: nothing is changed unless the opt-in is set, the production-promoted
 # marker is absent and the configuration files it rewrites are positively classified.
 #
@@ -13,7 +13,7 @@ umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
 die() { echo "refusing/aborting: $*" >&2; exit 2; }
-[ "${FREIGHTER_PROOF_SELF_MINTED_AUTH:-}" = yes ] || die "set FREIGHTER_PROOF_SELF_MINTED_AUTH=yes (self-minted auth, not the Cloudflare Access path)"
+[ "${FREIGHTER_PROOF_SELF_MINTED_AUTH:-}" = yes ] || die "set FREIGHTER_PROOF_SELF_MINTED_AUTH=yes (self-minted auth, not the production auth path (auth.webfold.ai))"
 : "${PROOF_BIN:?}"
 UNIT=${FREIGHTER_UNIT:-webfold-freighter}; PROD_UNIT=${FREIGHTER_PROD_UNIT:-freighter-production}; CRED_UNIT=${FREIGHTER_CRED_UNIT:-freighter-credential}
 STAGING_STATE=${FREIGHTER_STAGING_STATE:-/var/lib/webfold-freighter}; PROD_STATE=${FREIGHTER_PROD_STATE:-/var/lib/freighter-production}
@@ -136,5 +136,5 @@ rq "$U/v2/p1b/app/tags/list" | grep -q stable && ok "after restart: tags/list in
 # ---- clean up what this run created (it is test data on a staging host) ----
 systemctl stop "$UNIT"; rm -rf "$OCI_DIR" "$W"; mkdir -p "$W"; chmod 700 "$W"
 tag "removed the test data; df -m /: $(df -m / | tail -1 | awk '{print $4" MB free"}')"
-[ $fail -eq 0 ] && tag "OCI CHECK PASSED (self-minted auth; not the Cloudflare Access path)" || tag "OCI CHECK FAILED"
+[ $fail -eq 0 ] && tag "OCI CHECK PASSED (self-minted auth; not the production auth path (auth.webfold.ai))" || tag "OCI CHECK FAILED"
 exit $fail

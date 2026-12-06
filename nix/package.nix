@@ -15,7 +15,7 @@ let
     nativeBuildInputs = [ cmake pkg-config ];
     buildInputs = [ openssl ];
     strictDeps = true;
-    cargoExtraArgs = "-p freighter --locked --no-default-features --features filesystem-index-backend,cloudflare-auth-backend";
+    cargoExtraArgs = "-p freighter --locked --no-default-features --features filesystem-index-backend,ory-auth-backend";
   };
 in
 craneLib.buildPackage (common // {

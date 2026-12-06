@@ -23,7 +23,7 @@ require_classified() {
 promoted() { [ -e "$1" ] || [ -L "$1" ]; }
 
 # render_placeholder_cfg <file> <port> <metrics> <statedir> <bucket> <env>
-# The Cloudflare Access configuration with PLACEHOLDER values; the owner-held real values are never written by these scripts.
+# The Ory (auth.webfold.ai) configuration with PLACEHOLDER values; the owner-held real values are never written by these scripts.
 render_placeholder_cfg() {
   (
     umask 077
@@ -37,10 +37,10 @@ service:
   auth_required: true
   allow_registration: false
 index_path: $4/index
-# PLACEHOLDERS: the real Cloudflare Access team URL, audience tag and publisher service-token id are owner-held
-auth_team_base_url: "https://placeholder-$6.cloudflareaccess.com"
+# PLACEHOLDERS: the real issuer, audience and publisher subjects are owner-held
+auth_issuer: "https://placeholder-$6.invalid"
 auth_audience: "placeholder-audience-$6-not-a-real-tag"
-auth_publish_access_ids: ["placeholder-$6-publisher.access"]
+auth_publish_subjects: ["placeholder-$6-publisher"]
 store:
   name: "$5"
   endpoint_url: "${FREIGHTER_S3_ENDPOINT:-http://127.0.0.1:18080/s3/}"
@@ -65,7 +65,7 @@ render_proof_cfg() {
     esac
     {
       cat <<Y
-# SELF-MINTED AUTH PROOF config (filesystem-auth-backend), not the Cloudflare Access production config
+# SELF-MINTED AUTH PROOF config (filesystem-auth-backend), not the production auth config
 service:
   address: "127.0.0.1:$2"
   metrics_address: "127.0.0.1:$3"

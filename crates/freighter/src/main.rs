@@ -11,7 +11,9 @@ cfg_if::cfg_if! {
     }
 }
 cfg_if::cfg_if! {
-    if #[cfg(feature = "filesystem-auth-backend")] {
+    if #[cfg(feature = "ory-auth-backend")] {
+        use freighter_auth::ory_backend::OryAuthProvider as SelectedAuthProvider;
+    } else if #[cfg(feature = "filesystem-auth-backend")] {
         use freighter_auth::fs_backend::FsAuthProvider as SelectedAuthProvider;
     } else if #[cfg(feature = "cloudflare-auth-backend")] {
         use freighter_auth::cf_backend::CfAuthProvider as SelectedAuthProvider;
@@ -22,7 +24,7 @@ cfg_if::cfg_if! {
     }
 }
 cfg_if::cfg_if! {
-    if #[cfg(any(feature = "filesystem-auth-backend", feature = "cloudflare-auth-backend"))] {
+    if #[cfg(any(feature = "ory-auth-backend", feature = "filesystem-auth-backend", feature = "cloudflare-auth-backend"))] {
         const AUTH_ACCEPTS_ANY_HEADER: bool = false;
     } else if #[cfg(feature = "yes-auth-backend")] {
         // the `yes` backend accepts any Authorization header

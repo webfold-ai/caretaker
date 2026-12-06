@@ -14,17 +14,11 @@ index_db: &db
 
 index_path: /tmp/index
 
-auth_db: *db
-
-auth_path: /tmp/auth
-auth_tokens_pepper: "AAAAAAAAAAxAAAAAAAAARJgA"
-
-# Cloudflare Access
-# auth_audience: "<insert audience tag here>"
-auth_team_base_url: "https://cf-rust.cloudflareaccess.com"
-# Service tokens allowed to publish crates; all others are read-only.
-# Publishing service tokens still cannot yank or mutate owners.
-auth_publish_access_ids: ["abc...def.access"]
+# Our own auth (auth.webfold.ai, Ory Hydra): Bearer tokens verified against the issuer's JWKS.
+auth_issuer: "https://auth.webfold.ai"
+auth_audience: "<the audience this registry serves>"
+# Token subjects allowed to publish and delete; every other valid token is read-only.
+auth_publish_subjects: ["<publisher subject>"]
 
 store:
   name: "crates"
@@ -34,4 +28,3 @@ store:
   access_key_secret: "1234567890"
 
 
-auth_allow_full_access_without_any_checks: true

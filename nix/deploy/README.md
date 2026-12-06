@@ -7,7 +7,7 @@ Host names, paths and credentials are parameters (environment variables with gen
 ## Files
 | File | Purpose |
 | --- | --- |
-| `flake.nix`, `flake.lock` | Packages `freighter` (the module's features: `filesystem-index-backend` + `cloudflare-auth-backend`) and `freighter-proof` (same source, `filesystem-auth-backend`, **self-minted proof only**); `lib.unitDefinition` (the module evaluated alone); `lib.cargoLockSha`. |
+| `flake.nix`, `flake.lock` | Packages `freighter` (the module's features: `filesystem-index-backend` + `ory-auth-backend`) and `freighter-proof` (same source, `filesystem-auth-backend`, **self-minted proof only**); `lib.unitDefinition` (the module evaluated alone); `lib.cargoLockSha`. |
 | `vendor.sh` | Makes the vendor directory (see below) and records the `Cargo.lock` hash in it. |
 | `build.sh` | Builds a package and prints a build receipt (store path, binary sha256, `Cargo.lock` sha256, `nix hash path` of the vendor directory). |
 | `copy-closure.sh` | Copies a package's runtime closure into a host without Nix as a tar pipe. |
@@ -44,7 +44,7 @@ nix/deploy/unit-from-module.sh > /etc/systemd/system/webfold-freighter.service  
 install -m 0644 nix/deploy/credential-unit.service /etc/systemd/system/freighter-credential.service
 systemctl daemon-reload && systemctl enable --now freighter-credential webfold-freighter
 
-# staging proof, self-minted auth (NOT Cloudflare Access); see the header of proof-staging.sh for the layout and every variable
+# staging proof, self-minted auth (NOT the production auth path); see the header of proof-staging.sh for the layout and every variable
 FREIGHTER_PROOF_SELF_MINTED_AUTH=yes PROOF_BIN=<proof package>/bin/freighter PLAIN_BIN=<previous binary> nix/deploy/proof-staging.sh
 bash nix/deploy/test-guard.sh                                       # the guard's tests
 ```
@@ -67,7 +67,7 @@ Store paths and binary hashes identify what each result belongs to.
 - Vendor checks, negative controls: no marker, wrong marker and a directory lacking locked packages each fail evaluation; no `FREIGHTER_VENDOR_DIR` fails; the real directory evaluates.
 - `copy-closure.sh` copied both closures to a host without Nix; the binaries' hashes there match.
 - `unit-from-module.sh` rendered the unit from this flake's `lib.unitDefinition` (ExecStart is the module package's store path). Negative controls: an array-valued option, an unrendered attribute and a null each make it fail.
-- The unit ran from the store path with `LoadCredential`: active, listening on loopback, unauthenticated index/download refused (401), `/healthcheck` 500 with placeholder Cloudflare values (expected).
+- The unit ran from the store path with `LoadCredential`: active, listening on loopback, unauthenticated index/download refused (401), `/healthcheck` 500 with placeholder Ory values (expected: the placeholder issuer has no keys to fetch).
 - `test-guard.sh`: all variants pass; `proof-staging.sh` refused a dangling-symlink marker, a look-alike team URL (file untouched), keys without a team URL, and a missing opt-in.
 - `proof-staging.sh` run once on the proof package: healthcheck 200 on both environments; publish, `cargo fetch` resolve + download, direct download 200; the other environment's token refused for publish (401), index and download; no token 401; downloads still 200 after a registry restart and after a backend + registry restart; rollback to the previous plain binary and forward again each read back by process, executable path and listeners; configurations restored to the placeholder classification.
 
@@ -75,7 +75,7 @@ Store paths and binary hashes identify what each result belongs to.
 
 ## Not proven
 - **The module was evaluated with a stub `systemd.services` option, not activated on a NixOS host.** Crane builds and systemd semantics ran on a non-NixOS build host and a Debian systemd host.
-- **The production Cloudflare Access path.** With placeholder `auth_team_base_url`, `auth_audience`, `auth_publish_access_ids` the service starts and refuses unauthenticated requests, but `/healthcheck` fails (the team's keys cannot be fetched). Per environment these four owner-held values are needed: `auth_team_base_url`, `auth_audience`, `auth_publish_access_ids` and the publisher's Access JWT. Promotion, a real-token publish/resolve/download and a rollback rehearsal with real values are not done. The self-minted proof says nothing about production authentication.
+- **The production auth path (auth.webfold.ai).** With placeholder `auth_issuer`, `auth_audience`, `auth_publish_subjects` the service starts and refuses unauthenticated requests, but `/healthcheck` fails (the placeholder issuer publishes no keys). Per environment these owner-held values are needed: `auth_issuer`, `auth_audience`, `auth_publish_subjects` and a token minted by the issuer for the publisher. Promotion, a real-token publish/resolve/download and a rollback rehearsal with real values are not done. The self-minted proof says nothing about production authentication.
 - `vendor.sh` was not run in this form: the vendor directory used had been made earlier with the same `cargo vendor --locked` command and its `.cargo-lock.sha256` was written with `sha256sum Cargo.lock`, which is what `vendor.sh` does.
 - The default `git+file` flake reference of `build.sh` was not exercised (the checkout was built through a tarball flake reference).
 - `copy-closure.sh` produces a plain directory tree under `/nix/store` (store modes 0444/0555, nothing registered or verified), not a read-only Nix store.

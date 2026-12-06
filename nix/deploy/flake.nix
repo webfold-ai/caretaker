@@ -88,7 +88,7 @@
 
       freighter = pkgs.callPackage ../package.nix { craneLib = withVendor { } baseLib; };
 
-      # SELF-MINTED AUTH PROOF VARIANT ONLY: filesystem-auth-backend instead of cloudflare-auth-backend.
+      # SELF-MINTED AUTH PROOF VARIANT ONLY: filesystem-auth-backend instead of ory-auth-backend.
       # It must never be deployed to a production-promoted environment.
       freighter-proof = pkgs.callPackage ../package.nix {
         craneLib = withVendor {
