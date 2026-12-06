@@ -811,18 +811,12 @@ mod evidence_receipt_tests {
 }
 
 #[cfg(test)]
+#[path = "../tests/common/mode_guard.rs"]
+mod mode_guard;
+
+#[cfg(test)]
 mod restore_tests {
     use super::*;
-
-    /// Running as root ignores file modes, so a read-only file cannot be made here.
-    fn can_make_read_only(dir: &Path) -> bool {
-        let p = dir.join("probe");
-        std::fs::write(&p, "x").unwrap();
-        let mut perm = std::fs::metadata(&p).unwrap().permissions();
-        perm.set_readonly(true);
-        std::fs::set_permissions(&p, perm).unwrap();
-        std::fs::write(&p, "y").is_err()
-    }
 
     fn read_only(p: &Path) {
         let mut perm = std::fs::metadata(p).unwrap().permissions();
@@ -833,7 +827,7 @@ mod restore_tests {
     #[test]
     fn an_unchanged_read_only_file_is_left_alone_not_reported_as_a_failed_restore() {
         let tmp = tempfile::tempdir().unwrap();
-        if !can_make_read_only(tmp.path()) {
+        if !mode_guard::require_enforced_modes(tmp.path(), "an_unchanged_read_only_file_is_left_alone_not_reported_as_a_failed_restore") {
             return;
         }
         let f = tmp.path().join("Cargo.toml");
@@ -864,7 +858,7 @@ mod restore_tests {
     #[test]
     fn a_file_that_changed_and_cannot_be_written_back_is_a_real_failure() {
         let tmp = tempfile::tempdir().unwrap();
-        if !can_make_read_only(tmp.path()) {
+        if !mode_guard::require_enforced_modes(tmp.path(), "a_file_that_changed_and_cannot_be_written_back_is_a_real_failure") {
             return;
         }
         let f = tmp.path().join("f");

@@ -16,6 +16,9 @@ use caretaker_bump::history::commits_for_plan;
 use caretaker_bump::plan::plan_bump;
 use caretaker_evidence::Signer;
 
+#[path = "common/mode_guard.rs"]
+mod mode_guard;
+
 /// The evidence sink is process-global: rows that install it must not overlap.
 static SINK: Mutex<()> = Mutex::new(());
 
@@ -79,22 +82,12 @@ fn run_apply(dir: &Path, key: Option<&Path>) -> ApplyOutcome {
     .unwrap_or_else(|e| panic!("apply failed: {e}"))
 }
 
-/// Running as root ignores file modes, so an unwritable file cannot be made.
-fn modes_are_enforced(dir: &Path) -> bool {
-    let probe = dir.join(".probe");
-    std::fs::write(&probe, "x").unwrap();
-    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o444)).unwrap();
-    let enforced = std::fs::write(&probe, "y").is_err();
-    let _ = std::fs::remove_file(&probe);
-    enforced
-}
-
 #[test]
 fn evidence_that_could_not_be_written_has_no_signer_no_key_id_and_no_verify_instruction() {
     let _g = SINK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let d = fixture();
     let p = d.path();
-    if !modes_are_enforced(p) {
+    if !mode_guard::require_enforced_modes(p, "evidence_that_could_not_be_written_has_no_signer_no_key_id_and_no_verify_instruction") {
         return;
     }
     // A tracked evidence file the sink cannot append to.
@@ -156,5 +149,48 @@ fn evidence_written_but_ignored_by_git_names_the_signer_that_signed_it() {
             }
             (_, other) => panic!("{label}: wrong signer kind {other:?}"),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The guard that stops the mode-dependent rows from passing without running.
+// ---------------------------------------------------------------------------------------------
+
+use mode_guard::{current_uid, mode_guard as decide, modes_are_enforced, skip_line, ModeGuard, REQUIRE_ENV};
+
+#[test]
+fn when_modes_are_not_enforced_the_guard_skips_visibly_and_says_why() {
+    // The case a root container hits, simulated: this run is not root, so ask the decision directly.
+    let ModeGuard::Skip(why) = decide(false, Some(0), false) else {
+        panic!("a run where modes are not enforced must skip, not run and not stay silent");
+    };
+    assert_eq!(why, "file modes not enforced for uid 0: mode-dependent rows skipped");
+    let line = skip_line("some_row", &why);
+    assert_eq!(line, "SKIPPED some_row: file modes not enforced for uid 0: mode-dependent rows skipped");
+    // Enforced modes: run the row.
+    assert_eq!(decide(true, Some(1000), false), ModeGuard::Run);
+    assert_eq!(decide(true, Some(1000), true), ModeGuard::Run);
+}
+
+#[test]
+fn when_a_run_requires_the_mode_rows_a_skip_is_a_failure_not_a_green() {
+    let ModeGuard::Fail(why) = decide(false, Some(0), true) else {
+        panic!("with {REQUIRE_ENV} set, not being able to run the mode rows must fail");
+    };
+    assert!(why.contains("file modes not enforced for uid 0") && why.contains(REQUIRE_ENV), "{why}");
+    // An unknown uid is reported as unknown, not as 0.
+    let ModeGuard::Skip(why) = decide(false, None, false) else { panic!() };
+    assert!(why.contains("uid unknown"), "{why}");
+}
+
+/// The probe must agree with reality: modes are enforced exactly when the process is not uid 0. If
+/// this ever disagreed, the guard would skip rows it could run, or run rows it cannot build.
+#[test]
+fn the_mode_probe_agrees_with_the_effective_uid() {
+    let d = tempfile::tempdir().unwrap();
+    let enforced = modes_are_enforced(d.path());
+    match current_uid() {
+        Some(uid) => assert_eq!(enforced, uid != 0, "uid {uid}: probe says enforced={enforced}"),
+        None => eprintln!("cannot read the effective uid here; probe says enforced={enforced}"),
     }
 }
