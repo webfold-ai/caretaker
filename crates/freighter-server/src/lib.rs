@@ -32,6 +32,17 @@ pub mod downloads;
 #[cfg(feature = "oci")]
 pub mod oci;
 
+/// Where the OCI blob bytes live (`service.oci.blob_backend`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BlobBackendKind {
+    /// The local disk under `data_dir`: the default, and the only choice before this key existed.
+    #[default]
+    Fs,
+    /// iotaDB's native blob face (`service.oci.iotadb_blob_url`, `iotadb_blob_key_file`); uploads are staged on the local disk under `data_dir/blob-staging`.
+    Iotadb,
+}
+
 /// The OCI Distribution surface. **Default OFF**: nothing is mounted unless `enabled: true` and the binary has the `oci` feature.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct OciConfig {
@@ -40,6 +51,15 @@ pub struct OciConfig {
     /// Directory for the OCI metadata (RocksDB), staged uploads and blobs: local disk, an interim exception to "durable state is iotaDB".
     #[serde(default)]
     pub data_dir: Option<std::path::PathBuf>,
+    /// Where the blob bytes live: `fs` (the default) or `iotadb`. The metadata (RocksDB) is on the local disk either way.
+    #[serde(default)]
+    pub blob_backend: BlobBackendKind,
+    /// With `blob_backend: iotadb`: the blob face's base URL (`https://`, or `http://` on a loopback address).
+    #[serde(default)]
+    pub iotadb_blob_url: Option<String>,
+    /// With `blob_backend: iotadb`: a file holding the kleis key (scope `iotadb:access`), owner-only (0600). Never argv or environment.
+    #[serde(default)]
+    pub iotadb_blob_key_file: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -286,6 +306,9 @@ pub fn check_oci_startup(
     oci_compiled_in: bool,
     auth_accepts_any_header: bool,
 ) -> Result<(), &'static str> {
+    if !oci.enabled && (oci.blob_backend != BlobBackendKind::Fs || oci.iotadb_blob_url.is_some() || oci.iotadb_blob_key_file.is_some()) {
+        return Err("service.oci.blob_backend or iotadb_blob_* is set but service.oci.enabled is false: a storage choice that is not applied is never ignored");
+    }
     if !oci.enabled {
         return Ok(());
     }
@@ -301,6 +324,15 @@ pub fn check_oci_startup(
     if oci.data_dir.is_none() {
         return Err("service.oci.data_dir is required when service.oci.enabled is true");
     }
+    match (oci.blob_backend, &oci.iotadb_blob_url, &oci.iotadb_blob_key_file) {
+        (BlobBackendKind::Fs, None, None) | (BlobBackendKind::Iotadb, Some(_), Some(_)) => {}
+        (BlobBackendKind::Fs, _, _) => {
+            return Err("service.oci.iotadb_blob_url or iotadb_blob_key_file is set but service.oci.blob_backend is not `iotadb`");
+        }
+        (BlobBackendKind::Iotadb, _, _) => {
+            return Err("service.oci.blob_backend: iotadb needs both service.oci.iotadb_blob_url and service.oci.iotadb_blob_key_file");
+        }
+    }
     Ok(())
 }
 
@@ -309,7 +341,7 @@ mod oci_startup_tests {
     use super::*;
 
     fn on() -> OciConfig {
-        OciConfig { enabled: true, data_dir: Some("/var/lib/x/oci".into()) }
+        OciConfig { enabled: true, data_dir: Some("/var/lib/x/oci".into()), ..OciConfig::default() }
     }
 
     #[test]
@@ -323,7 +355,49 @@ mod oci_startup_tests {
         assert!(check_oci_startup(&on(), true, false, false).unwrap_err().contains("without the `oci` feature"));
         assert!(check_oci_startup(&on(), false, true, false).unwrap_err().contains("auth_required"));
         assert!(check_oci_startup(&on(), true, true, true).unwrap_err().contains("`yes` authentication backend"));
-        let no_dir = OciConfig { enabled: true, data_dir: None };
+        let no_dir = OciConfig { enabled: true, data_dir: None, ..OciConfig::default() };
         assert!(check_oci_startup(&no_dir, true, true, false).unwrap_err().contains("data_dir"));
+    }
+}
+
+#[cfg(test)]
+mod oci_blob_backend_config_tests {
+    use super::*;
+
+    fn iotadb() -> OciConfig {
+        OciConfig {
+            enabled: true,
+            data_dir: Some("/var/lib/x/oci".into()),
+            blob_backend: BlobBackendKind::Iotadb,
+            iotadb_blob_url: Some("http://127.0.0.1:9000".to_owned()),
+            iotadb_blob_key_file: Some("/etc/x/blob.key".into()),
+        }
+    }
+
+    #[test]
+    fn the_backend_is_fs_by_default_and_iotadb_needs_its_address_and_key_file() {
+        assert_eq!(OciConfig::default().blob_backend, BlobBackendKind::Fs);
+        assert_eq!(check_oci_startup(&iotadb(), true, true, false), Ok(()));
+        let no_key = OciConfig { iotadb_blob_key_file: None, ..iotadb() };
+        assert!(check_oci_startup(&no_key, true, true, false).unwrap_err().contains("needs both"));
+        let no_url = OciConfig { iotadb_blob_url: None, ..iotadb() };
+        assert!(check_oci_startup(&no_url, true, true, false).unwrap_err().contains("needs both"));
+        // the iotadb keys with the default (fs) backend are refused, not ignored
+        let stray = OciConfig { blob_backend: BlobBackendKind::Fs, ..iotadb() };
+        assert!(check_oci_startup(&stray, true, true, false).unwrap_err().contains("is not `iotadb`"));
+    }
+
+    #[test]
+    fn a_storage_choice_without_enabled_is_refused_and_the_yaml_keys_parse() {
+        let off = OciConfig { enabled: false, ..iotadb() };
+        assert!(check_oci_startup(&off, true, true, false).unwrap_err().contains("enabled is false"));
+        let parsed: OciConfig = serde_yaml::from_str(
+            "enabled: true\ndata_dir: /d\nblob_backend: iotadb\niotadb_blob_url: http://127.0.0.1:9\niotadb_blob_key_file: /k\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.blob_backend, BlobBackendKind::Iotadb);
+        assert!(serde_yaml::from_str::<OciConfig>("blob_backend: s3\n").is_err(), "an unknown backend is a parse error");
+        let default: OciConfig = serde_yaml::from_str("enabled: true\ndata_dir: /d\n").unwrap();
+        assert_eq!(default.blob_backend, BlobBackendKind::Fs);
     }
 }

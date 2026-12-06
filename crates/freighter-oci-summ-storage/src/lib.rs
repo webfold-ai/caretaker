@@ -99,6 +99,6 @@ mod upload;
 
 pub use algorithm::DigestAlgorithm;
 pub use backend::{BlobBackend, FsBlobBackend};
-pub use read::{Blob, BlobStream, ByteRange, ResolvedRange};
-pub use store::{BlobStore, DEFAULT_READ_CHUNK_SIZE, MIN_READ_CHUNK_SIZE};
+pub use read::{Blob, BlobSource, BlobStream, ByteRange, ByteStream, ResolvedRange};
+pub use store::{BlobStore, SealedUpload, DEFAULT_READ_CHUNK_SIZE, MIN_READ_CHUNK_SIZE};
 pub use upload::{Upload, UploadId};

@@ -124,7 +124,7 @@ async fn main() -> anyhow::Result<()> {
             .data_dir
             .as_deref()
             .context("service.oci.data_dir is required when service.oci.enabled is true")?;
-        Some(freighter_server::oci::open_registry(dir).map_err(anyhow::Error::msg)?)
+        Some(freighter_server::oci::open_registry_for(&oci, dir).map_err(anyhow::Error::msg)?)
     } else {
         None
     };
@@ -146,6 +146,7 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(
         ?addr,
         oci_enabled = oci.enabled,
+        oci_blob_backend = ?oci.blob_backend,
         "Starting freighter instance with {} index and {} auth",
         std::any::type_name::<SelectedIndexProvider>(),
         std::any::type_name::<SelectedAuthProvider>()

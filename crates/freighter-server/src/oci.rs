@@ -43,6 +43,39 @@ pub fn open_registry(data_dir: &Path) -> Result<Arc<dyn Registry>, String> {
     Ok(Arc::new(backend))
 }
 
+/// [`open_registry`] with the blob bytes where `oci.blob_backend` says: the local disk (the default) or iotaDB's blob face. The metadata engine is on the
+/// local disk either way. Uploads of the `iotadb` backend are staged under `<data_dir>/blob-staging`.
+///
+/// # Errors
+/// A message naming the problem (an address that is not https or loopback, a key file that is not an owner-only regular file, a directory that cannot
+/// be created); no request is made to the blob face, so the registry starts whether or not the face is up.
+pub fn open_registry_for(oci: &crate::OciConfig, data_dir: &Path) -> Result<Arc<dyn Registry>, String> {
+    match oci.blob_backend {
+        crate::BlobBackendKind::Fs => open_registry(data_dir),
+        crate::BlobBackendKind::Iotadb => {
+            let url = oci.iotadb_blob_url.clone().ok_or("service.oci.iotadb_blob_url is required with blob_backend: iotadb")?;
+            let key_file = oci.iotadb_blob_key_file.clone().ok_or("service.oci.iotadb_blob_key_file is required with blob_backend: iotadb")?;
+            std::fs::create_dir_all(data_dir).map_err(|e| format!("creating {}: {e}", data_dir.display()))?;
+            let blobs = freighter_oci_iotadb_blobs::IotaDbBlobBackend::open(&freighter_oci_iotadb_blobs::IotaDbBlobConfig {
+                url,
+                key_file,
+                staging_dir: data_dir.join("blob-staging"),
+            })?;
+            open_registry_over(data_dir, Arc::new(blobs))
+        }
+    }
+}
+
+/// The registry (RocksDB metadata under `data_dir`) over a blob backend the caller built.
+///
+/// # Errors
+/// A message if the directory cannot be created or the stores cannot be opened.
+pub fn open_registry_over(data_dir: &Path, blobs: Arc<dyn summ_storage::BlobBackend>) -> Result<Arc<dyn Registry>, String> {
+    std::fs::create_dir_all(data_dir).map_err(|e| format!("creating {}: {e}", data_dir.display()))?;
+    let backend = Backend::open_with_blobs(data_dir, Engine::Rocks, summ_registry::RegistryOptions::default(), blobs)?;
+    Ok(Arc::new(backend))
+}
+
 /// The `/v2` routes of `registry`, behind authentication and authorization by `state.auth`.
 pub fn from_parts(registry: Arc<dyn Registry>, state: Arc<ServiceState>) -> Router {
     let app = AppState::new(registry, ServerConfig::default());
