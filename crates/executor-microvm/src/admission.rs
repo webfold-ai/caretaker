@@ -2,7 +2,7 @@
 //! committed (measured working set < 2 GiB) but is CHARGED 4 GiB; at most 2 build VMs run at once; a light/reviewer VM is
 //! charged 1 GiB. Floors stay: MemAvailable must be >= `min_mem_mb` PLUS the charge of the VM being admitted, and the
 //! state dir must have `min_disk_mb` free. The ledger is a directory of files `<class>.<owner>` holding the owner's pid
-//! (stale entries, pid gone, are reaped), changed only under a short flock. `m1-fc-admit` (shell) implements the same
+//! (stale entries are reaped, each with a receipt line, see `REAP_LOG`; stale = pid gone, or alive with a start time that differs from the recorded one), changed only under a short flock. `m1-fc-admit` (shell) implements the same
 //! ledger for non-roadrunner callers. A refusal is immediate unless the caller waits (`queue_wait`).
 
 use std::fs::OpenOptions;
@@ -62,8 +62,15 @@ pub struct Admission {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum AdmissionError {
-    #[error("gave up after {0:?} waiting for the admission ledger lock")]
-    LockTimeout(Duration),
+    #[error("refused: gave up after {waited:?} waiting for the admission ledger lock {path} (another admission is holding it)")]
+    LockTimeout { path: PathBuf, waited: Duration },
+    /// The slot ledger cannot be created, locked or written (missing mount, read-only fs, wrong owner, a file in the way).
+    /// Fail closed: with no ledger the node's VM cap and budget cannot be enforced, so nothing is admitted.
+    #[error("refused: slot ledger {path} unavailable: {reason}")]
+    SlotsDir { path: PathBuf, reason: String },
+    /// A host fact the floors need (MemAvailable, free disk) cannot be read: refuse rather than admit blind.
+    #[error("refused: host probe `{what}` failed: {reason}")]
+    HostProbe { what: &'static str, reason: String },
     #[error("refused: {live} {class} VMs already running (max {max})")]
     Capacity { class: &'static str, live: usize, max: usize },
     #[error("refused: MemAvailable {have} MB < {need} MB (floor + {charge} MB charge)")]
@@ -89,12 +96,26 @@ impl SlotLock {
     }
 }
 
-/// Ledger files are 0644 owned by the writer (m1-fc); never world-writable.
+/// Ledger files are 0644 owned by the writer (m1-fc); never world-writable. The content is `<pid>` or, when the
+/// process's start time is readable, `<pid> <start-ticks>`: the start time (field 22 of `/proc/<pid>/stat`) is what
+/// tells a live holder from an unrelated process that was handed the same pid after the holder died.
 fn write_entry(path: &Path, pid: u32) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).open(path)?;
-    f.write_all(pid.to_string().as_bytes())
+    let body = match proc_start_ticks(pid) {
+        Some(t) => format!("{pid} {t}"),
+        None => pid.to_string(),
+    };
+    f.write_all(body.as_bytes())
+}
+
+/// Start time of `pid` in clock ticks since boot (`/proc/<pid>/stat` field 22), or None when it cannot be read.
+fn proc_start_ticks(pid: u32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // field 2 (comm) is parenthesised and may contain spaces or ')': split after the LAST ')'. The next field is 3
+    // (state), so field 22 is index 19 of what follows.
+    s.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
 }
 
 impl Drop for SlotLock {
@@ -137,19 +158,21 @@ impl Admission {
 
     /// Register `owner` as a VM of `class`, or refuse. Holds the ledger lock only while checking and writing.
     pub async fn admit(&self, class: VmClass, owner: &str) -> Result<SlotLock, AdmissionError> {
-        std::fs::create_dir_all(&self.slots_dir).map_err(|e| AdmissionError::Io(format!("{}: {e}", self.slots_dir.display())))?;
+        let slots_err = |reason: String| AdmissionError::SlotsDir { path: self.slots_dir.clone(), reason };
+        std::fs::create_dir_all(&self.slots_dir).map_err(|e| slots_err(e.to_string()))?;
         let start = Instant::now();
         loop {
             let guard = self.lock_ledger().await?;
-            let live = live_entries(&self.slots_dir);
+            let (live, reaped) = live_entries(&self.slots_dir);
+            record_reaps(&self.slots_dir, &reaped);
             let n = live.iter().filter(|(c, _)| *c == class).count();
-            let mem = mem_available_mb().map_err(AdmissionError::Io)?;
-            let disk = free_disk_mb(&self.disk_path).map_err(AdmissionError::Io)?;
+            let mem = mem_available_mb().map_err(|reason| AdmissionError::HostProbe { what: "MemAvailable", reason })?;
+            let disk = free_disk_mb(&self.disk_path).map_err(|reason| AdmissionError::HostProbe { what: "free disk", reason })?;
             let live_charge: u64 = live.iter().map(|(c, _)| self.charge_mb(*c)).sum();
             match self.check(class, n, live_charge, mem, disk) {
                 Ok(()) => {
                     let path = self.slots_dir.join(format!("{}.{owner}", class.as_str()));
-                    write_entry(&path, std::process::id()).map_err(|e| AdmissionError::Io(format!("{}: {e}", path.display())))?;
+                    write_entry(&path, std::process::id()).map_err(|e| slots_err(format!("cannot write entry {}: {e}", path.display())))?;
                     drop(guard);
                     return Ok(SlotLock(path));
                 }
@@ -166,7 +189,7 @@ impl Admission {
     async fn lock_ledger(&self) -> Result<LedgerLock, AdmissionError> {
         let p = self.slots_dir.join(".lock");
         use std::os::unix::fs::OpenOptionsExt;
-        let f = OpenOptions::new().create(true).append(true).mode(0o644).open(&p).map_err(|e| AdmissionError::Io(format!("open {}: {e}", p.display())))?;
+        let f = OpenOptions::new().create(true).append(true).mode(0o644).open(&p).map_err(|e| AdmissionError::SlotsDir { path: self.slots_dir.clone(), reason: format!("cannot open lock {}: {e}", p.display()) })?;
         let start = Instant::now();
         loop {
             // SAFETY: flock(2) on a fd we own.
@@ -174,7 +197,7 @@ impl Admission {
                 return Ok(LedgerLock(f));
             }
             if start.elapsed() >= self.lock_wait {
-                return Err(AdmissionError::LockTimeout(self.lock_wait));
+                return Err(AdmissionError::LockTimeout { path: p, waited: self.lock_wait });
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -188,21 +211,61 @@ impl Drop for LedgerLock {
     }
 }
 
-/// Live ledger entries `(class, pid)`; entries whose pid is gone are removed.
-fn live_entries(dir: &Path) -> Vec<(VmClass, u32)> {
+/// Name of the append-only receipt log inside the ledger directory (hidden, so it is never parsed as an entry).
+pub const REAP_LOG: &str = ".reaped.log";
+
+/// Live ledger entries `(class, pid)` plus a receipt line for every stale entry that was removed. An entry is stale
+/// when its content is not a pid, the pid is gone, or the pid is alive but its start time differs from the one the
+/// holder recorded (the pid was reused by an unrelated process). Legacy `<pid>`-only entries are judged by pid alone.
+fn live_entries(dir: &Path) -> (Vec<(VmClass, u32)>, Vec<String>) {
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    let mut receipts = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else { return (out, receipts) };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let Some((class, _owner)) = name.split_once('.').and_then(|(c, o)| VmClass::parse(c).map(|c| (c, o))) else { continue };
-        let pid: u32 = std::fs::read_to_string(e.path()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
-        if pid != 0 && Path::new(&format!("/proc/{pid}")).exists() {
-            out.push((class, pid));
+        let raw = std::fs::read_to_string(e.path()).unwrap_or_default();
+        let mut parts = raw.split_whitespace();
+        let pid: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let recorded_start: Option<u64> = parts.next().and_then(|s| s.parse().ok());
+        let reason = if pid == 0 {
+            Some(format!("content {:?} holds no pid", raw.trim()))
+        } else if !Path::new(&format!("/proc/{pid}")).exists() {
+            Some(format!("pid {pid} is gone"))
         } else {
-            let _ = std::fs::remove_file(e.path());
+            match (recorded_start, proc_start_ticks(pid)) {
+                (Some(rec), Some(now)) if rec != now => Some(format!("pid {pid} was reused (recorded start {rec} != current start {now})")),
+                _ => None,
+            }
+        };
+        match reason {
+            None => out.push((class, pid)),
+            Some(reason) => {
+                let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or_else(|| "unknown".to_owned(), |d| format!("{}s", d.as_secs()));
+                let _ = std::fs::remove_file(e.path());
+                receipts.push(format!("admission: reclaimed stale slot {name} class={} reason={reason} age={age}", class.as_str()));
+            }
         }
     }
-    out
+    (out, receipts)
+}
+
+/// Emit each receipt line: a `tracing` warning and an append to `<dir>/.reaped.log`, so a reap is visible afterwards.
+/// The log write is best effort (a full disk must not turn a reclaim into a refusal); the tracing line is not.
+fn record_reaps(dir: &Path, receipts: &[String]) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    for line in receipts {
+        tracing::warn!(target: "admission", "{line}");
+    }
+    if receipts.is_empty() {
+        return;
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).mode(0o644).open(dir.join(REAP_LOG)) {
+        for line in receipts {
+            let _ = writeln!(f, "{line}");
+        }
+    }
 }
 
 fn mem_available_mb() -> Result<u64, String> {
@@ -494,5 +557,146 @@ mod agent_and_owner_lock_tests {
         drop(shared);
         lock_owner_exclusive(&d).expect("free again after the copy ended");
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// Item 198 (drumsd lift, wave 2): the admission path fails closed and says why. Rows: refuse-on-unreachable (ledger,
+/// host probe, ledger lock), reclaim-stale-lease (gone pid, reused pid, garbage) with a receipt line, and the happy path.
+#[cfg(test)]
+mod resilience_tests {
+    use super::*;
+
+    fn adm(dir: &Path) -> Admission {
+        Admission {
+            min_mem_mb: 0,
+            min_disk_mb: 0,
+            disk_path: ".".into(),
+            slots_dir: dir.to_path_buf(),
+            build_charge_mb: 0,
+            light_charge_mb: 0,
+            agent_charge_mb: 0,
+            max_build: 2,
+            budget_pct: 75,
+            lock_wait: Duration::from_millis(200),
+            queue_wait: Duration::ZERO,
+        }
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mvm-adm198-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn receipts(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join(REAP_LOG)).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn happy_path_admits_records_pid_and_start_and_emits_no_receipt() {
+        let dir = tmp("happy");
+        let slot = adm(&dir).admit(VmClass::Build, "j1").await.expect("admitted");
+        let body = std::fs::read_to_string(dir.join("build.j1")).unwrap();
+        let mut it = body.split_whitespace();
+        assert_eq!(it.next().unwrap(), std::process::id().to_string());
+        assert_eq!(it.next().and_then(|s| s.parse::<u64>().ok()), proc_start_ticks(std::process::id()), "entry carries the holder's start time");
+        assert_eq!(receipts(&dir), "", "nothing was reclaimed, so no receipt line");
+        drop(slot);
+        assert!(!dir.join("build.j1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn refuses_with_a_named_reason_when_the_slot_ledger_is_unreachable() {
+        let dir = tmp("nodir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, "x").unwrap();
+        let slots = blocker.join("slots"); // a regular file is in the way: the ledger can be neither created nor locked
+        let err = adm(&slots).admit(VmClass::Build, "j1").await.unwrap_err();
+        match &err {
+            AdmissionError::SlotsDir { path, reason } => {
+                assert_eq!(path, &slots);
+                assert!(!reason.is_empty());
+            }
+            other => panic!("want SlotsDir, got {other:?}"),
+        }
+        let msg = err.to_string();
+        assert!(msg.starts_with("refused: slot ledger") && msg.contains(&slots.display().to_string()), "{msg}");
+        assert!(!slots.exists(), "nothing was started");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn refuses_when_a_host_probe_cannot_be_read_and_writes_no_entry() {
+        let dir = tmp("probe");
+        let mut a = adm(&dir);
+        a.disk_path = "/nonexistent-198/state".into();
+        let err = a.admit(VmClass::Build, "j1").await.unwrap_err();
+        assert!(matches!(&err, AdmissionError::HostProbe { what: "free disk", .. }), "{err:?}");
+        assert!(err.to_string().contains("/nonexistent-198/state"), "the observed path is in the message: {err}");
+        assert!(!dir.join("build.j1").exists(), "failed closed: no slot was taken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_held_ledger_lock_is_a_named_timeout_not_a_hang() {
+        let dir = tmp("lock");
+        let a = adm(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = a.lock_ledger().await.expect("first lock");
+        let start = Instant::now();
+        let err = a.admit(VmClass::Build, "j1").await.unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(err, AdmissionError::LockTimeout { path: dir.join(".lock"), waited: Duration::from_millis(200) });
+        assert!(err.to_string().contains(".lock"), "{err}");
+        drop(held);
+        a.admit(VmClass::Build, "j1").await.expect("admitted once the lock is free");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_stale_slot_of_a_gone_pid_is_reclaimed_with_a_receipt_line() {
+        let dir = tmp("gone");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("build.old"), "4000000 12345").unwrap();
+        let mut a = adm(&dir);
+        a.max_build = 1;
+        a.admit(VmClass::Build, "j1").await.expect("the stale slot did not count");
+        assert!(!dir.join("build.old").exists());
+        let r = receipts(&dir);
+        assert!(r.contains("reclaimed stale slot build.old class=build reason=pid 4000000 is gone age="), "{r}");
+        assert_eq!(r.lines().count(), 1, "exactly one receipt: {r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_reused_pid_is_reclaimed_but_the_real_holder_is_kept() {
+        let dir = tmp("reuse");
+        std::fs::create_dir_all(&dir).unwrap();
+        let me = std::process::id();
+        let start = proc_start_ticks(me).expect("own start time");
+        // alive pid (this process) recorded with a start time that is not its own: the pid was reused by a stranger
+        std::fs::write(dir.join("build.stranger"), format!("{me} {}", start + 1)).unwrap();
+        // the same pid with its true start time is a genuine live holder
+        std::fs::write(dir.join("build.holder"), format!("{me} {start}")).unwrap();
+        let mut a = adm(&dir);
+        a.max_build = 1;
+        assert_eq!(a.admit(VmClass::Build, "j1").await.unwrap_err(), AdmissionError::Capacity { class: "build", live: 1, max: 1 }, "the real holder still occupies the one slot");
+        assert!(dir.join("build.holder").exists() && !dir.join("build.stranger").exists());
+        let r = receipts(&dir);
+        assert!(r.contains("build.stranger") && r.contains("was reused") && r.contains(&format!("recorded start {}", start + 1)), "{r}");
+        assert!(!r.contains("build.holder"), "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_entry_with_no_pid_is_reclaimed_and_named() {
+        let dir = tmp("junk");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("light.junk"), "not-a-pid").unwrap();
+        adm(&dir).admit(VmClass::Light, "l1").await.expect("admitted");
+        assert!(receipts(&dir).contains("light.junk class=light reason=content \"not-a-pid\" holds no pid"), "{}", receipts(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
