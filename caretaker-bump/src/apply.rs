@@ -677,8 +677,9 @@ mod evidence_receipt_tests {
     use super::*;
     use crate::version::{BumpKind, SemVer};
 
-    /// The evidence sink is process-global; tests that install it must not run at the same time.
-    static SINK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// The evidence sink is process-global; every test that installs it holds the one shared lock
+    /// (also taken by the shared rows in `receipt_rows`), or they would race.
+    use super::receipt_rows::sink_lock;
 
     fn request<'a>(root: &'a Path, plan: BumpPlan) -> ApplyRequest<'a> {
         ApplyRequest {
@@ -708,7 +709,7 @@ mod evidence_receipt_tests {
 
     #[test]
     fn evidence_that_cannot_be_written_is_an_error_not_silence() {
-        let _g = SINK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g = sink_lock();
         let tmp = tempfile::tempdir().unwrap();
         let req = request(tmp.path(), plan());
         let snap = Snapshot::take(&[]).unwrap();
@@ -719,7 +720,7 @@ mod evidence_receipt_tests {
 
     #[test]
     fn evidence_that_is_written_grows_the_file() {
-        let _g = SINK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g = sink_lock();
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("evidence.jsonl");
         let req = request(tmp.path(), plan());
@@ -813,6 +814,43 @@ mod evidence_receipt_tests {
 #[cfg(test)]
 #[path = "../tests/common/mode_guard.rs"]
 mod mode_guard;
+
+#[cfg(test)]
+#[path = "../tests/common/receipt_rows.rs"]
+mod receipt_rows;
+
+/// The shared rows as unit tests. CI runs `cargo test --workspace --lib`, which runs these and does
+/// NOT run `tests/evidence_receipt.rs`; the bodies are the same code (see `tests/common/`), so the
+/// `--lib` run covers the receipt's signer and the mode guard, not only the integration run.
+#[cfg(test)]
+mod shared_rows {
+    use super::{mode_guard, receipt_rows};
+
+    #[test]
+    fn evidence_that_could_not_be_written_has_no_signer_no_key_id_and_no_verify_instruction() {
+        receipt_rows::row_evidence_that_could_not_be_written_has_no_signer_no_key_id_and_no_verify_instruction();
+    }
+
+    #[test]
+    fn evidence_written_but_ignored_by_git_names_the_signer_that_signed_it() {
+        receipt_rows::row_evidence_written_but_ignored_by_git_names_the_signer_that_signed_it();
+    }
+
+    #[test]
+    fn when_modes_are_not_enforced_the_guard_skips_visibly_and_says_why() {
+        mode_guard::row_when_modes_are_not_enforced_the_guard_skips_visibly_and_says_why();
+    }
+
+    #[test]
+    fn when_a_run_requires_the_mode_rows_a_skip_is_a_failure_not_a_green() {
+        mode_guard::row_when_a_run_requires_the_mode_rows_a_skip_is_a_failure_not_a_green();
+    }
+
+    #[test]
+    fn the_mode_probe_agrees_with_the_effective_uid() {
+        mode_guard::row_the_mode_probe_agrees_with_the_effective_uid();
+    }
+}
 
 #[cfg(test)]
 mod restore_tests {

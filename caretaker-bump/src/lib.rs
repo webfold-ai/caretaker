@@ -40,6 +40,9 @@
 // re-enable and audit the docstrings in one pass.
 #![allow(missing_docs)]
 
+#[cfg(test)]
+extern crate self as caretaker_bump;
+
 pub mod apply;
 pub mod changelog;
 pub mod commit;

@@ -83,3 +83,43 @@ pub fn require_enforced_modes(dir: &Path, test: &str) -> bool {
         ModeGuard::Fail(why) => panic!("{test}: {why}"),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Row bodies for the guard itself, shared like `receipt_rows.rs`: called from the integration test
+// AND from `#[cfg(test)]` wrappers in the lib, so `cargo test --workspace --lib` (what CI runs)
+// executes them.
+// ---------------------------------------------------------------------------------------------
+
+pub fn row_when_modes_are_not_enforced_the_guard_skips_visibly_and_says_why() {
+    // The case a root container hits, simulated: this run may not be root, so ask the decision directly.
+    let ModeGuard::Skip(why) = mode_guard(false, Some(0), false) else {
+        panic!("a run where modes are not enforced must skip, not run and not stay silent");
+    };
+    assert_eq!(why, "file modes not enforced for uid 0: mode-dependent rows skipped");
+    let line = skip_line("some_row", &why);
+    assert_eq!(line, "SKIPPED some_row: file modes not enforced for uid 0: mode-dependent rows skipped");
+    // Enforced modes: run the row.
+    assert_eq!(mode_guard(true, Some(1000), false), ModeGuard::Run);
+    assert_eq!(mode_guard(true, Some(1000), true), ModeGuard::Run);
+}
+
+pub fn row_when_a_run_requires_the_mode_rows_a_skip_is_a_failure_not_a_green() {
+    let ModeGuard::Fail(why) = mode_guard(false, Some(0), true) else {
+        panic!("with {REQUIRE_ENV} set, not being able to run the mode rows must fail");
+    };
+    assert!(why.contains("file modes not enforced for uid 0") && why.contains(REQUIRE_ENV), "{why}");
+    // An unknown uid is reported as unknown, not as 0.
+    let ModeGuard::Skip(why) = mode_guard(false, None, false) else { panic!() };
+    assert!(why.contains("uid unknown"), "{why}");
+}
+
+/// The probe must agree with reality: modes are enforced exactly when the process is not uid 0. If
+/// this ever disagreed, the guard would skip rows it could run, or run rows it cannot build.
+pub fn row_the_mode_probe_agrees_with_the_effective_uid() {
+    let d = tempfile::tempdir().unwrap();
+    let enforced = modes_are_enforced(d.path());
+    match current_uid() {
+        Some(uid) => assert_eq!(enforced, uid != 0, "uid {uid}: probe says enforced={enforced}"),
+        None => eprintln!("cannot read the effective uid here; probe says enforced={enforced}"),
+    }
+}
