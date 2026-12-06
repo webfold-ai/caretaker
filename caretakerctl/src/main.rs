@@ -108,7 +108,7 @@ enum Cmd {
     Plan(remediate_cmd::PlanArgs),
     /// Assess a change against merge policy and build its candidate (never merges).
     ///
-    /// Asks the embedded authorizer whether --principal may build a candidate, approve for merge
+    /// Asks the authorizer whether --principal may build a candidate, approve for merge
     /// and merge this change, and lists its Depends-On trailers. With --dry-run that is all:
     /// nothing is built, nothing is emitted. Without it, if the principal may build a candidate,
     /// the candidate engine builds the synthetic merge in an isolated git worktree outside every
@@ -116,7 +116,9 @@ enum Cmd {
     /// it; it refuses, naming why, if --repo-root is not the top level of a checkout or the
     /// candidates directory is inside one, and it never runs a merge command in --repo-root.
     /// THIS COMMAND NEVER MERGES: the forge merge call belongs to the daemon, behind a
-    /// human approval, and is not reachable from here.
+    /// human approval, and is not reachable from here. The authorizer is CedarStubAuthorizer: a
+    /// hard-coded allowlist per principal, not Cedar and not read from a policy bundle, so a verdict
+    /// here says what the stub allows, not what a deployed policy would.
     Merge(remediate_cmd::MergeArgs),
     /// Run a verification profile against a local checkout — standalone,
     /// no daemon required. Exits non-zero if any step fails.
@@ -205,6 +207,16 @@ enum EvidenceCmd {
         /// Directory of PEM-encoded public keys.
         #[arg(long, env = "CARETAKERCTL_KEYS_DIR")]
         keys_dir: std::path::PathBuf,
+    },
+    /// Print the public half of a signing seed file as PEM, or write it as `<key id>.pem` into
+    /// `--keys-dir`, which is the form `evidence verify` trusts. Prints only public material.
+    Pubkey {
+        /// File holding the signing seed (64 hex characters).
+        #[arg(long, env = "CARETAKERS_BUMP_SIGNING_KEY_FILE")]
+        signing_key_file: std::path::PathBuf,
+        /// Write `<key id>.pem` here instead of printing the PEM.
+        #[arg(long)]
+        keys_dir: Option<std::path::PathBuf>,
     },
 }
 
@@ -342,7 +354,9 @@ fn main() -> Result<()> {
 }
 
 fn init_tracing() {
+    // Logs go to stderr: stdout is the command's output (often JSON), and a warning on it corrupts it.
     let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
@@ -546,6 +560,28 @@ fn evidence(cmd: EvidenceCmd) -> Result<()> {
             print!("{report}");
             if !report.is_clean() {
                 std::process::exit(2);
+            }
+        }
+        EvidenceCmd::Pubkey {
+            signing_key_file,
+            keys_dir,
+        } => {
+            let text = std::fs::read_to_string(&signing_key_file)
+                .with_context(|| format!("reading {}", signing_key_file.display()))?;
+            let signer = caretaker_evidence::Signer::from_seed_hex(&text)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", signing_key_file.display()))?;
+            let pem = caretaker_evidence::verify::public_key_to_pem(signer.public_key());
+            match keys_dir {
+                Some(dir) => {
+                    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+                    let path = dir.join(format!("{}.pem", signer.signing_key_id()));
+                    std::fs::write(&path, &pem).with_context(|| format!("writing {}", path.display()))?;
+                    println!("wrote {} for key {}", path.display(), signer.signing_key_id());
+                }
+                None => {
+                    eprintln!("key id: {}", signer.signing_key_id());
+                    print!("{}", String::from_utf8_lossy(&pem));
+                }
             }
         }
     }

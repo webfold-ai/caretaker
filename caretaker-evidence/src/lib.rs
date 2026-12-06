@@ -280,6 +280,17 @@ impl Signer {
         }
     }
 
+    /// A signer from a stable Ed25519 seed: 32 bytes written as 64 hex characters (surrounding
+    /// whitespace is ignored). The same seed always gives the same key and the same key id, which
+    /// is what lets evidence signed today be checked against a key an operator has registered.
+    /// The error never echoes the input.
+    pub fn from_seed_hex(seed_hex: &str) -> Result<Self, EvidenceError> {
+        let bad = || EvidenceError::Internal("signing seed must be 64 hex characters (32 bytes)".to_owned());
+        let bytes = hex_decode(seed_hex.trim()).filter(|b| b.len() == 32).ok_or_else(bad)?;
+        let seed = ed25519_compact::Seed::from_slice(&bytes).map_err(|_| bad())?;
+        Ok(Self::from_keypair(ed25519_compact::KeyPair::from_seed(seed)))
+    }
+
     /// Sign an event. The signature is computed over the canonical
     /// serialised JSON of the event minus the `signature` and
     /// `signing_key_id` fields.
@@ -1178,6 +1189,23 @@ fn hex_nibble(b: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_seed_gives_the_same_signer_every_time_and_bad_seeds_are_refused() {
+        let seed = "00".repeat(31) + "07";
+        let a = Signer::from_seed_hex(&seed).unwrap();
+        let b = Signer::from_seed_hex(&format!("  {seed}\n")).unwrap();
+        assert_eq!(a.signing_key_id(), b.signing_key_id());
+        assert_eq!(a.public_key().as_ref(), b.public_key().as_ref());
+        let other = Signer::from_seed_hex(&("00".repeat(31) + "08")).unwrap();
+        assert_ne!(a.signing_key_id(), other.signing_key_id());
+        // Not the generated key either.
+        assert_ne!(a.signing_key_id(), Signer::generate().signing_key_id());
+        for bad in ["", "zz", &"00".repeat(31), &"00".repeat(33)] {
+            let err = Signer::from_seed_hex(bad).unwrap_err().to_string();
+            assert!(err.contains("64 hex"), "{err}");
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -16,7 +16,7 @@ use serde::Serialize;
 use caretaker_bump::apply::{apply, ApplyRequest};
 use caretaker_bump::commit::ConventionalCommit;
 use caretaker_bump::history::{git_log, latest_tag, release_range};
-use caretaker_bump::plan::plan_bump;
+use caretaker_bump::plan::{forced_bump_note, plan_bump};
 use caretaker_bump::version::SemVer;
 
 #[derive(Debug, Parser)]
@@ -48,6 +48,12 @@ struct Cli {
     #[arg(long, env = "CARETAKERS_BUMP_NO_SIGN", value_parser = clap::builder::BoolishValueParser::new())]
     no_sign: bool,
 
+    /// File holding the evidence signing seed (64 hex characters). Without it the bump's evidence is
+    /// signed by a key generated for that bump and thrown away, and the receipt says it cannot be
+    /// verified.
+    #[arg(long, env = "CARETAKERS_BUMP_SIGNING_KEY_FILE")]
+    signing_key_file: Option<PathBuf>,
+
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -77,16 +83,21 @@ enum Cmd {
         #[arg(long)]
         auto_push: bool,
 
-        /// Force a specific bump kind, ignoring commits.
-        #[arg(long, value_parser = ["none", "patch", "minor", "major"])]
+        /// Force a specific bump kind, ignoring commits. Needs --reason.
+        #[arg(long, value_parser = ["none", "patch", "minor", "major"], requires = "reason")]
         force: Option<String>,
+
+        /// Why the bump is forced. Required with --force, refused without it, and recorded in the
+        /// commit body. The same rule `caretakerctl bump` applies.
+        #[arg(long, requires = "force")]
+        reason: Option<String>,
 
         /// Conventional-commit range to consider. Defaults to everything since the latest tag (or
         /// all of `HEAD` when there is no tag yet).
         #[arg(long)]
         range: Option<String>,
 
-        /// Skip the evidence emission (debug only).
+        /// Refused: the bump's evidence is committed with the release and is not optional.
         #[arg(long)]
         no_evidence: bool,
     },
@@ -163,10 +174,18 @@ fn main() -> Result<()> {
         Cmd::Apply {
             auto_push,
             force,
+            reason,
             range,
             no_evidence,
         } => {
-            let _ = no_evidence; // currently unused; reserved for test mode
+            if no_evidence {
+                anyhow::bail!(
+                    "--no-evidence is refused: evidence is not optional; the bump's signed evidence is committed \
+                     with the release. To control where it is signed from, set --signing-key-file"
+                );
+            }
+            // The rule is checked before anything is read or written.
+            let note = forced_bump_note(force.as_deref(), reason.as_deref())?;
             let from_version = latest_tag(&cli.repo)?;
             let range = release_range(&cli.repo, range)?;
             let log = git_log(&cli.repo, &range)?;
@@ -191,11 +210,17 @@ fn main() -> Result<()> {
                 commits: &final_plan.commits,
                 auto_push,
                 sign: !cli.no_sign,
+                note: note.as_deref(),
+                signing_key_file: cli.signing_key_file.as_deref(),
             })?;
             println!(
                 "bumped {} {} → {} (tag {})",
                 cli.package, outcome.from, outcome.to, outcome.tag
             );
+            println!("{}", outcome.evidence.describe());
+            if !outcome.evidence.is_verifiable() {
+                eprintln!("warning: {}", outcome.evidence.describe());
+            }
         }
         Cmd::Tag { version, push } => {
             let v = SemVer::parse(&version)?;

@@ -21,7 +21,7 @@ use clap::{Args, ValueEnum};
 use caretaker_bump::{
     apply::{apply, ApplyRequest},
     history::commits_for_plan,
-    plan::plan_bump,
+    plan::{forced_bump_note, plan_bump},
     version::BumpKind,
 };
 use caretaker_datasource::VersionSet;
@@ -68,14 +68,23 @@ pub struct BumpArgs {
     #[arg(long)]
     range: Option<String>,
     /// Force a bump kind (none, patch, minor, major) instead of reading it off the commits.
-    #[arg(long, value_parser = ["none", "patch", "minor", "major"])]
+    #[arg(long, value_parser = ["none", "patch", "minor", "major"], requires = "reason")]
     force: Option<String>,
+    /// Why the bump is forced. Required with --force, refused without it, and recorded in the
+    /// commit body: overriding what the commits say is a decision someone should be able to read.
+    #[arg(long, requires = "force")]
+    reason: Option<String>,
     /// Compute and print the plan; write nothing (no files, no commit, no tag).
     #[arg(long)]
     dry_run: bool,
     /// Create an unsigned annotated tag. Signing is the default and is never fallen back from.
     #[arg(long)]
     no_sign: bool,
+    /// File holding the evidence signing seed (64 hex characters). Without it the bump's evidence is
+    /// signed by a key generated for that bump and thrown away, and the receipt says it cannot be
+    /// verified.
+    #[arg(long, env = "CARETAKERS_BUMP_SIGNING_KEY_FILE")]
+    signing_key_file: Option<PathBuf>,
     /// Also push the commit and the tag.
     #[arg(long)]
     auto_push: bool,
@@ -93,6 +102,7 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         let kind = BumpKind::parse_forced(s).context("--force must be none, patch, minor or major")?;
         plan = plan.with_forced_bump(kind);
     }
+    let note = forced_bump_note(a.force.as_deref(), a.reason.as_deref())?;
     let bump_word = format!("{:?}", plan.bump).to_lowercase();
     if a.json {
         let out = serde_json::json!({
@@ -102,6 +112,7 @@ pub fn bump(a: BumpArgs) -> Result<()> {
             "commits": plan.commits.len(),
             "changelog": plan.changelog,
             "dry_run": a.dry_run,
+            "note": note,
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
@@ -133,12 +144,18 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         commits: &commits,
         auto_push: a.auto_push,
         sign: !a.no_sign,
+        note: note.as_deref(),
+        signing_key_file: a.signing_key_file.as_deref(),
     })
     .context("applying the bump")?;
     println!(
         "bumped {} {} → {} (tag {})",
         a.package, outcome.from, outcome.to, outcome.tag
     );
+    println!("{}", outcome.evidence.describe());
+    if !outcome.evidence.is_verifiable() {
+        eprintln!("warning: {}", outcome.evidence.describe());
+    }
     Ok(())
 }
 

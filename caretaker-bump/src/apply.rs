@@ -11,12 +11,34 @@
 //!     caretakers-bump apply --auto-push
 //! ```
 //!
-//! `apply` is intentionally destructive (it commits + tags). The
-//! preview action is `plan` in [`crate::plan`].
+//! `apply` commits and tags. The preview action is `plan` in [`crate::plan`].
+//!
+//! ## What it will and will not touch
+//!
+//! * The commit contains only the files the bump changed: the manifest, the lockfile (when it
+//!   changed and is not ignored) and the changelog. It is made with an explicit pathspec, so
+//!   untracked files in the checkout are not added and files someone else staged are not swept in.
+//!   (It used to `git add .`, which committed every stray file in the tree.)
+//! * Any failure up to and including the tag restores the manifest, lockfile, changelog and
+//!   evidence file byte-identically, undoes the commit if one was made, and returns an error that
+//!   names the step that failed ([`ApplyError::RolledBack`]). If a restore itself fails, that is a
+//!   different error ([`ApplyError::RestoreFailed`]) naming the files left changed.
+//! * The bump's signed evidence event (`evidence.jsonl` in the repo root) is part of the release: when
+//!   it is written and git does not ignore it, it is committed in the release commit by explicit
+//!   pathspec, so it is in the history and cannot be lost by a clean checkout or swept into someone
+//!   else's commit. Where it went is always in [`ApplyOutcome::evidence`]; if it cannot be written
+//!   the bump still completes (an unwritable path never failed a release) but the receipt says so.
+//! * Who signed that evidence is part of the receipt, and the receipt never claims more than can be
+//!   checked. A key from `--signing-key-file` / `CARETAKERS_BUMP_SIGNING_KEY_FILE` is the same on
+//!   every bump, so an operator who has registered its public half can verify the log. Without one,
+//!   the event is signed by a key generated for that bump and thrown away: nobody can obtain it, so
+//!   the signature proves nothing to anyone else, and the receipt says exactly that. A configured
+//!   key that cannot be loaded stops the bump; it never falls back to a throwaway key.
+//! * A failed *push* is not rolled back: the commit and tag are complete and local, and the error
+//!   ([`ApplyError::PushFailed`]) says so.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
 
 use crate::changelog;
 use crate::commit::ConventionalCommit;
@@ -36,97 +58,396 @@ pub struct ApplyRequest<'a> {
     /// Sign the tag with GPG (`git tag -s`). `false` makes an unsigned annotated tag, and only when
     /// the caller said so.
     pub sign: bool,
+    /// Free text recorded in the commit body, e.g. why a bump was forced. `None` adds nothing.
+    pub note: Option<&'a str>,
+    /// File holding the evidence signing seed (64 hex characters). `None` signs with a key generated
+    /// for this bump and thrown away, which the receipt says cannot be verified.
+    pub signing_key_file: Option<&'a Path>,
+}
+
+/// What `Snapshot::restore` did: files it put back, and files it could not.
+#[derive(Debug, Default)]
+struct RestoreReport {
+    restored: Vec<String>,
+    failed: Vec<String>,
+}
+
+/// The bytes of every file `apply` may write, taken before it writes anything. `None` means the
+/// file did not exist, so restoring removes it.
+struct Snapshot {
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl Snapshot {
+    fn take(paths: &[&Path]) -> Result<Self, ApplyError> {
+        let mut files = Vec::new();
+        for p in paths {
+            let bytes = match std::fs::read(p) {
+                Ok(b) => Some(b),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    return Err(ApplyError::Io {
+                        path: p.display().to_string(),
+                        error: e.to_string(),
+                    })
+                }
+            };
+            files.push((p.to_path_buf(), bytes));
+        }
+        Ok(Self { files })
+    }
+
+    /// Put back every file that no longer holds what the snapshot found, and only those: a file
+    /// whose bytes are already identical is left alone. Rewriting it would be pointless, and for a
+    /// read-only file it would fail and report a "failed rollback" although nothing had changed.
+    fn restore(&self) -> RestoreReport {
+        let mut report = RestoreReport::default();
+        for (path, bytes) in &self.files {
+            let unchanged = match std::fs::read(path) {
+                Ok(b) => bytes.as_ref() == Some(&b),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => bytes.is_none(),
+                // A directory where a file was is not ours to touch.
+                Err(_) if path.is_dir() => true,
+                // Unreadable for any other reason: not known to be unchanged, so try to put it back.
+                Err(_) => false,
+            };
+            if unchanged {
+                continue;
+            }
+            let r = match bytes {
+                Some(b) => std::fs::write(path, b),
+                None => std::fs::remove_file(path),
+            };
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            match r {
+                Ok(()) => report.restored.push(name),
+                Err(e) => report.failed.push(format!("{} ({e})", path.display())),
+            }
+        }
+        report
+    }
+
+    /// Put one file back as the snapshot found it (removing it if it did not exist). Best-effort.
+    fn restore_one(&self, path: &Path) {
+        if let Some((_, bytes)) = self.files.iter().find(|(p, _)| p == path) {
+            let _ = match bytes {
+                Some(b) => std::fs::write(path, b),
+                None => std::fs::remove_file(path),
+            };
+        }
+    }
 }
 
 pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
     if req.plan.bump == crate::version::BumpKind::None {
         return Err(ApplyError::NothingToDo);
     }
+    let lock = req.cargo_toml.with_file_name("Cargo.lock");
+    let evidence_path = req.repo_root.join("evidence.jsonl");
+    let snapshot = Snapshot::take(&[req.cargo_toml, &lock, req.changelog, &evidence_path])?;
+    let tag = format!("v{}", req.plan.next);
 
-    // Step 1: rewrite Cargo.toml.
-    let cargo_src = std::fs::read_to_string(req.cargo_toml).map_err(|e| ApplyError::Io {
-        path: req.cargo_toml.display().to_string(),
-        error: e.to_string(),
+    // Nothing is written until these hold.
+    let orig_head = preflight(&req, &tag).map_err(|e| ApplyError::RolledBack {
+        step: "preflight",
+        cause: e.to_string(),
+        restored: "nothing had been written".to_owned(),
     })?;
-    let cargo_new =
-        rewrite_cargo_toml(&cargo_src, req.plan.next).map_err(|e| ApplyError::Rewrite(e.to_string()))?;
-    std::fs::write(req.cargo_toml, &cargo_new).map_err(|e| ApplyError::Io {
-        path: req.cargo_toml.display().to_string(),
-        error: e.to_string(),
+
+    // The key is chosen before a byte is written: a configured key that cannot be loaded stops the
+    // bump here, rather than quietly signing with a throwaway one.
+    let (signer, signer_receipt) = select_signer(req.signing_key_file).map_err(|cause| ApplyError::RolledBack {
+        step: "signer",
+        cause,
+        restored: "nothing had been written".to_owned(),
+    })?;
+
+    let mut committed = false;
+    let ctx = StepCtx {
+        lock: &lock,
+        evidence_path: &evidence_path,
+        snapshot: &snapshot,
+        tag: &tag,
+        signer: &signer,
+        signer_receipt: &signer_receipt,
+    };
+    match run_steps(&req, &ctx, &mut committed) {
+        Ok(outcome) => finish(&req, outcome, &tag),
+        Err((step, cause)) => {
+            let mut notes = Vec::new();
+            if let Err(e) = undo_git(&req, &orig_head, &snapshot, committed) {
+                notes.push(format!("could not undo the git changes: {e}"));
+            }
+            let report = snapshot.restore();
+            notes.extend(report.failed);
+            if notes.is_empty() {
+                let restored = if report.restored.is_empty() {
+                    // E.g. the failing step was the write itself, so the file never changed.
+                    "no file had changed, so there was nothing to roll back".to_owned()
+                } else {
+                    format!("restored {} byte-identically", report.restored.join(", "))
+                };
+                Err(ApplyError::RolledBack {
+                    step,
+                    cause: cause.to_string(),
+                    restored,
+                })
+            } else {
+                Err(ApplyError::RestoreFailed {
+                    step,
+                    cause: cause.to_string(),
+                    left: notes.join("; "),
+                })
+            }
+        }
+    }
+}
+
+/// Everything that can be refused before a byte is written. Returns the HEAD to roll back to.
+fn preflight(req: &ApplyRequest<'_>, tag: &str) -> Result<String, ApplyError> {
+    let head = git_head(req.repo_root)?;
+    if head.is_empty() {
+        return Err(ApplyError::Git {
+            error: format!("{} has no commit to bump from", req.repo_root.display()),
+        });
+    }
+    let exists = std::process::Command::new("git")
+        .args(["rev-parse", "-q", "--verify", &format!("refs/tags/{tag}")])
+        .current_dir(req.repo_root)
+        .output()
+        .map_err(|e| ApplyError::Git { error: e.to_string() })?;
+    if exists.status.success() {
+        return Err(ApplyError::Git {
+            error: format!("tag {tag} already exists"),
+        });
+    }
+    Ok(head)
+}
+
+/// Rewrite, stage, commit, tag. On error returns the step that failed.
+/// What `run_steps` needs besides the request: paths, the pre-write snapshot, and the chosen signer.
+struct StepCtx<'a> {
+    lock: &'a Path,
+    evidence_path: &'a Path,
+    snapshot: &'a Snapshot,
+    tag: &'a str,
+    signer: &'a Signer,
+    signer_receipt: &'a SignerReceipt,
+}
+
+fn run_steps(
+    req: &ApplyRequest<'_>,
+    ctx: &StepCtx<'_>,
+    committed: &mut bool,
+) -> Result<ApplyOutcome, (&'static str, ApplyError)> {
+    let StepCtx { lock, evidence_path, snapshot, tag, signer, signer_receipt } = *ctx;
+    // Step 1: rewrite Cargo.toml.
+    let cargo_src = std::fs::read_to_string(req.cargo_toml).map_err(|e| {
+        (
+            "read Cargo.toml",
+            ApplyError::Io {
+                path: req.cargo_toml.display().to_string(),
+                error: e.to_string(),
+            },
+        )
+    })?;
+    let cargo_new = rewrite_cargo_toml(&cargo_src, req.plan.next)
+        .map_err(|e| ("rewrite Cargo.toml", ApplyError::Rewrite(e.to_string())))?;
+    std::fs::write(req.cargo_toml, &cargo_new).map_err(|e| {
+        (
+            "write Cargo.toml",
+            ApplyError::Io {
+                path: req.cargo_toml.display().to_string(),
+                error: e.to_string(),
+            },
+        )
     })?;
 
     // Step 2: Cargo.lock bump.
     refresh_cargo_lock(req.cargo_toml, req.package_name, req.plan.next)
-        .map_err(|e| ApplyError::Rewrite(format!("cargo update: {e}")))?;
+        .map_err(|e| ("refresh Cargo.lock", ApplyError::Rewrite(format!("cargo update: {e}"))))?;
 
     // Step 3: prepend to CHANGELOG.md if present, or create one.
     let existing = std::fs::read_to_string(req.changelog).unwrap_or_default();
-    let section = req.plan.changelog.clone();
-    let new_changelog = changelog::prepend_to_changelog_file(&existing, &section);
-    std::fs::write(req.changelog, new_changelog).map_err(|e| ApplyError::Io {
-        path: req.changelog.display().to_string(),
-        error: e.to_string(),
+    let new_changelog = changelog::prepend_to_changelog_file(&existing, &req.plan.changelog);
+    std::fs::write(req.changelog, new_changelog).map_err(|e| {
+        (
+            "write CHANGELOG.md",
+            ApplyError::Io {
+                path: req.changelog.display().to_string(),
+                error: e.to_string(),
+            },
+        )
     })?;
 
-    // Step 4: install an evidence sink and emit a §3.2 event.
-    let evidence_path = req.repo_root.join("evidence.jsonl");
-    if let Ok(signer) = read_or_generate_signer(&evidence_path) {
-        // Best-effort; if the path isn't writable (e.g. CI), we
-        // skip evidence rather than fail the bump.
-        let _ = install_file_sink(&evidence_path, signer);
-        let event = VersionBumpEvent::new(
-            req.package_name,
-            &req.plan.current.to_string(),
-            &req.plan.next.to_string(),
-            &format!("{:?}", req.plan.bump).to_lowercase(),
-            req.plan.commits.len() as u32,
-        );
-        let _ = emit_bump(&event);
-    }
+    // Step 4: the bump's evidence event. Best-effort by design (an unwritable path does not fail a
+    // release), but never silent: the outcome carries an `EvidenceReceipt` that says what happened.
+    let written = write_evidence(req, evidence_path, snapshot, signer.clone());
 
-    // Step 5: git commit + tag.
-    git_run(req.repo_root, &["add", "."])?;
-    let commit_msg = format!(
+    // Step 5: stage and commit exactly the files this bump changed. The pathspec on `commit` is what
+    // keeps anything else in the index out of the release commit.
+    let mut paths = changed_paths(req, lock, snapshot).map_err(|e| ("select files", e))?;
+    let outcome = match written {
+        Err(reason) => {
+            // Leave nothing behind: the sink creates the file when it opens.
+            snapshot.restore_one(evidence_path);
+            EvidenceOutcome::NotWritten(reason)
+        }
+        Ok(()) if git_takes(req, evidence_path).map_err(|e| ("select files", e))? => {
+            paths.push(evidence_path.to_string_lossy().into_owned());
+            EvidenceOutcome::Committed(evidence_path.to_path_buf())
+        }
+        Ok(()) => EvidenceOutcome::IgnoredNotCommitted(evidence_path.to_path_buf()),
+    };
+    let evidence = EvidenceReceipt {
+        outcome,
+        signer: signer_receipt.clone(),
+    };
+    let mut add: Vec<&str> = vec!["add", "--"];
+    add.extend(paths.iter().map(String::as_str));
+    git_run(req.repo_root, &add).map_err(|e| ("stage", e))?;
+    let mut commit_msg = format!(
         "release({}): bump {} → {} [caretakers-bump]",
         req.package_name, req.plan.current, req.plan.next
     );
-    git_run(req.repo_root, &["commit", "-m", &commit_msg])?;
+    if let Some(note) = req.note {
+        commit_msg.push_str("\n\n");
+        commit_msg.push_str(note);
+    }
+    let mut commit: Vec<&str> = vec!["commit", "-m", &commit_msg, "--"];
+    commit.extend(paths.iter().map(String::as_str));
+    git_run(req.repo_root, &commit).map_err(|e| ("commit", e))?;
+    *committed = true;
 
-    let tag = format!("v{}", req.plan.next);
     git_run(
         req.repo_root,
-        &["tag", if req.sign { "-s" } else { "-a" }, &tag, "-m", &commit_msg],
-    )?;
-
-    // Step 6: optionally push.
-    if req.auto_push {
-        git_run(req.repo_root, &["push", "origin", "HEAD"])?;
-        git_run(req.repo_root, &["push", "origin", &tag])?;
-    }
+        &["tag", if req.sign { "-s" } else { "-a" }, tag, "-m", &commit_msg],
+    )
+    .map_err(|e| ("tag", e))?;
 
     Ok(ApplyOutcome {
         from: req.plan.current,
         to: req.plan.next,
-        tag,
+        tag: tag.to_owned(),
         commit_sha: git_head(req.repo_root).unwrap_or_default(),
+        evidence,
     })
 }
 
-/// Generate or load a stable signer so the §3.2 events are
-/// attributable to the same key across releases.
-fn read_or_generate_signer(_evidence_path: &Path) -> Result<Signer> {
-    Ok(Signer::generate())
+/// Install the sink and emit the bump event, then check that the file actually grew: the sink
+/// reports nothing back, so an event that went nowhere would otherwise look like success.
+fn write_evidence(
+    req: &ApplyRequest<'_>,
+    path: &Path,
+    snapshot: &Snapshot,
+    signer: Signer,
+) -> Result<(), String> {
+    install_file_sink(path, signer).map_err(|e| format!("{e:#}"))?;
+    let event = VersionBumpEvent::new(
+        req.package_name,
+        &req.plan.current.to_string(),
+        &req.plan.next.to_string(),
+        &format!("{:?}", req.plan.bump).to_lowercase(),
+        req.plan.commits.len() as u32,
+    );
+    emit_bump(&event)?;
+    let before = snapshot
+        .files
+        .iter()
+        .find(|(p, _)| p == path)
+        .and_then(|(_, b)| b.as_ref())
+        .map_or(0, Vec::len) as u64;
+    let after = std::fs::metadata(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .len();
+    if after <= before {
+        return Err(format!("the evidence sink wrote no event to {}", path.display()));
+    }
+    Ok(())
+}
+
+/// Would `git add` take this path (i.e. it is not ignored)?
+fn git_takes(req: &ApplyRequest<'_>, path: &Path) -> Result<bool, ApplyError> {
+    let ignored = std::process::Command::new("git")
+        .args(["check-ignore", "-q", "--"])
+        .arg(path)
+        .current_dir(req.repo_root)
+        .status()
+        .map_err(|e| ApplyError::Git { error: e.to_string() })?;
+    Ok(!ignored.success())
+}
+
+/// The files the commit may contain: the manifest and changelog always, the lockfile when it
+/// changed and git would take it (a repository that ignores `Cargo.lock` does not get it forced in).
+fn changed_paths(req: &ApplyRequest<'_>, lock: &Path, snapshot: &Snapshot) -> Result<Vec<String>, ApplyError> {
+    let mut out = vec![
+        req.cargo_toml.to_string_lossy().into_owned(),
+        req.changelog.to_string_lossy().into_owned(),
+    ];
+    let before = snapshot
+        .files
+        .iter()
+        .find(|(p, _)| p == lock)
+        .and_then(|(_, b)| b.as_ref());
+    let now = std::fs::read(lock).ok();
+    if now.is_some() && now.as_ref() != before {
+        let ignored = std::process::Command::new("git")
+            .args(["check-ignore", "-q", "--"])
+            .arg(lock)
+            .current_dir(req.repo_root)
+            .status()
+            .map_err(|e| ApplyError::Git { error: e.to_string() })?;
+        if !ignored.success() {
+            out.push(lock.to_string_lossy().into_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// Move the branch back to where it was and unstage the bump's paths, leaving every other staged
+/// change as it was. Never `--hard`: it would discard work that is not ours.
+fn undo_git(
+    req: &ApplyRequest<'_>,
+    orig_head: &str,
+    snapshot: &Snapshot,
+    committed: bool,
+) -> Result<(), ApplyError> {
+    if committed {
+        git_run(req.repo_root, &["reset", "--soft", orig_head])?;
+    }
+    let mut unstage: Vec<String> = vec!["reset".into(), "-q".into(), orig_head.into(), "--".into()];
+    unstage.extend(snapshot.files.iter().map(|(p, _)| p.to_string_lossy().into_owned()));
+    let args: Vec<&str> = unstage.iter().map(String::as_str).collect();
+    git_run(req.repo_root, &args)
+}
+
+/// Push, if asked. The bump itself is complete by now.
+fn finish(req: &ApplyRequest<'_>, outcome: ApplyOutcome, tag: &str) -> Result<ApplyOutcome, ApplyError> {
+    if req.auto_push {
+        git_run(req.repo_root, &["push", "origin", "HEAD"])
+            .and_then(|()| git_run(req.repo_root, &["push", "origin", tag]))
+            .map_err(|e| ApplyError::PushFailed {
+                tag: tag.to_owned(),
+                cause: e.to_string(),
+            })?;
+    }
+    Ok(outcome)
 }
 
 fn git_run(cwd: &Path, args: &[&str]) -> Result<(), ApplyError> {
-    let status = std::process::Command::new("git")
+    let out = std::process::Command::new("git")
         .args(args)
         .current_dir(cwd)
-        .status()
+        .output()
         .map_err(|e| ApplyError::Git { error: e.to_string() })?;
-    if !status.success() {
+    if !out.status.success() {
         return Err(ApplyError::Git {
-            error: format!("git {} exited {status}", args.join(" ")),
+            error: format!(
+                "git {} exited {}: {}",
+                args.first().copied().unwrap_or(""),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
         });
     }
     Ok(())
@@ -147,6 +468,117 @@ pub struct ApplyOutcome {
     pub to: crate::version::SemVer,
     pub tag: String,
     pub commit_sha: String,
+    /// What became of the bump's evidence. Always present: the evidence is what an auditor looks
+    /// for, so its fate is part of the result, not a side effect.
+    pub evidence: EvidenceReceipt,
+}
+
+/// Where the bump's signed evidence event went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvidenceOutcome {
+    /// Written, and committed in the release commit by explicit pathspec.
+    Committed(PathBuf),
+    /// Written, but git ignores the path, so it is not in the commit. The file is where it says.
+    IgnoredNotCommitted(PathBuf),
+    /// Not written (best-effort by design: an unwritable path does not fail a release). Nothing is
+    /// left on disk.
+    NotWritten(String),
+}
+
+/// Which key signed the evidence, and whether anyone else can ever obtain it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignerReceipt {
+    /// Loaded from configuration: the same key on every bump, so an operator who has registered
+    /// its public half can verify the evidence.
+    Stable { key_id: String, key_file: PathBuf },
+    /// Generated for this bump alone and discarded. Nobody can obtain this key, so nothing can
+    /// verify this evidence against it: it carries a signature that proves nothing to anyone else.
+    Ephemeral { key_id: String },
+}
+
+impl SignerReceipt {
+    pub fn key_id(&self) -> &str {
+        match self {
+            Self::Stable { key_id, .. } | Self::Ephemeral { key_id } => key_id,
+        }
+    }
+
+    pub fn is_verifiable(&self) -> bool {
+        matches!(self, Self::Stable { .. })
+    }
+}
+
+/// What the operator is told about the bump's evidence: where it went and who signed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceReceipt {
+    pub outcome: EvidenceOutcome,
+    pub signer: SignerReceipt,
+}
+
+impl EvidenceReceipt {
+    /// Two lines for the operator: the path, then the signer. The signer line never implies a
+    /// chain that cannot be checked.
+    pub fn describe(&self) -> String {
+        let place = match &self.outcome {
+            EvidenceOutcome::Committed(p) => {
+                format!("evidence: {} (committed in the release commit)", p.display())
+            }
+            EvidenceOutcome::IgnoredNotCommitted(p) => {
+                format!("evidence: {} written but NOT committed: git ignores it", p.display())
+            }
+            EvidenceOutcome::NotWritten(why) => format!("evidence: NOT WRITTEN: {why}"),
+        };
+        let who = match &self.signer {
+            SignerReceipt::Stable { key_id, key_file } => format!(
+                "signed by {key_id} (key from {}); verify with `caretakerctl evidence verify` against a keys \
+                 directory holding that key's public PEM (`caretakerctl evidence pubkey` prints it)",
+                key_file.display()
+            ),
+            SignerReceipt::Ephemeral { key_id } => format!(
+                "signed by {key_id}, a key generated for this bump and not kept: this evidence CANNOT be \
+                 verified against any key; set {SIGNING_KEY_ENV} to a key file for verifiable evidence"
+            ),
+        };
+        format!("{place}\n{who}")
+    }
+
+    /// `true` when there is evidence an auditor can find in the history.
+    pub fn is_committed(&self) -> bool {
+        matches!(self.outcome, EvidenceOutcome::Committed(_))
+    }
+
+    /// `true` when something can be checked: committed, and signed by a key that is not thrown away.
+    pub fn is_verifiable(&self) -> bool {
+        self.is_committed() && self.signer.is_verifiable()
+    }
+}
+
+/// The environment variable both CLIs read for the signing key file.
+pub const SIGNING_KEY_ENV: &str = "CARETAKERS_BUMP_SIGNING_KEY_FILE";
+
+/// Choose the signer. With a key file: that key, always, and failing to load it is an error, never a
+/// quiet fall back to a throwaway key. Without one: a throwaway key, reported as such.
+fn select_signer(key_file: Option<&Path>) -> Result<(Signer, SignerReceipt), String> {
+    match key_file {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("signing key file {}: {e}", path.display()))?;
+            let signer = Signer::from_seed_hex(&text)
+                .map_err(|e| format!("signing key file {}: {e}", path.display()))?;
+            let receipt = SignerReceipt::Stable {
+                key_id: signer.signing_key_id().to_owned(),
+                key_file: path.to_path_buf(),
+            };
+            Ok((signer, receipt))
+        }
+        None => {
+            let signer = Signer::generate();
+            let receipt = SignerReceipt::Ephemeral {
+                key_id: signer.signing_key_id().to_owned(),
+            };
+            Ok((signer, receipt))
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -159,6 +591,23 @@ pub enum ApplyError {
     Git { error: String },
     #[error("no bumps in plan — nothing to do")]
     NothingToDo,
+    /// A step failed and every file was put back: the checkout is as it was.
+    #[error("bump failed at step `{step}`: {cause}; {restored}")]
+    RolledBack {
+        step: &'static str,
+        cause: String,
+        restored: String,
+    },
+    /// A step failed and putting things back also failed. `left` names what is still changed.
+    #[error("bump failed at step `{step}`: {cause}; AND THE ROLLBACK FAILED, still changed: {left}")]
+    RestoreFailed {
+        step: &'static str,
+        cause: String,
+        left: String,
+    },
+    /// The bump is committed and tagged locally; only the push failed.
+    #[error("bump committed and tagged {tag} locally, but the push failed: {cause}")]
+    PushFailed { tag: String, cause: String },
 }
 
 #[cfg(test)]
@@ -212,7 +661,193 @@ mod tests {
             commits: &[],
             auto_push: false,
             sign: false,
+            note: None,
+            signing_key_file: None,
         });
         assert!(matches!(commit_msg, Err(ApplyError::NothingToDo)));
+    }
+}
+
+#[cfg(test)]
+mod evidence_receipt_tests {
+    use super::*;
+    use crate::version::{BumpKind, SemVer};
+
+    /// The evidence sink is process-global; tests that install it must not run at the same time.
+    static SINK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn request<'a>(root: &'a Path, plan: BumpPlan) -> ApplyRequest<'a> {
+        ApplyRequest {
+            repo_root: root,
+            cargo_toml: root,
+            changelog: root,
+            package_name: "fx",
+            plan,
+            commits: &[],
+            auto_push: false,
+            sign: false,
+            note: None,
+            signing_key_file: None,
+        }
+    }
+
+    fn plan() -> BumpPlan {
+        let current = SemVer { major: 0, minor: 1, patch: 0 };
+        BumpPlan {
+            current,
+            next: current.bump(BumpKind::Patch),
+            bump: BumpKind::Patch,
+            commits: vec![],
+            changelog: String::new(),
+        }
+    }
+
+    #[test]
+    fn evidence_that_cannot_be_written_is_an_error_not_silence() {
+        let _g = SINK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().unwrap();
+        let req = request(tmp.path(), plan());
+        let snap = Snapshot::take(&[]).unwrap();
+        // A path whose directory does not exist: the sink cannot open it.
+        let err = write_evidence(&req, &tmp.path().join("no-such-dir").join("evidence.jsonl"), &snap, Signer::generate()).unwrap_err();
+        assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn evidence_that_is_written_grows_the_file() {
+        let _g = SINK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("evidence.jsonl");
+        let req = request(tmp.path(), plan());
+        let snap = Snapshot::take(&[&path]).unwrap();
+        write_evidence(&req, &path, &snap, Signer::generate()).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    }
+
+    fn receipt(outcome: EvidenceOutcome, signer: SignerReceipt) -> EvidenceReceipt {
+        EvidenceReceipt { outcome, signer }
+    }
+
+    fn stable() -> SignerReceipt {
+        SignerReceipt::Stable { key_id: "ed25519:abcd".into(), key_file: PathBuf::from("/k/seed") }
+    }
+
+    fn ephemeral() -> SignerReceipt {
+        SignerReceipt::Ephemeral { key_id: "ed25519:dead".into() }
+    }
+
+    #[test]
+    fn the_receipt_names_the_path_and_says_whether_it_was_committed() {
+        let p = PathBuf::from("/r/evidence.jsonl");
+        let c = receipt(EvidenceOutcome::Committed(p.clone()), stable());
+        assert!(c.describe().contains("/r/evidence.jsonl (committed"));
+        assert!(c.is_committed());
+        let i = receipt(EvidenceOutcome::IgnoredNotCommitted(p), stable());
+        assert!(i.describe().contains("NOT committed") && !i.is_committed());
+        let nw = receipt(EvidenceOutcome::NotWritten("disk full".into()), stable());
+        assert!(nw.describe().contains("NOT WRITTEN: disk full") && !nw.is_committed());
+    }
+
+    #[test]
+    fn the_receipt_names_the_key_and_never_implies_a_chain_it_cannot_check() {
+        let p = PathBuf::from("/r/evidence.jsonl");
+        let s = receipt(EvidenceOutcome::Committed(p.clone()), stable());
+        assert!(s.describe().contains("signed by ed25519:abcd (key from /k/seed)"));
+        assert!(!s.describe().contains("CANNOT"));
+        assert!(s.is_verifiable());
+
+        let e = receipt(EvidenceOutcome::Committed(p), ephemeral());
+        let d = e.describe();
+        assert!(d.contains("ed25519:dead") && d.contains("not kept") && d.contains("CANNOT be verified"), "{d}");
+        assert!(d.contains(SIGNING_KEY_ENV), "it must say how to fix it: {d}");
+        // Committed but signed by a throwaway key is not verifiable evidence.
+        assert!(e.is_committed() && !e.is_verifiable());
+    }
+
+    #[test]
+    fn a_configured_key_is_used_or_the_bump_refuses_never_a_quiet_throwaway() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = tmp.path().join("seed");
+        std::fs::write(&key, "00".repeat(31) + "07\n").unwrap();
+        let (_, r1) = select_signer(Some(&key)).unwrap();
+        let (_, r2) = select_signer(Some(&key)).unwrap();
+        assert_eq!(r1.key_id(), r2.key_id(), "a configured key is the same every time");
+        assert!(r1.is_verifiable());
+        let (_, e1) = select_signer(None).unwrap();
+        let (_, e2) = select_signer(None).unwrap();
+        assert_ne!(e1.key_id(), e2.key_id());
+        assert!(!e1.is_verifiable());
+        // A key file that is missing or malformed is an error, not a fallback.
+        assert!(select_signer(Some(&tmp.path().join("missing"))).is_err());
+        std::fs::write(&key, "not a seed").unwrap();
+        let err = select_signer(Some(&key)).unwrap_err();
+        assert!(err.contains("64 hex") && !err.contains("not a seed"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    /// Running as root ignores file modes, so a read-only file cannot be made here.
+    fn can_make_read_only(dir: &Path) -> bool {
+        let p = dir.join("probe");
+        std::fs::write(&p, "x").unwrap();
+        let mut perm = std::fs::metadata(&p).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&p, perm).unwrap();
+        std::fs::write(&p, "y").is_err()
+    }
+
+    fn read_only(p: &Path) {
+        let mut perm = std::fs::metadata(p).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(p, perm).unwrap();
+    }
+
+    #[test]
+    fn an_unchanged_read_only_file_is_left_alone_not_reported_as_a_failed_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        if !can_make_read_only(tmp.path()) {
+            return;
+        }
+        let f = tmp.path().join("Cargo.toml");
+        std::fs::write(&f, "[package]\n").unwrap();
+        let snap = Snapshot::take(&[&f]).unwrap();
+        read_only(&f);
+        let r = snap.restore();
+        assert!(r.restored.is_empty() && r.failed.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn only_files_that_differ_are_restored_and_a_created_file_is_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, c) = (tmp.path().join("a"), tmp.path().join("b"), tmp.path().join("c"));
+        std::fs::write(&a, "one").unwrap();
+        std::fs::write(&b, "two").unwrap();
+        let snap = Snapshot::take(&[&a, &b, &c]).unwrap();
+        std::fs::write(&a, "CHANGED").unwrap();
+        std::fs::write(&c, "created by the bump").unwrap();
+        let r = snap.restore();
+        assert_eq!(r.restored, vec!["a".to_owned(), "c".to_owned()], "{r:?}");
+        assert!(r.failed.is_empty());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "two");
+        assert!(!c.exists());
+    }
+
+    #[test]
+    fn a_file_that_changed_and_cannot_be_written_back_is_a_real_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        if !can_make_read_only(tmp.path()) {
+            return;
+        }
+        let f = tmp.path().join("f");
+        std::fs::write(&f, "original").unwrap();
+        let snap = Snapshot::take(&[&f]).unwrap();
+        std::fs::write(&f, "changed").unwrap();
+        read_only(&f);
+        let r = snap.restore();
+        assert!(r.restored.is_empty() && r.failed.len() == 1, "{r:?}");
     }
 }
