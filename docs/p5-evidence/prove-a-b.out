@@ -1,0 +1,22 @@
+=== P5 proof A+B  2026-12-06T14:21:56Z  [oci=on storage=fs auth=self-minted; unit freighter-production pid=343285 exe=/opt/freighter/releases/p4-proxy/freighter]
+=== a. GET /v2/ without a credential
+HTTP/1.1 401 Unauthorized
+content-type: application/json
+www-authenticate: Basic realm="freighter"
+content-length: 72
+    body: {"errors":[{"code":"UNAUTHORIZED","message":"authentication required"}]}
+    wrong credential (a:b): 401
+    unauthenticated push (PUT manifest): 401
+    with the credential: GET /v2/ -> 200
+=== b. push a small real image to p5/hello and pull it BY DIGEST
+    image: 1 layer (163 B tar+gzip, one file), config 182 B, manifest 401 B; manifest digest sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08
+    push config blob  -> 201   (sha256:0ca9b7e122740e04a07d3f298a61a2864453157e57ec4b385eae5cfe767d5a6c)
+    push layer blob   -> 201   (sha256:39c6c6612241ee4f6aa3c69a200f185dcd1963dcb83a9ce783c89d00435b65c5)
+    push manifest PUT p5/hello:v1 -> 201   (sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08)
+    [pull-1] GET p5/hello/manifests/<digest> -> 200; Docker-Content-Digest: sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08; body hashes to sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08 (EQUAL to the requested digest)
+    [pull-1] GET p5/hello/blobs/sha256:0ca9b7e122740e04a07d3f298a61a2864453157e57ec4b385eae5cfe767d5a6c -> 200, 182 bytes, EQUAL
+    [pull-1] GET p5/hello/blobs/sha256:39c6c6612241ee4f6aa3c69a200f185dcd1963dcb83a9ce783c89d00435b65c5 -> 200, 163 bytes, EQUAL
+    [pull-1] layer content: p5 staging hello marker
+    RESULT pull by digest: PASS
+    tags/list: {"name":"p5/hello","tags":["v1"]}
+    manifest by tag v1 resolves to: sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08

@@ -1,0 +1,4 @@
+# /etc/freighter/p5/admission.yaml : allow-list for PULLS. Everything not listed is denied (default deny). No proxy_file is configured on this unit.
+rules:
+  - name: p5-images
+    repos: ["p5/*"]
