@@ -42,6 +42,9 @@ pub enum RespError {
     /// The connect attempt itself failed (refused, no route, DNS): the address and the OS reason.
     #[error("iotadb at {addr} unreachable: {reason}")]
     Unreachable { addr: String, reason: String },
+    /// The host accepted the connection but did not answer within the bound. A timeout, not a protocol fault.
+    #[error("iotadb did not answer within {after:?} (timed out waiting for the reply)")]
+    Timeout { after: std::time::Duration },
     #[error("connection closed by peer")]
     ConnectionClosed,
     #[error("malformed RESP reply: {0}")]
@@ -107,7 +110,7 @@ impl RespConnection {
         self.write_command(args).await?;
         let reply = tokio::time::timeout(timeout, self.read_reply())
             .await
-            .map_err(|_| RespError::Protocol("read timed out".to_string()))??;
+            .map_err(|_| RespError::Timeout { after: timeout })??;
         match reply {
             RespReply::Error(msg) if msg.starts_with("NOAUTH") => Err(RespError::AuthRequired(msg)),
             RespReply::Error(msg) => Err(RespError::Server(msg)),
@@ -283,7 +286,7 @@ mod tests {
             .command(&[b"BRPOP", b"k", b"0"], std::time::Duration::from_millis(100))
             .await
             .expect_err("must time out, not hang forever");
-        assert!(matches!(err, RespError::Protocol(_)));
+        assert!(matches!(err, RespError::Timeout { .. }), "{err:?}");
     }
 
     /// A fake server that plays `replies` back, one per request, and records the raw requests it receives.
@@ -349,15 +352,77 @@ mod tests {
         assert!(err.to_string().contains(&addr) && err.to_string().contains("unreachable"), "{err}");
     }
 
-    /// An unroutable address (TEST-NET-1) must come back within the bound, as ConnectTimeout (packets dropped) or
-    /// Unreachable (no route: some hosts answer at once), never as the multi-minute OS SYN timeout.
+    /// A listener that is up but never accepts and whose accept queue is full: further SYNs are dropped, so a connect
+    /// neither succeeds nor is refused. Unlike a routed address (TEST-NET-1), which some hosts reject at once, this
+    /// blackholes on every Linux host, so the timeout branch is the only outcome. Returns the address and what keeps it full.
+    async fn spawn_blackhole() -> (String, Vec<TcpStream>, TcpListener) {
+        let sock = tokio::net::TcpSocket::new_v4().expect("socket");
+        sock.bind("127.0.0.1:0".parse().expect("addr")).expect("bind");
+        let listener = sock.listen(1).expect("listen");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let mut held = Vec::new();
+        for _ in 0..32 {
+            match tokio::time::timeout(std::time::Duration::from_millis(150), TcpStream::connect(&addr)).await {
+                Ok(Ok(s)) => held.push(s),
+                _ => return (addr, held, listener),
+            }
+        }
+        panic!("the accept queue never filled");
+    }
+
+    /// A server that accepts, waits `delay`, then answers `+PONG` to the first request: slow but alive.
+    async fn spawn_slow(delay: std::time::Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 64];
+            let _ = s.read(&mut buf).await;
+            tokio::time::sleep(delay).await;
+            let _ = s.write_all(b"+PONG\r\n").await;
+            std::future::pending::<()>().await;
+        });
+        addr
+    }
+
+    /// PINNED to ConnectTimeout (item 198 reviewer gap 1): a blackholed host is refused as a timeout, at the bound,
+    /// carrying the address and the bound, never as Unreachable and never as the OS-length SYN wait.
     #[tokio::test]
-    async fn connecting_to_a_blackhole_returns_within_the_bound_with_a_named_reason() {
+    async fn a_blackholed_connect_is_a_connect_timeout_at_exactly_the_bound() {
+        let (addr, _held, _listener) = spawn_blackhole().await;
+        let bound = std::time::Duration::from_millis(300);
         let start = std::time::Instant::now();
-        let err = RespConnection::connect_bounded("192.0.2.1:6379", std::time::Duration::from_millis(300)).await.err().expect("must be Err");
-        assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
-        assert!(matches!(err, RespError::ConnectTimeout { .. } | RespError::Unreachable { .. }), "{err:?}");
-        assert!(err.to_string().contains("192.0.2.1:6379"), "{err}");
+        let err = RespConnection::connect_bounded(&addr, bound).await.err().expect("must be Err");
+        let took = start.elapsed();
+        assert!(matches!(&err, RespError::ConnectTimeout { addr: a, after } if *a == addr && *after == bound), "{err:?}");
+        assert!(took >= bound && took < bound + std::time::Duration::from_secs(2), "took {took:?} for a {bound:?} bound");
+        assert!(err.to_string().contains(&addr) && err.to_string().contains("no connection within"), "{err}");
+    }
+
+    /// Slow but answering, inside the bound (gap 2): the reply arrives after 200 ms, the bound is 1 s: success.
+    #[tokio::test]
+    async fn a_slow_answer_inside_the_bound_succeeds() {
+        let addr = spawn_slow(std::time::Duration::from_millis(200)).await;
+        let mut conn = RespConnection::connect_bounded(&addr, T).await.expect("connect");
+        let start = std::time::Instant::now();
+        assert_eq!(conn.command(&[b"PING"], T).await.expect("a slow answer inside the bound is an answer"), RespReply::Simple("PONG".into()));
+        assert!(start.elapsed() >= std::time::Duration::from_millis(200), "the answer really was slow");
+    }
+
+    /// Slow past the bound (gaps 2 and 3): the reply would arrive after 1 s, the bound is 100 ms. It is refused AND named
+    /// a timeout (`RespError::Timeout`), not a protocol fault: nothing malformed was received.
+    #[tokio::test]
+    async fn a_slow_answer_past_the_bound_is_refused_and_named_a_timeout() {
+        let addr = spawn_slow(T).await;
+        let mut conn = RespConnection::connect_bounded(&addr, T).await.expect("connect");
+        let bound = std::time::Duration::from_millis(100);
+        let start = std::time::Instant::now();
+        let err = conn.command(&[b"PING"], bound).await.expect_err("must refuse");
+        assert!(start.elapsed() < std::time::Duration::from_millis(900), "gave up at the bound, not at the answer: {:?}", start.elapsed());
+        assert!(matches!(&err, RespError::Timeout { after } if *after == bound), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains("timed out") && msg.contains("100ms"), "{msg}");
+        assert!(!msg.contains("malformed") && !msg.to_lowercase().contains("protocol"), "a timeout must not read as a protocol bug: {msg}");
     }
 
     /// HAPPY PATH: a listening server connects within the bound.
