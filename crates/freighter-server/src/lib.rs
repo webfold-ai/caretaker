@@ -392,6 +392,7 @@ mod oci_blob_backend_config_tests {
             blob_backend: BlobBackendKind::Iotadb,
             iotadb_blob_url: Some("http://127.0.0.1:9000".to_owned()),
             iotadb_blob_key_file: Some("/etc/x/blob.key".into()),
+            ..OciConfig::default()
         }
     }
 

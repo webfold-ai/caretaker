@@ -495,6 +495,7 @@ async fn open_registry_for_follows_service_oci_blob_backend() {
         blob_backend: BlobBackendKind::Iotadb,
         iotadb_blob_url: Some(running.url.clone()),
         iotadb_blob_key_file: Some(key_file.clone()),
+        ..OciConfig::default()
     };
     let registry = oci::open_registry_for(&iota, iota.data_dir.as_deref().unwrap()).expect("open over the face");
     assert_eq!(push(registry).await, StatusCode::CREATED);
