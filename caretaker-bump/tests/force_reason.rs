@@ -109,4 +109,6 @@ fn the_bin_names_its_signer_and_says_when_it_cannot_be_verified() {
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success(), "{out}\n{}", String::from_utf8_lossy(&o.stderr));
     assert!(out.contains("signed by ed25519:") && out.contains("CANNOT be verified"), "{out}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("warning: evidence:") && err.contains("CANNOT be verified"), "{err}");
 }

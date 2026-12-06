@@ -775,6 +775,7 @@ fn evidence_signed_by_a_configured_key_verifies_end_to_end() {
     let out = stdout(&o);
     assert!(out.contains("signed by ed25519:"), "the receipt must name the key:\n{out}");
     assert!(!out.contains("CANNOT"), "a stable key must not claim it is unverifiable:\n{out}");
+    assert!(!stderr(&o).contains("warning: evidence"), "verifiable evidence needs no warning:\n{}", stderr(&o));
 
     // The chain actually checks: publish the public half, verify the committed log against it.
     let trust = keys.path().join("trusted");
@@ -799,6 +800,9 @@ fn evidence_from_a_throwaway_key_says_so_and_does_not_verify_against_anything() 
     let out = stdout(&o);
     assert!(out.contains("CANNOT be verified"), "the receipt must say the evidence is unverifiable:\n{out}");
     assert!(out.contains("not kept"), "{out}");
+    // Committed evidence signed by a throwaway key still gets a warning on stderr: it looks like an
+    // audit trail and is not one.
+    assert!(stderr(&o).contains("warning: evidence:") && stderr(&o).contains("CANNOT be verified"), "{}", stderr(&o));
     assert!(out.contains("CARETAKERS_BUMP_SIGNING_KEY_FILE"), "it must say how to fix it:\n{out}");
 
     // And it really does not verify, against a key an operator might have registered.
@@ -828,4 +832,108 @@ fn a_signing_key_file_that_cannot_be_used_stops_the_bump_instead_of_falling_back
         assert!(!err.contains("this is not a seed"), "the error must not echo the key file: {err}");
         assert_eq!(state(p), before, "a refused bump changed the checkout");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rollback honesty: what was actually changed, and the two documented limits.
+// ---------------------------------------------------------------------------------------------
+
+fn set_read_only(p: &Path) {
+    let mut perm = std::fs::metadata(p).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(p, perm).unwrap();
+}
+
+/// Running as root ignores file modes; the rows that need a read-only file cannot be built then.
+fn modes_are_enforced(dir: &Path) -> bool {
+    let probe = dir.join(".mode-probe");
+    std::fs::write(&probe, "x").unwrap();
+    set_read_only(&probe);
+    let enforced = std::fs::write(&probe, "y").is_err();
+    let _ = std::fs::remove_file(&probe);
+    enforced
+}
+
+#[test]
+fn a_read_only_manifest_failing_the_write_reports_that_nothing_changed_not_a_failed_rollback() {
+    let d = bump_fixture();
+    let p = d.path();
+    if !modes_are_enforced(p) {
+        return;
+    }
+    let gnupg = tempfile::tempdir().unwrap();
+    set_read_only(&p.join("Cargo.toml"));
+    let before = state(p);
+
+    let o = bump_real(p, &["--no-sign"], gnupg.path());
+    assert!(!o.status.success(), "{}", stdout(&o));
+    let err = stderr(&o);
+    assert!(err.contains("bump failed at step `write Cargo.toml`"), "{err}");
+    assert!(err.contains("no file had changed"), "the error must say nothing changed:\n{err}");
+    assert!(!err.contains("ROLLBACK FAILED"), "nothing changed, so there was no rollback to fail:\n{err}");
+    assert_eq!(state(p), before);
+}
+
+#[test]
+fn a_read_only_changelog_restores_what_the_bump_had_already_written_and_not_the_changelog() {
+    let d = bump_fixture();
+    let p = d.path();
+    if !modes_are_enforced(p) {
+        return;
+    }
+    let gnupg = tempfile::tempdir().unwrap();
+    set_read_only(&p.join("CHANGELOG.md"));
+    let before = state(p);
+
+    let o = bump_real(p, &["--no-sign"], gnupg.path());
+    assert!(!o.status.success(), "{}", stdout(&o));
+    let err = stderr(&o);
+    assert!(err.contains("bump failed at step `write CHANGELOG.md`"), "{err}");
+    assert!(!err.contains("ROLLBACK FAILED"), "{err}");
+    let restored = &err[err.find("restored").expect("the manifest had been rewritten, so something was restored")..];
+    assert!(restored.contains("Cargo.toml"), "{err}");
+    assert!(!restored.contains("CHANGELOG"), "the changelog never changed and must not be listed as restored:\n{err}");
+    assert_eq!(state(p), before);
+}
+
+/// DOCUMENTED LIMIT (a): rollback un-stages the user's own staged edits to the files it manages.
+/// Their content is intact; only the index state goes back to "modified, not staged".
+#[test]
+fn rollback_unstages_the_users_own_staged_edit_but_keeps_its_content() {
+    let d = bump_fixture();
+    let p = d.path();
+    let gnupg = tempfile::tempdir().unwrap();
+    put(p, "CHANGELOG.md", "# Changelog\n\nstaged edit\n");
+    git(p, &["add", "CHANGELOG.md"]);
+    put(p, "CHANGELOG.md", "# Changelog\n\nstaged edit\n\nunstaged edit on top\n");
+    let content = read(p, "CHANGELOG.md");
+    assert!(git(p, &["status", "--porcelain"]).contains("MM CHANGELOG.md"));
+    let (head, tags) = (git(p, &["rev-parse", "HEAD"]), git(p, &["tag", "-l"]));
+
+    // Signed with no key: the commit is made, then the tag fails, and everything is rolled back.
+    let o = bump_real(p, &[], gnupg.path());
+    assert!(!o.status.success(), "{}", stdout(&o));
+    assert!(stderr(&o).contains("bump failed at step `tag`"), "{}", stderr(&o));
+
+    assert_eq!(read(p, "CHANGELOG.md"), content, "the user's edit must survive the rollback");
+    assert_eq!((git(p, &["rev-parse", "HEAD"]), git(p, &["tag", "-l"])), (head, tags));
+    let status = git(p, &["status", "--porcelain"]);
+    assert!(status.contains(" M CHANGELOG.md") && !status.contains("MM CHANGELOG.md"), "expected ' M' after rollback:\n{status}");
+}
+
+/// DOCUMENTED LIMIT (b): an `evidence.jsonl` that is a directory fails the whole bump before any write.
+#[test]
+fn an_evidence_path_that_is_a_directory_fails_the_bump_before_any_write() {
+    let d = bump_fixture();
+    let p = d.path();
+    let gnupg = tempfile::tempdir().unwrap();
+    std::fs::create_dir(p.join("evidence.jsonl")).unwrap();
+    std::fs::write(p.join("evidence.jsonl").join("keep"), "x").unwrap();
+    let before = state(p);
+
+    let o = bump_real(p, &["--no-sign"], gnupg.path());
+    assert!(!o.status.success(), "{}", stdout(&o));
+    assert!(stderr(&o).contains("evidence.jsonl"), "the error must name the path:\n{}", stderr(&o));
+    assert_eq!(state(p), before);
+    assert!(p.join("evidence.jsonl").join("keep").is_file());
 }

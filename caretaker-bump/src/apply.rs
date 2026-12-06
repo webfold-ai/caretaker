@@ -65,6 +65,13 @@ pub struct ApplyRequest<'a> {
     pub signing_key_file: Option<&'a Path>,
 }
 
+/// What `Snapshot::restore` did: files it put back, and files it could not.
+#[derive(Debug, Default)]
+struct RestoreReport {
+    restored: Vec<String>,
+    failed: Vec<String>,
+}
+
 /// The bytes of every file `apply` may write, taken before it writes anything. `None` means the
 /// file did not exist, so restoring removes it.
 struct Snapshot {
@@ -90,23 +97,34 @@ impl Snapshot {
         Ok(Self { files })
     }
 
-    /// Put every file back. Returns the files that could not be.
-    fn restore(&self) -> Vec<String> {
-        let mut failed = Vec::new();
+    /// Put back every file that no longer holds what the snapshot found, and only those: a file
+    /// whose bytes are already identical is left alone. Rewriting it would be pointless, and for a
+    /// read-only file it would fail and report a "failed rollback" although nothing had changed.
+    fn restore(&self) -> RestoreReport {
+        let mut report = RestoreReport::default();
         for (path, bytes) in &self.files {
+            let unchanged = match std::fs::read(path) {
+                Ok(b) => bytes.as_ref() == Some(&b),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => bytes.is_none(),
+                // A directory where a file was is not ours to touch.
+                Err(_) if path.is_dir() => true,
+                // Unreadable for any other reason: not known to be unchanged, so try to put it back.
+                Err(_) => false,
+            };
+            if unchanged {
+                continue;
+            }
             let r = match bytes {
                 Some(b) => std::fs::write(path, b),
-                None if path.is_dir() => Ok(()),
-                None => match std::fs::remove_file(path) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    other => other,
-                },
+                None => std::fs::remove_file(path),
             };
-            if let Err(e) = r {
-                failed.push(format!("{} ({e})", path.display()));
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            match r {
+                Ok(()) => report.restored.push(name),
+                Err(e) => report.failed.push(format!("{} ({e})", path.display())),
             }
         }
-        failed
+        report
     }
 
     /// Put one file back as the snapshot found it (removing it if it did not exist). Best-effort.
@@ -117,15 +135,6 @@ impl Snapshot {
                 None => std::fs::remove_file(path),
             };
         }
-    }
-
-    fn names(&self) -> String {
-        self.files
-            .iter()
-            .filter(|(_, b)| b.is_some())
-            .map(|(p, _)| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))
-            .collect::<Vec<_>>()
-            .join(", ")
     }
 }
 
@@ -169,15 +178,21 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
             if let Err(e) = undo_git(&req, &orig_head, &snapshot, committed) {
                 notes.push(format!("could not undo the git changes: {e}"));
             }
-            let failed = snapshot.restore();
-            if failed.is_empty() && notes.is_empty() {
+            let report = snapshot.restore();
+            notes.extend(report.failed);
+            if notes.is_empty() {
+                let restored = if report.restored.is_empty() {
+                    // E.g. the failing step was the write itself, so the file never changed.
+                    "no file had changed, so there was nothing to roll back".to_owned()
+                } else {
+                    format!("restored {} byte-identically", report.restored.join(", "))
+                };
                 Err(ApplyError::RolledBack {
                     step,
                     cause: cause.to_string(),
-                    restored: format!("restored {} byte-identically", snapshot.names()),
+                    restored,
                 })
             } else {
-                notes.extend(failed);
                 Err(ApplyError::RestoreFailed {
                     step,
                     cause: cause.to_string(),
@@ -658,6 +673,9 @@ mod evidence_receipt_tests {
     use super::*;
     use crate::version::{BumpKind, SemVer};
 
+    /// The evidence sink is process-global; tests that install it must not run at the same time.
+    static SINK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn request<'a>(root: &'a Path, plan: BumpPlan) -> ApplyRequest<'a> {
         ApplyRequest {
             repo_root: root,
@@ -686,6 +704,7 @@ mod evidence_receipt_tests {
 
     #[test]
     fn evidence_that_cannot_be_written_is_an_error_not_silence() {
+        let _g = SINK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().unwrap();
         let req = request(tmp.path(), plan());
         let snap = Snapshot::take(&[]).unwrap();
@@ -696,6 +715,7 @@ mod evidence_receipt_tests {
 
     #[test]
     fn evidence_that_is_written_grows_the_file() {
+        let _g = SINK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("evidence.jsonl");
         let req = request(tmp.path(), plan());
@@ -762,5 +782,72 @@ mod evidence_receipt_tests {
         std::fs::write(&key, "not a seed").unwrap();
         let err = select_signer(Some(&key)).unwrap_err();
         assert!(err.contains("64 hex") && !err.contains("not a seed"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    /// Running as root ignores file modes, so a read-only file cannot be made here.
+    fn can_make_read_only(dir: &Path) -> bool {
+        let p = dir.join("probe");
+        std::fs::write(&p, "x").unwrap();
+        let mut perm = std::fs::metadata(&p).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(&p, perm).unwrap();
+        std::fs::write(&p, "y").is_err()
+    }
+
+    fn read_only(p: &Path) {
+        let mut perm = std::fs::metadata(p).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(p, perm).unwrap();
+    }
+
+    #[test]
+    fn an_unchanged_read_only_file_is_left_alone_not_reported_as_a_failed_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        if !can_make_read_only(tmp.path()) {
+            return;
+        }
+        let f = tmp.path().join("Cargo.toml");
+        std::fs::write(&f, "[package]\n").unwrap();
+        let snap = Snapshot::take(&[&f]).unwrap();
+        read_only(&f);
+        let r = snap.restore();
+        assert!(r.restored.is_empty() && r.failed.is_empty(), "{r:?}");
+    }
+
+    #[test]
+    fn only_files_that_differ_are_restored_and_a_created_file_is_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, c) = (tmp.path().join("a"), tmp.path().join("b"), tmp.path().join("c"));
+        std::fs::write(&a, "one").unwrap();
+        std::fs::write(&b, "two").unwrap();
+        let snap = Snapshot::take(&[&a, &b, &c]).unwrap();
+        std::fs::write(&a, "CHANGED").unwrap();
+        std::fs::write(&c, "created by the bump").unwrap();
+        let r = snap.restore();
+        assert_eq!(r.restored, vec!["a".to_owned(), "c".to_owned()], "{r:?}");
+        assert!(r.failed.is_empty());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "two");
+        assert!(!c.exists());
+    }
+
+    #[test]
+    fn a_file_that_changed_and_cannot_be_written_back_is_a_real_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        if !can_make_read_only(tmp.path()) {
+            return;
+        }
+        let f = tmp.path().join("f");
+        std::fs::write(&f, "original").unwrap();
+        let snap = Snapshot::take(&[&f]).unwrap();
+        std::fs::write(&f, "changed").unwrap();
+        read_only(&f);
+        let r = snap.restore();
+        assert!(r.restored.is_empty() && r.failed.len() == 1, "{r:?}");
     }
 }

@@ -153,7 +153,7 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         a.package, outcome.from, outcome.to, outcome.tag
     );
     println!("{}", outcome.evidence.describe());
-    if !outcome.evidence.is_committed() {
+    if !outcome.evidence.is_verifiable() {
         eprintln!("warning: {}", outcome.evidence.describe());
     }
     Ok(())
