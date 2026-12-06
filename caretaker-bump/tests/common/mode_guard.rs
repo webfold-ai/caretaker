@@ -18,6 +18,10 @@ use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+/// Test-only: set to anything but empty or `0` to make the guard behave as if modes are NOT enforced,
+/// whoever runs it. Used by the child-process row to exercise the skip and fail paths as a normal user.
+pub const FORCE_ENV: &str = "CARETAKER_TEST_FORCE_MODES_UNENFORCED";
+
 /// Set to anything but empty or `0` to turn a skip into a failure.
 pub const REQUIRE_ENV: &str = "CARETAKER_REQUIRE_MODE_ROWS";
 
@@ -73,7 +77,9 @@ pub fn skip_line(test: &str, why: &str) -> String {
 /// run requires these rows.
 pub fn require_enforced_modes(dir: &Path, test: &str) -> bool {
     let require = std::env::var_os(REQUIRE_ENV).is_some_and(|v| !v.is_empty() && v != "0");
-    match mode_guard(modes_are_enforced(dir), current_uid(), require) {
+    let forced = std::env::var_os(FORCE_ENV).is_some_and(|v| !v.is_empty() && v != "0");
+    let enforced = !forced && modes_are_enforced(dir);
+    match mode_guard(enforced, current_uid(), require) {
         ModeGuard::Run => true,
         ModeGuard::Skip(why) => {
             // Direct to the real stderr: `eprintln!` would be captured and hidden for a passing row.
@@ -121,5 +127,76 @@ pub fn row_the_mode_probe_agrees_with_the_effective_uid() {
     match current_uid() {
         Some(uid) => assert_eq!(enforced, uid != 0, "uid {uid}: probe says enforced={enforced}"),
         None => eprintln!("cannot read the effective uid here; probe says enforced={enforced}"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The guard's SIDE EFFECTS, as a child process.
+//
+// The rows above test the guard's *decision* as a pure function. What actually protects a root CI
+// run is two side effects of `require_enforced_modes`: it writes the SKIPPED line to the real
+// stderr, and it panics when the run requires the rows. Neither is visible to a pure test, and each
+// can be deleted while the suite stays green (remove the `writeln!`; or replace the env read with
+// `false`). So this row runs a mode-dependent row in a CHILD copy of this very test binary, with the
+// decision forced to "not enforced" (`FORCE_ENV`), and checks what the child really did.
+// ---------------------------------------------------------------------------------------------
+
+/// Run `child_row` (a full libtest name, e.g. `apply::shared_rows::…` or a bare integration name) in a
+/// child copy of this test binary. `--exact` and one thread, so exactly that row runs.
+fn run_child(child_row: &str, force: bool, require: Option<&str>) -> std::process::Output {
+    let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+    c.args([child_row, "--exact", "--test-threads=1"]);
+    c.env_remove(REQUIRE_ENV).env_remove(FORCE_ENV);
+    if force {
+        c.env(FORCE_ENV, "1");
+    }
+    if let Some(v) = require {
+        c.env(REQUIRE_ENV, v);
+    }
+    c.output().unwrap()
+}
+
+pub fn row_the_guard_really_prints_skipped_and_really_fails_when_required(child_row: &str) {
+    let bare = child_row.rsplit("::").next().unwrap();
+    let text = |o: &std::process::Output| {
+        format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    };
+
+    // 1. Forced unenforced, not required: the row passes AND says it skipped, on the real stderr.
+    let o = run_child(child_row, true, None);
+    let all = text(&o);
+    assert!(o.status.success(), "a forced skip must not fail the run:\n{all}");
+    assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"), "the child must have run exactly that row:\n{all}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains(&format!("SKIPPED {bare}: file modes not enforced for uid"))
+            && err.contains("mode-dependent rows skipped"),
+        "a skipped row must print its SKIPPED line to stderr (a hollow green is silent):\n{all}"
+    );
+
+    // 2. Forced unenforced AND required: the same row must FAIL, naming why, not pass hollow.
+    let o = run_child(child_row, true, Some("1"));
+    let all = text(&o);
+    assert!(!o.status.success(), "with {REQUIRE_ENV}=1 a skip must fail the run:\n{all}");
+    assert!(
+        all.contains(&format!("{REQUIRE_ENV} is set, so skipping is a failure")) && all.contains("file modes not enforced"),
+        "the failure must say why:\n{all}"
+    );
+
+    // 3. `0` and empty mean "not required": still a skip, still visible.
+    for v in ["0", ""] {
+        let o = run_child(child_row, true, Some(v));
+        assert!(o.status.success(), "{REQUIRE_ENV}={v:?} must not require the rows:\n{}", text(&o));
+        assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("SKIPPED {bare}")), "{}", text(&o));
+    }
+
+    // 4. Negative control: not forced, and not root, the row RUNS and prints no skip. (As uid 0 it would
+    //    legitimately skip, so this is only checkable for a non-root user.)
+    if current_uid() != Some(0) {
+        let o = run_child(child_row, false, None);
+        let all = text(&o);
+        assert!(o.status.success(), "{all}");
+        assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{all}");
+        assert!(!String::from_utf8_lossy(&o.stderr).contains("SKIPPED"), "a row that ran must not claim a skip:\n{all}");
     }
 }

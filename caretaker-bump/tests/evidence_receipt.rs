@@ -8,6 +8,8 @@
 mod mode_guard;
 #[path = "common/receipt_rows.rs"]
 mod receipt_rows;
+#[path = "common/row_coverage.rs"]
+mod row_coverage;
 
 #[test]
 fn evidence_that_could_not_be_written_has_no_signer_no_key_id_and_no_verify_instruction() {
@@ -32,4 +34,21 @@ fn when_a_run_requires_the_mode_rows_a_skip_is_a_failure_not_a_green() {
 #[test]
 fn the_mode_probe_agrees_with_the_effective_uid() {
     mode_guard::row_the_mode_probe_agrees_with_the_effective_uid();
+}
+
+#[test]
+fn the_guard_really_prints_skipped_and_really_fails_when_required() {
+    mode_guard::row_the_guard_really_prints_skipped_and_really_fails_when_required(
+        "evidence_that_could_not_be_written_has_no_signer_no_key_id_and_no_verify_instruction",
+    );
+}
+
+#[test]
+fn every_shared_row_has_a_wrapper_in_both_places() {
+    row_coverage::row_every_shared_row_has_a_wrapper_in_both_places();
+}
+
+#[test]
+fn the_row_scanner_finds_definitions_and_calls() {
+    row_coverage::row_the_row_scanner_finds_definitions_and_calls();
 }

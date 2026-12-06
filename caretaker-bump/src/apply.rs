@@ -819,12 +819,16 @@ mod mode_guard;
 #[path = "../tests/common/receipt_rows.rs"]
 mod receipt_rows;
 
+#[cfg(test)]
+#[path = "../tests/common/row_coverage.rs"]
+mod row_coverage;
+
 /// The shared rows as unit tests. CI runs `cargo test --workspace --lib`, which runs these and does
 /// NOT run `tests/evidence_receipt.rs`; the bodies are the same code (see `tests/common/`), so the
 /// `--lib` run covers the receipt's signer and the mode guard, not only the integration run.
 #[cfg(test)]
 mod shared_rows {
-    use super::{mode_guard, receipt_rows};
+    use super::{mode_guard, receipt_rows, row_coverage};
 
     #[test]
     fn evidence_that_could_not_be_written_has_no_signer_no_key_id_and_no_verify_instruction() {
@@ -849,6 +853,23 @@ mod shared_rows {
     #[test]
     fn the_mode_probe_agrees_with_the_effective_uid() {
         mode_guard::row_the_mode_probe_agrees_with_the_effective_uid();
+    }
+
+    #[test]
+    fn the_guard_really_prints_skipped_and_really_fails_when_required() {
+        mode_guard::row_the_guard_really_prints_skipped_and_really_fails_when_required(
+            "apply::shared_rows::evidence_that_could_not_be_written_has_no_signer_no_key_id_and_no_verify_instruction",
+        );
+    }
+
+    #[test]
+    fn every_shared_row_has_a_wrapper_in_both_places() {
+        row_coverage::row_every_shared_row_has_a_wrapper_in_both_places();
+    }
+
+    #[test]
+    fn the_row_scanner_finds_definitions_and_calls() {
+        row_coverage::row_the_row_scanner_finds_definitions_and_calls();
     }
 }
 

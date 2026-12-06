@@ -73,6 +73,8 @@ What is done about it, for the evidence receipt and the mode guard: those rows' 
 
 Mode-dependent rows (a read-only file) cannot be built as uid 0. They print `SKIPPED <row>: file modes not enforced for uid 0: mode-dependent rows skipped` and, with `CARETAKER_REQUIRE_MODE_ROWS=1`, fail instead of passing hollow.
 
+Two rows guard those controls themselves, so they cannot rot into a hollow green. `the_guard_really_prints_skipped_and_really_fails_when_required` re-runs a mode-dependent row in a child copy of the test binary with the decision forced to "not enforced" (`CARETAKER_TEST_FORCE_MODES_UNENFORCED`) and checks the child's real stderr and exit status, with and without `CARETAKER_REQUIRE_MODE_ROWS`: delete the `SKIPPED` line, or the env read, and it fails. `every_shared_row_has_a_wrapper_in_both_places` reads `caretaker-bump/tests/common/` and fails if any `row_` body lacks a `#[test]` wrapper in `tests/evidence_receipt.rs` or in `src/apply.rs` (the one CI's `--lib` runs), so the next row cannot be added without being run in CI. What no row can check: that the mode probe is right in a *root* job, since only a root job exercises it.
+
 ## The daily pipeline (`fleet-update`)
 
 The one thing that changes the fleet without a person: CronJob `fleet-update` in namespace `caretaker`,
