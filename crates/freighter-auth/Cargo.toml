@@ -52,7 +52,3 @@ freighter-auth = { path = ".", features = ["ory-testkit"] }
 
 [lints]
 workspace = true
-
-[[example]]
-name = "ory_stub_issuer"
-required-features = ["ory-testkit"]

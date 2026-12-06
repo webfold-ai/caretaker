@@ -3,7 +3,7 @@
 Use the deployment repository's locked Crane toolchain to import `package.nix`
 with `pkgs.callPackage ./package.nix { inherit craneLib; }`. Import `module.nix` into the managed NixOS deployment and
 set `services.webfold-freighter.package` to that result. The selected backends
-use the filesystem index and our own authentication (`ory-auth-backend`: Bearer tokens from auth.webfold.ai, verified against its JWKS). Publishing needs a token whose subject is in `auth_publish_subjects`.
+match the existing image's filesystem index and Cloudflare authentication. Publishing uses the existing backend’s scoped CI service identity.
 
 Set `credentialUnit` and `credentialFile` to the enrolled configuration
 producer and its protected runtime output. The rendered YAML is a systemd

@@ -1,6 +1,7 @@
-//! What we ship authenticates with our own stack: no build recipe, deploy script, sample config or document we ship selects or
-//! describes the upstream Cloudflare Access backend as a path to use. The `cloudflare-auth-backend` feature remains in the tree as
-//! upstream carry-over and is selectable only by someone who asks for it by name.
+//! What we ship authenticates with our own stack: no build recipe or sample config in this repository selects the upstream Cloudflare
+//! Access backend, and the two documents that describe authentication name it only as upstream carry-over. The `cloudflare-auth-backend`
+//! feature remains in the tree and is selectable only by someone who asks for it by name.
+//! (Deployment material lives in the deployment repository, not here.)
 
 use std::path::{Path, PathBuf};
 
@@ -24,13 +25,10 @@ fn files_under(rel: &str, out: &mut Vec<String>) {
     }
 }
 
-/// Every build recipe, deploy script and sample config we ship (not evidence receipts, not the lock files).
+/// Every build recipe and sample config in this repository (not the lock files).
 fn shipped() -> Vec<String> {
     let mut all = vec!["docker/Dockerfile".to_owned(), "docker/config.yaml".to_owned(), "nix/package.nix".to_owned()];
-    for dir in ["nix", "configs"] {
-        files_under(dir, &mut all);
-    }
-    all.retain(|f| !f.ends_with("flake.lock"));
+    files_under("configs", &mut all);
     all
 }
 
@@ -49,8 +47,6 @@ fn no_shipped_recipe_or_config_selects_the_cloudflare_backend() {
 fn the_packages_we_build_select_our_backend() {
     assert!(read("nix/package.nix").contains("ory-auth-backend"));
     assert!(read("docker/Dockerfile").contains("ory-auth-backend"));
-    // the deploy flake's module package is package.nix; its only override is the self-minted proof variant
-    assert!(read("nix/deploy/flake.nix").contains("freighter-proof"));
 }
 
 #[test]

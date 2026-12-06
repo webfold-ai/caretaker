@@ -1,5 +1,5 @@
 #!/bin/bash
-# STAGING PROOF with SELF-MINTED AUTH (filesystem-auth-backend). This is NOT the production auth path (auth.webfold.ai) and proves
+# STAGING PROOF with SELF-MINTED AUTH (filesystem-auth-backend). This is NOT the production Cloudflare Access path and proves
 # nothing about it. It refuses to run against a production-promoted or unclassified configuration.
 #
 # Runs as root on the host that runs the registry (systemd, no Nix needed). Expected layout (every path/name is overridable):
@@ -18,7 +18,7 @@ umask 077
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
 die() { echo "refusing/aborting: $*" >&2; exit 2; }
-[ "${FREIGHTER_PROOF_SELF_MINTED_AUTH:-}" = yes ] || die "set FREIGHTER_PROOF_SELF_MINTED_AUTH=yes (self-minted auth, not the production auth path (auth.webfold.ai))"
+[ "${FREIGHTER_PROOF_SELF_MINTED_AUTH:-}" = yes ] || die "set FREIGHTER_PROOF_SELF_MINTED_AUTH=yes (self-minted auth, not the Cloudflare Access path)"
 : "${PROOF_BIN:?}" "${PLAIN_BIN:?}"
 UNIT=${FREIGHTER_UNIT:-webfold-freighter}; PROD_UNIT=${FREIGHTER_PROD_UNIT:-freighter-production}; CRED_UNIT=${FREIGHTER_CRED_UNIT:-freighter-credential}
 S3_UNIT=${FREIGHTER_S3_UNIT:-}
@@ -120,13 +120,13 @@ dropin "$UNIT" "$PROOF_BIN"; systemctl daemon-reload; systemctl restart "$UNIT";
 [ "$(dl)" = 200 ] && ok "download after rolling forward: $(dlsize)" || bad "download after rolling forward"
 
 rm -f "$HS" "$HP" "$CARGO_HOME/credentials.toml"
-# ---- restore the module configuration (placeholder Ory values) and drop the proof drop-ins ----
+# ---- restore the module configuration (placeholder Cloudflare Access values) and drop the proof drop-ins ----
 systemctl stop "$PROD_UNIT"
 rm -rf "/etc/systemd/system/$UNIT.service.d" "/etc/systemd/system/$PROD_UNIT.service.d"
 render_placeholder_cfg "$CFG_S" $PORT_S $MET_S "$STAGING_STATE" "$BUCKET_S" staging
 render_placeholder_cfg "$CFG_P" $PORT_P $MET_P "$PROD_STATE" "$BUCKET_P" production
 systemctl daemon-reload; systemctl restart "$CRED_UNIT"; systemctl restart "$UNIT"; sleep 4; up "$UNIT"
-rb "$UNIT" "restored to the module package with placeholder Ory config"
+rb "$UNIT" "restored to the module package with placeholder Cloudflare Access config"
 [ "$(classify_cfg "$CFG_S" staging)" = placeholder ] && [ "$(classify_cfg "$CFG_P" production)" = placeholder ] && ok "both configs classify as placeholder again" || bad "restore"
-[ $fail -eq 0 ] && echo "PROOF PASSED (self-minted auth; not the production auth path (auth.webfold.ai))" || echo "PROOF FAILED"
+[ $fail -eq 0 ] && echo "PROOF PASSED (self-minted auth; not the Cloudflare Access path)" || echo "PROOF FAILED"
 exit $fail
