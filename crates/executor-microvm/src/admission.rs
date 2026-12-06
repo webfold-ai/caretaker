@@ -646,12 +646,48 @@ mod resilience_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let held = a.lock_ledger().await.expect("first lock");
         let start = Instant::now();
-        let err = a.admit(VmClass::Build, "j1").await.unwrap_err();
+        // the outer timeout makes a never-give-up lock wait FAIL here instead of hanging the suite
+        let err = tokio::time::timeout(Duration::from_secs(5), a.admit(VmClass::Build, "j1")).await.expect("admit must give up on its own, not hang").unwrap_err();
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(err, AdmissionError::LockTimeout { path: dir.join(".lock"), waited: Duration::from_millis(200) });
         assert!(err.to_string().contains(".lock"), "{err}");
         drop(held);
         a.admit(VmClass::Build, "j1").await.expect("admitted once the lock is free");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Item 198 reviewer gap 4: the lock wait is pinned at BOTH ends. A 50 ms bound gives up at about 50 ms (not
+    /// instantly, not never), so a never-give-up mutant fails this row on its 2 s guard and an instant-refuse mutant
+    /// fails the floor.
+    #[tokio::test]
+    async fn the_lock_wait_gives_up_at_its_short_bound() {
+        let dir = tmp("lockbound");
+        let mut a = adm(&dir);
+        a.lock_wait = Duration::from_millis(50);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _held = a.lock_ledger().await.expect("first lock");
+        let start = Instant::now();
+        let err = tokio::time::timeout(Duration::from_secs(2), a.admit(VmClass::Build, "j1")).await.expect("gave up within 2 s, not never").unwrap_err();
+        let took = start.elapsed();
+        assert_eq!(err, AdmissionError::LockTimeout { path: dir.join(".lock"), waited: Duration::from_millis(50) });
+        assert!(took >= Duration::from_millis(50), "waited the bound before refusing: {took:?}");
+        assert!(err.to_string().contains("50ms"), "the bound is in the message: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The wait is a wait: a lock released inside the bound is taken, so admission succeeds instead of refusing.
+    #[tokio::test]
+    async fn a_lock_released_inside_the_wait_is_taken() {
+        let dir = tmp("lockfree");
+        let mut a = adm(&dir);
+        a.lock_wait = Duration::from_secs(2);
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = a.lock_ledger().await.expect("first lock");
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(held);
+        });
+        tokio::time::timeout(Duration::from_secs(5), a.admit(VmClass::Build, "j1")).await.expect("no hang").expect("admitted after the holder let go");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
