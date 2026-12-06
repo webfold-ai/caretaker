@@ -748,3 +748,84 @@ fn evidence_git_ignores_is_written_not_committed_and_named_in_the_receipt() {
     assert!(stderr(&o).contains("warning: evidence:"), "{}", stderr(&o));
     assert_eq!(git(p, &["status", "--porcelain", "-uall"]), "", "an ignored file must not show as untracked");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Who signed the evidence, and can anyone check it?
+// ---------------------------------------------------------------------------------------------
+
+const SEED_A: &str = "0000000000000000000000000000000000000000000000000000000000000007";
+const SEED_B: &str = "0000000000000000000000000000000000000000000000000000000000000008";
+
+fn write_seed(dir: &Path, name: &str, seed: &str) -> std::path::PathBuf {
+    let p = dir.join(name);
+    std::fs::write(&p, format!("{seed}\n")).unwrap();
+    p
+}
+
+#[test]
+fn evidence_signed_by_a_configured_key_verifies_end_to_end() {
+    let d = bump_fixture();
+    let p = d.path();
+    let keys = tempfile::tempdir().unwrap();
+    let gnupg = tempfile::tempdir().unwrap();
+    let seed = write_seed(keys.path(), "seed", SEED_A);
+
+    let o = bump_real(p, &["--no-sign", "--signing-key-file", seed.to_str().unwrap()], gnupg.path());
+    assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
+    let out = stdout(&o);
+    assert!(out.contains("signed by ed25519:"), "the receipt must name the key:\n{out}");
+    assert!(!out.contains("CANNOT"), "a stable key must not claim it is unverifiable:\n{out}");
+
+    // The chain actually checks: publish the public half, verify the committed log against it.
+    let trust = keys.path().join("trusted");
+    let o = ctl(&["evidence", "pubkey", "--signing-key-file", seed.to_str().unwrap(), "--keys-dir", trust.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let key_id = out.split("signed by ").nth(1).unwrap().split_whitespace().next().unwrap().to_owned();
+    assert!(trust.join(format!("{key_id}.pem")).is_file(), "pubkey must write <key id>.pem for the key the receipt named");
+    let log = p.join("evidence.jsonl");
+    let v = ctl(&["evidence", "verify", log.to_str().unwrap(), "--keys-dir", trust.to_str().unwrap()]);
+    assert!(v.status.success(), "evidence signed by a configured key must verify:\n{}\n{}", stdout(&v), stderr(&v));
+}
+
+#[test]
+fn evidence_from_a_throwaway_key_says_so_and_does_not_verify_against_anything() {
+    let d = bump_fixture();
+    let p = d.path();
+    let keys = tempfile::tempdir().unwrap();
+    let gnupg = tempfile::tempdir().unwrap();
+
+    let o = bump_real(p, &["--no-sign"], gnupg.path());
+    assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
+    let out = stdout(&o);
+    assert!(out.contains("CANNOT be verified"), "the receipt must say the evidence is unverifiable:\n{out}");
+    assert!(out.contains("not kept"), "{out}");
+    assert!(out.contains("CARETAKERS_BUMP_SIGNING_KEY_FILE"), "it must say how to fix it:\n{out}");
+
+    // And it really does not verify, against a key an operator might have registered.
+    let seed = write_seed(keys.path(), "seed", SEED_B);
+    let trust = keys.path().join("trusted");
+    assert!(ctl(&["evidence", "pubkey", "--signing-key-file", seed.to_str().unwrap(), "--keys-dir", trust.to_str().unwrap()])
+        .status
+        .success());
+    let v = ctl(&["evidence", "verify", p.join("evidence.jsonl").to_str().unwrap(), "--keys-dir", trust.to_str().unwrap()]);
+    assert!(!v.status.success(), "throwaway-key evidence must not verify:\n{}", stdout(&v));
+}
+
+#[test]
+fn a_signing_key_file_that_cannot_be_used_stops_the_bump_instead_of_falling_back() {
+    let d = bump_fixture();
+    let p = d.path();
+    let keys = tempfile::tempdir().unwrap();
+    let gnupg = tempfile::tempdir().unwrap();
+    let bad = keys.path().join("bad");
+    std::fs::write(&bad, "this is not a seed").unwrap();
+    let before = state(p);
+    for key in [bad.to_str().unwrap().to_owned(), keys.path().join("missing").to_str().unwrap().to_owned()] {
+        let o = bump_real(p, &["--no-sign", "--signing-key-file", &key], gnupg.path());
+        assert!(!o.status.success(), "{key}: must refuse, got:\n{}", stdout(&o));
+        let err = stderr(&o);
+        assert!(err.contains("bump failed at step `signer`"), "{err}");
+        assert!(!err.contains("this is not a seed"), "the error must not echo the key file: {err}");
+        assert_eq!(state(p), before, "a refused bump changed the checkout");
+    }
+}

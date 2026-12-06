@@ -90,3 +90,23 @@ fn a_forced_bump_with_a_reason_records_it_and_commits_its_evidence() {
     assert!(out.contains("evidence.jsonl") && out.contains("committed in the release commit"), "{out}");
     assert!(git(p, &["status", "--porcelain", "-uall"]).contains("?? stray.txt"));
 }
+
+#[test]
+fn no_evidence_is_refused_by_name_and_nothing_is_written() {
+    let d = fixture();
+    let before = state(d.path());
+    let o = bump(d.path(), &["--no-evidence"]);
+    assert!(!o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("--no-evidence is refused") && err.contains("evidence is not optional"), "{err}");
+    assert_eq!(state(d.path()), before, "a refused bump changed the checkout");
+}
+
+#[test]
+fn the_bin_names_its_signer_and_says_when_it_cannot_be_verified() {
+    let d = fixture();
+    let o = bump(d.path(), &[]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{out}\n{}", String::from_utf8_lossy(&o.stderr));
+    assert!(out.contains("signed by ed25519:") && out.contains("CANNOT be verified"), "{out}");
+}

@@ -208,6 +208,16 @@ enum EvidenceCmd {
         #[arg(long, env = "CARETAKERCTL_KEYS_DIR")]
         keys_dir: std::path::PathBuf,
     },
+    /// Print the public half of a signing seed file as PEM, or write it as `<key id>.pem` into
+    /// `--keys-dir`, which is the form `evidence verify` trusts. Prints only public material.
+    Pubkey {
+        /// File holding the signing seed (64 hex characters).
+        #[arg(long, env = "CARETAKERS_BUMP_SIGNING_KEY_FILE")]
+        signing_key_file: std::path::PathBuf,
+        /// Write `<key id>.pem` here instead of printing the PEM.
+        #[arg(long)]
+        keys_dir: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -550,6 +560,28 @@ fn evidence(cmd: EvidenceCmd) -> Result<()> {
             print!("{report}");
             if !report.is_clean() {
                 std::process::exit(2);
+            }
+        }
+        EvidenceCmd::Pubkey {
+            signing_key_file,
+            keys_dir,
+        } => {
+            let text = std::fs::read_to_string(&signing_key_file)
+                .with_context(|| format!("reading {}", signing_key_file.display()))?;
+            let signer = caretaker_evidence::Signer::from_seed_hex(&text)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", signing_key_file.display()))?;
+            let pem = caretaker_evidence::verify::public_key_to_pem(signer.public_key());
+            match keys_dir {
+                Some(dir) => {
+                    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+                    let path = dir.join(format!("{}.pem", signer.signing_key_id()));
+                    std::fs::write(&path, &pem).with_context(|| format!("writing {}", path.display()))?;
+                    println!("wrote {} for key {}", path.display(), signer.signing_key_id());
+                }
+                None => {
+                    eprintln!("key id: {}", signer.signing_key_id());
+                    print!("{}", String::from_utf8_lossy(&pem));
+                }
             }
         }
     }

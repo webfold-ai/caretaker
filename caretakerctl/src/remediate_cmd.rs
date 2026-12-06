@@ -80,6 +80,11 @@ pub struct BumpArgs {
     /// Create an unsigned annotated tag. Signing is the default and is never fallen back from.
     #[arg(long)]
     no_sign: bool,
+    /// File holding the evidence signing seed (64 hex characters). Without it the bump's evidence is
+    /// signed by a key generated for that bump and thrown away, and the receipt says it cannot be
+    /// verified.
+    #[arg(long, env = "CARETAKERS_BUMP_SIGNING_KEY_FILE")]
+    signing_key_file: Option<PathBuf>,
     /// Also push the commit and the tag.
     #[arg(long)]
     auto_push: bool,
@@ -140,6 +145,7 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         auto_push: a.auto_push,
         sign: !a.no_sign,
         note: note.as_deref(),
+        signing_key_file: a.signing_key_file.as_deref(),
     })
     .context("applying the bump")?;
     println!(
