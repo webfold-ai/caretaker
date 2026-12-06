@@ -26,6 +26,8 @@ pub struct Claims<'a> {
     pub sub: &'a str,
     pub exp_in: i64,
     pub nbf_in: Option<i64>,
+    /// Extra claims merged into the body: `{"scp": [..]}` (Hydra's form), `{"scp": "a b"}`, `{"scope": "a b"}`, or none.
+    pub extra: Option<serde_json::Value>,
 }
 
 fn now() -> i64 {
@@ -65,41 +67,60 @@ impl Signer {
         if let Some(nbf) = claims.nbf_in {
             body["nbf"] = (now() + nbf).into();
         }
+        if let Some(serde_json::Value::Object(extra)) = &claims.extra {
+            body.as_object_mut().expect("object").extend(extra.clone());
+        }
         jsonwebtoken::encode(&header, &body, &self.encoding).expect("sign")
     }
 }
 
-/// A loopback HTTP server that answers every request with the JWKS of `signers`.
+/// A loopback HTTP server that answers every request with one fixed body (the JWKS of `signers`, or an oversized one).
 pub struct Issuer {
     /// `http://127.0.0.1:<port>`: usable as `auth_issuer` (the backend allows plain http on loopback only).
     pub url: String,
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl Issuer {
     pub async fn start(signers: &[&Signer]) -> Self {
-        Self::start_on(signers, 0).await
+        let body = serde_json::json!({ "keys": signers.iter().map(|s| s.jwk.clone()).collect::<Vec<_>>() }).to_string();
+        Self::serve(body.into_bytes(), true).await
     }
 
-    /// Like [`Issuer::start`] on a fixed loopback port (0 = any free port).
-    pub async fn start_on(signers: &[&Signer], port: u16) -> Self {
-        let body: Arc<str> = serde_json::json!({ "keys": signers.iter().map(|s| s.jwk.clone()).collect::<Vec<_>>() }).to_string().into();
-        let listener = TcpListener::bind(("127.0.0.1", port)).await.expect("bind loopback");
+    /// An "issuer" whose JWKS body is `bytes` long (valid JSON padding). With `declare_length` false it sends no `content-length`, so
+    /// only a client that counts what it reads can notice the size.
+    pub async fn start_oversized(bytes: usize, declare_length: bool) -> Self {
+        let mut body = br#"{"keys":[],"pad":""#.to_vec();
+        body.resize(bytes.saturating_sub(2), b'a');
+        body.extend_from_slice(br#""}"#);
+        Self::serve(body, declare_length).await
+    }
+
+    /// Stop answering: the port is closed, so the next fetch fails to connect (an unreachable issuer).
+    pub async fn shutdown(&self) {
+        self.task.abort();
+        tokio::task::yield_now().await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    async fn serve(body: Vec<u8>, declare_length: bool) -> Self {
+        let body: Arc<[u8]> = body.into();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind loopback");
         let url = format!("http://{}", listener.local_addr().expect("addr"));
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else { return };
                 let body = Arc::clone(&body);
                 tokio::spawn(async move {
                     let mut buf = [0_u8; 2048];
                     let _ = stream.read(&mut buf).await;
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = stream.write_all(response.as_bytes()).await;
+                    let length = if declare_length { format!("content-length: {}\r\n", body.len()) } else { String::new() };
+                    let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n{length}connection: close\r\n\r\n");
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
                 });
             }
         });
-        Self { url }
+        Self { url, task }
     }
 }
