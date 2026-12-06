@@ -1,0 +1,30 @@
+bash: line 1: ===: command not found
+before: pid=343285
+after:  pid=343456 active=active
+=== c. after restart  2026-12-06T14:22:05Z  [unit freighter-production pid=343456, up since Sun 2026-12-06 14:21:59 UTC]
+    GET /v2/ unauthenticated: 401
+    [post-restart] GET p5/hello/manifests/<digest> -> 200; Docker-Content-Digest: sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08; body hashes to sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08 (EQUAL to the requested digest)
+    [post-restart] GET p5/hello/blobs/sha256:0ca9b7e122740e04a07d3f298a61a2864453157e57ec4b385eae5cfe767d5a6c -> 200, 182 bytes, EQUAL
+    [post-restart] GET p5/hello/blobs/sha256:39c6c6612241ee4f6aa3c69a200f185dcd1963dcb83a9ce783c89d00435b65c5 -> 200, 163 bytes, EQUAL
+    [post-restart] layer content: p5 staging hello marker
+    RESULT pull by digest after restart: PASS
+    tag v1 -> sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08 (pushed digest sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08)
+    tags/list: {"name":"p5/hello","tags":["v1"]}
+=== e. admission control  2026-12-06T14:22:05Z
+    configured service.oci keys (names only): admission_file   [proxy_file present: 0]
+    startup log: admission control and proxy cache policy={|admission|
+    policy file (/etc/freighter/p5/admission.yaml):
+        # /etc/freighter/p5/admission.yaml : allow-list for PULLS. Everything not listed is denied (default deny). No proxy_file is configured on this unit.
+        rules:
+          - name: p5-images
+            repos: ["p5/*"]
+    push to a repository the allow-list does NOT cover (p5-denied/hello) - pushes are authorised by the credential, not by the allow-list:
+    push config blob  -> 201   (sha256:0ca9b7e122740e04a07d3f298a61a2864453157e57ec4b385eae5cfe767d5a6c)
+    push layer blob   -> 201   (sha256:39c6c6612241ee4f6aa3c69a200f185dcd1963dcb83a9ce783c89d00435b65c5)
+    push manifest PUT p5-denied/hello:v1 -> 201   (sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08)
+--- pull of the unlisted repository (expect 403 DENIED):
+HTTP/1.1 403 Forbidden
+    body: {"errors":[{"code":"DENIED","message":"admission: repository \"p5-denied/hello\" is not in the allow-list (no rule matches it)"}]}
+    blob by digest from the unlisted repository: 403 ; tags/list: 403
+--- control: the allowed repository still serves the same digest: 200
+--- control: allowed-but-unknown repository (p5/nope): 404 (404 = allowed, absent; 403 = not allowed)
