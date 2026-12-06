@@ -17,6 +17,7 @@ members = [
     "crates/freighter-oci-ocync-distribution",
     "crates/freighter-oci-ocync-sync",
     "crates/freighter-oci-sync",
+    "crates/freighter-oci-iotadb-blobs",
     "crates/freighter-oci-proxy",
 ]
 default-members = ["crates/freighter"]

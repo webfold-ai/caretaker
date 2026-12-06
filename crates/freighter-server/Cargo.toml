@@ -12,7 +12,7 @@ repository.workspace = true
 
 [features]
 # The OCI Distribution surface. Default OFF at compile time and, separately, at run time (`service.oci.enabled`).
-oci = ["dep:summ-server", "dep:summ-registry", "dep:base64", "summ-server/rocksdb"]
+oci = ["dep:summ-server", "dep:summ-registry", "dep:base64", "dep:summ-storage", "dep:freighter-oci-iotadb-blobs", "summ-server/rocksdb"]
 # Test-only: also compiles the pure-Rust redb engine so the integration tests need no C++ build.
 oci-test-engine = ["oci", "summ-server/redb"]
 test_e2e = [
@@ -42,6 +42,8 @@ axum = { workspace = true, features = ["json", "query", "form", "matched-path"] 
 axum-extra = { workspace = true }
 summ-server = { package = "freighter-oci-summ-server-handlers", path = "../freighter-oci-summ-server-handlers", optional = true }
 summ-registry = { package = "freighter-oci-summ-registry", path = "../freighter-oci-summ-registry", optional = true }
+summ-storage = { package = "freighter-oci-summ-storage", path = "../freighter-oci-summ-storage", optional = true }
+freighter-oci-iotadb-blobs = { path = "../freighter-oci-iotadb-blobs", optional = true }
 base64 = { workspace = true, optional = true }
 deadpool-postgres = { workspace = true, optional = true }
 metrics = { workspace = true }
@@ -57,6 +59,8 @@ tracing-subscriber = { workspace = true, optional = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
+futures-util = { workspace = true }
+serde_yaml = { workspace = true }
 freighter-api-types = { workspace = true, features = ["client"] }
 freighter-oci-sync = { workspace = true }
 freighter-oci-proxy = { workspace = true }

@@ -2031,6 +2031,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "freighter-oci-iotadb-blobs"
+version = "2.0.1"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "freighter-oci-ocync-distribution",
+ "freighter-oci-summ-core",
+ "freighter-oci-summ-storage",
+ "futures-util",
+ "reqwest 0.13.5",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "freighter-oci-ocync-distribution"
 version = "0.9.0"
 dependencies = [
@@ -2228,6 +2247,7 @@ dependencies = [
  "freighter-auth",
  "freighter-client",
  "freighter-fs-index",
+ "freighter-oci-iotadb-blobs",
  "freighter-oci-proxy",
  "freighter-oci-summ-core",
  "freighter-oci-summ-registry",
@@ -2236,6 +2256,7 @@ dependencies = [
  "freighter-oci-sync",
  "freighter-pg-index",
  "freighter-storage",
+ "futures-util",
  "hyper 1.8.1",
  "metrics",
  "rand 0.9.5",
@@ -2243,6 +2264,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2 0.10.9",
  "tempfile",
  "tokio",

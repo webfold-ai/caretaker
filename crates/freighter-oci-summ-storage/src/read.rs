@@ -128,18 +128,42 @@ impl ResolvedRange {
 /// An open blob. Holds the file descriptor; carries the size so the caller can
 /// build `Content-Length` and `Content-Range` without a second `stat`.
 pub struct Blob {
-    file: Arc<File>,
+    kind: BlobKind,
     size: u64,
-    chunk_size: usize,
 }
+
+enum BlobKind {
+    File { file: Arc<File>, chunk_size: usize },
+    Source(Arc<dyn BlobSource>),
+}
+
+/// A blob's bytes wherever they live: the registry streams a [`Blob`] without caring whether it is a local file or an object held by a
+/// remote store. The filesystem store is the original implementation (an open file, read with `pread`); a remote backend implements this
+/// trait and hands the registry [`Blob::from_source`].
+pub trait BlobSource: Send + Sync + 'static {
+    /// The blob's full size in bytes.
+    fn size(&self) -> u64;
+
+    /// A stream of the `len` bytes starting at `start` (the caller has already clamped the range to the blob). It must end after exactly `len`
+    /// bytes or yield an error: a short body is an error, never a silent truncation.
+    fn read(&self, start: u64, len: u64) -> ByteStream;
+}
+
+/// A stream of body chunks.
+pub type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>;
 
 impl Blob {
     pub(crate) fn new(file: File, size: u64, chunk_size: usize) -> Self {
         Self {
-            file: Arc::new(file),
+            kind: BlobKind::File { file: Arc::new(file), chunk_size },
             size,
-            chunk_size,
         }
+    }
+
+    /// A blob read from `source`.
+    pub fn from_source(source: Arc<dyn BlobSource>) -> Self {
+        let size = source.size();
+        Self { kind: BlobKind::Source(source), size }
     }
 
     pub fn size(&self) -> u64 {
@@ -174,12 +198,64 @@ impl Blob {
     }
 
     fn stream_from(self, offset: u64, len: u64) -> BlobStream {
-        BlobStream {
-            file: self.file,
-            next_offset: offset,
-            end_offset: offset + len,
-            chunk_size: self.chunk_size,
-            inflight: None,
+        let inner = match self.kind {
+            BlobKind::File { file, chunk_size } => StreamKind::File(FileStream {
+                file,
+                next_offset: offset,
+                end_offset: offset + len,
+                chunk_size,
+                inflight: None,
+            }),
+            BlobKind::Source(source) => StreamKind::Source { stream: source.read(offset, len), remaining: len },
+        };
+        BlobStream { inner }
+    }
+}
+
+/// A blob body, delivered as `Bytes`: from a local file ([`FileStream`], `pread` with one read in flight ahead) or from a [`BlobSource`].
+pub struct BlobStream {
+    inner: StreamKind,
+}
+
+enum StreamKind {
+    File(FileStream),
+    Source { stream: ByteStream, remaining: u64 },
+}
+
+impl BlobStream {
+    /// Bytes this stream has yet to yield: the `Content-Length` of the response, before anything has been consumed.
+    pub fn len(&self) -> u64 {
+        match &self.inner {
+            StreamKind::File(f) => f.len(),
+            StreamKind::Source { remaining, .. } => *remaining,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl Stream for BlobStream {
+    type Item = io::Result<Bytes>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        match &mut self.get_mut().inner {
+            StreamKind::File(f) => Pin::new(f).poll_next(cx),
+            StreamKind::Source { stream, remaining } => {
+                let polled = stream.as_mut().poll_next(cx);
+                if let Poll::Ready(Some(Ok(chunk))) = &polled {
+                    *remaining = remaining.saturating_sub(chunk.len() as u64);
+                }
+                polled
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.inner {
+            StreamKind::File(f) => f.size_hint(),
+            StreamKind::Source { .. } => (0, None),
         }
     }
 }
@@ -199,7 +275,7 @@ impl Blob {
 /// descriptor is released as soon as that read returns, because the blocking
 /// task holds the only other `Arc<File>`. That is the reason to prefetch exactly
 /// one chunk and not a window of them.
-pub struct BlobStream {
+struct FileStream {
     file: Arc<File>,
     /// Next byte to issue a read for.
     next_offset: u64,
@@ -210,7 +286,7 @@ pub struct BlobStream {
     inflight: Option<(JoinHandle<io::Result<Bytes>>, u64)>,
 }
 
-impl BlobStream {
+impl FileStream {
     /// Bytes this stream has yet to yield - the `Content-Length` of the
     /// response, before anything has been consumed.
     pub fn len(&self) -> u64 {
@@ -236,7 +312,7 @@ impl BlobStream {
     }
 }
 
-impl Stream for BlobStream {
+impl Stream for FileStream {
     type Item = io::Result<Bytes>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {

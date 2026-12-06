@@ -288,3 +288,54 @@ impl BlobStore {
         }
     }
 }
+
+/// A finished upload whose content has been verified against the digest the client declared, still staged on the local disk and not yet
+/// stored anywhere. It is what a backend that keeps its blobs elsewhere takes instead of [`BlobStore::commit_upload`]'s rename: send the
+/// staged bytes to their home (the file is [`path`](Self::path), [`size`](Self::size) long), then [`discard`](Self::discard) it.
+#[derive(Debug)]
+pub struct SealedUpload {
+    path: PathBuf,
+    size: u64,
+    digest: Digest,
+}
+
+impl SealedUpload {
+    /// The staged file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Its size in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// The digest it was verified against.
+    pub fn digest(&self) -> &Digest {
+        &self.digest
+    }
+
+    /// Remove the staged file. One that is already gone is not an error.
+    pub async fn discard(self) -> Result<()> {
+        match tokio::fs::remove_file(&self.path).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(SummError::Storage(format!("discarding {}: {e}", self.path.display()))),
+        }
+    }
+}
+
+impl BlobStore {
+    /// Flush and fsync the staged upload, finalise its hash and compare it with `expected`: the first half of [`commit_upload`](Self::commit_upload),
+    /// without the rename. A mismatch is [`SummError::InvalidDigest`] and the staged file is left for [`cancel_upload`](Self::cancel_upload), as it is
+    /// by `commit_upload`.
+    pub async fn seal_upload(&self, upload: Upload, expected: &Digest) -> Result<SealedUpload> {
+        let (path, actual, size) = upload.seal().await?;
+        if actual != *expected {
+            return Err(SummError::InvalidDigest(format!(
+                "digest mismatch: client declared {expected}, content hashes to {actual}"
+            )));
+        }
+        Ok(SealedUpload { path, size, digest: actual })
+    }
+}
