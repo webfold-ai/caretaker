@@ -9,7 +9,8 @@
 #      The previous file is kept once as production.yaml.pre-p5 (mode 0600, never read by this script).
 #   2. /etc/freighter/p5/admission.yaml : the pull allow-list (no proxy_file: the proxy cache is NOT configured on this unit).
 #   3. /etc/systemd/system/freighter-production.service.d/p5-oci.conf : ExecStart of the clean P4-head oci build.
-#   4. /etc/freighter/self/tok-production-oci : a credential for the proofs, minted once through the registration window (0600; never printed).
+#   4. systemctl enable freighter-production (it was DISABLED on this guest; the script fails if it is not enabled afterwards).
+#   5. /etc/freighter/self/tok-production-oci : a credential for the proofs, minted once through the registration window (0600; never printed).
 set -u
 umask 077
 . /root/deploy/lib.sh
@@ -56,7 +57,12 @@ fi
 render false; restart
 echo "registration closed: $(code --data username=x http://127.0.0.1:3100/api/v1/crates/account) (expect 401)"
 p=$(systemctl show -p MainPID --value "$UNIT")
-echo "pid=$p exe=$(readlink /proc/$p/exe)"
+echo "pid=$p exe=$(readlink /proc/$p/exe) running-image sha256=$(sha256sum /proc/$p/exe | cut -d' ' -f1) (expect $BIN_SHA)"
+# a service that is running but not enabled works today and silently disappears at the next reboot: enable it and FAIL if it is not enabled
+systemctl enable "$UNIT" 2>&1 | sed 's/^/enable: /'
+[ "$(systemctl is-enabled "$UNIT" 2>&1)" = enabled ] || die "$UNIT is not enabled after systemctl enable ($(systemctl is-enabled "$UNIT" 2>&1)): it would not come back after a reboot"
+echo "is-enabled: $(systemctl is-enabled "$UNIT")"
+[ "$(sha256sum /proc/$p/exe | cut -d' ' -f1)" = "$BIN_SHA" ] || die "the running process is not the expected binary"
 echo "journal: $(journalctl -u "$UNIT" --since "$(systemctl show -p ActiveEnterTimestamp --value "$UNIT")" --no-pager | grep -o 'oci_enabled=[a-z]*' | tail -1)"
 echo "config class: $(classify_cfg "$CFG_P" production)"
 echo "config keys present (names only): $(grep -oE '^(  oci:|    enabled|    data_dir|    admission_file|    proxy_file|auth_path|auth_tokens_pepper)' "$CFG_P" | tr -d ' ' | tr '\n' ' ')"

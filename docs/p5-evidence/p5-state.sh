@@ -7,6 +7,8 @@ for u in webfold-freighter freighter-production; do
   echo "--- $u active=$(systemctl is-active $u) pid=$p exe=$(readlink /proc/$p/exe) since=$(systemctl show -p ActiveEnterTimestamp --value $u)"
   echo "    ExecStart: $(systemctl show -p ExecStart --value $u | grep -o 'path=[^;]*' | head -1)"
   echo "    drop-ins: $(ls /etc/systemd/system/$u.service.d 2>/dev/null | tr '\n' ' ')"
+  echo "    is-enabled: $(systemctl is-enabled $u 2>&1)   (a unit that is active but not enabled does not come back after a reboot)"
+  echo "    process binary: sha256 $(sha256sum /proc/$p/exe | cut -c1-64)  (of /proc/$p/exe, the running image)"
   echo "    unit file sha256: $(sha256sum /etc/systemd/system/$u.service | cut -c1-16)"
   echo "    oci_enabled in journal: $(journalctl -u $u --since "$(systemctl show -p ActiveEnterTimestamp --value $u)" --no-pager | grep -o 'oci_enabled=[a-z]*' | tail -1)"
 done
