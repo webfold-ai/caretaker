@@ -3,6 +3,7 @@ use axum::extract::{Path, State};
 use axum::http::header::WWW_AUTHENTICATE;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::IntoResponse;
+use freighter_auth::{AuthError, Refusal};
 use axum::routing::get;
 use axum::{Json, Router};
 use axum_extra::extract::JsonLines;
@@ -57,7 +58,7 @@ async fn get_sparse_meta(
     };
 
     if state.config.auth_required {
-        let token = state.auth.token_from_headers(&headers)?.ok_or(StatusCode::UNAUTHORIZED)?;
+        let token = state.auth.token_from_headers(&headers)?.ok_or(AuthError::TokenRefused(Refusal::Absent))?;
         state.auth.auth_index_fetch(token, crate_name).await?;
     }
 

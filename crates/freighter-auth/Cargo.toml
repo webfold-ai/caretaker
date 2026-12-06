@@ -19,6 +19,9 @@ rustdoc-args = ["--cfg", "docsrs"]
 yes-backend = []
 fs-backend = ["dep:base64", "dep:serde_json", "dep:parking_lot", "dep:tempfile", "dep:hmac"]
 cf-backend = ["dep:jsonwebtoken", "dep:reqwest", "dep:serde_json", "dep:tokio", "dep:cookie"]
+ory-backend = ["dep:jsonwebtoken", "dep:reqwest", "dep:serde_json", "dep:tokio"]
+# Test support only: run-time generated signing keys and a loopback JWKS endpoint. Never enable in a shipped build.
+ory-testkit = ["ory-backend", "dep:aws-lc-rs", "dep:base64", "tokio/net", "tokio/io-util", "tokio/rt"]
 
 [dependencies]
 freighter-api-types = { workspace = true, features = ["ownership"] }
@@ -26,6 +29,7 @@ freighter-api-types = { workspace = true, features = ["ownership"] }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
+aws-lc-rs = { version = "1", optional = true }
 cookie = { version = "0.18.1", optional = true }
 http = "1.4.0"
 jsonwebtoken = { version = "10.3.0", optional = true, features = ["aws_lc_rs"] }
@@ -43,7 +47,8 @@ base64 = { workspace = true, optional = true }
 parking_lot = { version = "0.12.5", optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util"] }
+freighter-auth = { path = ".", features = ["ory-testkit"] }
 
 [lints]
 workspace = true

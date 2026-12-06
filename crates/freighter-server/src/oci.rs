@@ -25,7 +25,7 @@ use axum::response::Response;
 use axum::Router;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use freighter_auth::{AuthError, Resource, Verb};
+use freighter_auth::{AuthError, Refusal, Resource, Verb};
 use summ_server::app::{route, v2_routes, AppState, Endpoint};
 use summ_server::backend::{Backend, Engine};
 use summ_server::config::ServerConfig;
@@ -196,6 +196,12 @@ fn denied(error: &AuthError) -> Response {
         AuthError::Unauthorized | AuthError::InvalidCredentials => {
             oci_error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "authentication required", true)
         }
+        AuthError::TokenRefused(refusal) => oci_error(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            &format!("token refused: {}", refusal.name()),
+            true,
+        ),
         AuthError::Forbidden | AuthError::CrateNotFound => oci_error(StatusCode::FORBIDDEN, "DENIED", "requested access to the resource is denied", false),
         AuthError::Unimplemented => oci_error(StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED", "this authentication backend does not support registry access", false),
         AuthError::ServiceError(_) => oci_error(StatusCode::INTERNAL_SERVER_ERROR, "UNKNOWN", "internal error", false),
@@ -213,7 +219,7 @@ async fn check(state: &ServiceState, token: &str, target: &Target, verb: Verb) -
 async fn authorize(State(state): State<Arc<ServiceState>>, request: Request, next: Next) -> Response {
     let token = match credential(&request) {
         Ok(Some(token)) => token,
-        Ok(None) => return oci_error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "authentication required", true),
+        Ok(None) => return denied(&AuthError::TokenRefused(Refusal::Absent)),
         Err(()) => return oci_error(StatusCode::BAD_REQUEST, "UNAUTHORIZED", "malformed credential", false),
     };
     let (target, verb) = classify(request.method(), request.uri().path());

@@ -83,6 +83,7 @@ async fn publish(
             AuthError::Unauthorized => "unauthorized",
             AuthError::Forbidden => "forbidden",
             AuthError::InvalidCredentials => "invalid_credentials",
+            AuthError::TokenRefused(refusal) => refusal.name(),
             AuthError::Unimplemented => "unimplemented",
             AuthError::CrateNotFound => "crate_not_found",
             AuthError::ServiceError(_) => "service_error",

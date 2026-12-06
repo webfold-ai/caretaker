@@ -72,6 +72,8 @@ async-trait = { workspace = true }
 hyper = { workspace = true }
 tower = { workspace = true }
 tempfile.workspace = true
+freighter-auth = { workspace = true, features = ["ory-testkit"] }
+base64 = { workspace = true }
 
 [lints]
 workspace = true

@@ -26,6 +26,13 @@ mod cf_access;
 #[cfg_attr(docsrs, doc(cfg(feature = "cf-backend")))]
 pub mod cf_backend;
 
+#[cfg(feature = "ory-backend")]
+#[cfg_attr(docsrs, doc(cfg(feature = "ory-backend")))]
+pub mod ory_backend;
+
+#[cfg(feature = "ory-testkit")]
+pub mod ory_testkit;
+
 pub use error::*;
 
 /// What an operation acts on. `Repository` names an OCI repository; `Catalog` is the registry as a whole (listing, the `/v2/` ping).

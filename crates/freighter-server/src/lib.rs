@@ -11,7 +11,7 @@ use freighter_api_types::index::request::ListQuery;
 use freighter_api_types::index::response::ListAll;
 use freighter_api_types::index::IndexProvider;
 use freighter_api_types::storage::StorageProvider;
-use freighter_auth::AuthProvider;
+use freighter_auth::{AuthError, AuthProvider, Refusal};
 use metrics::{counter, histogram};
 use serde::Deserialize;
 use std::net::SocketAddr;
@@ -247,7 +247,7 @@ async fn list(
     Query(query): Query<ListQuery>,
 ) -> axum::response::Result<Json<ListAll>> {
     if state.config.auth_required {
-        let token = state.auth.token_from_headers(&headers)?.ok_or(StatusCode::UNAUTHORIZED)?;
+        let token = state.auth.token_from_headers(&headers)?.ok_or(AuthError::TokenRefused(Refusal::Absent))?;
         state.auth.auth_view_full_index(token).await?;
     }
 

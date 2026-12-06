@@ -87,7 +87,9 @@ cargo run -p freighter -- -c config.yaml
 [tracing]: https://docs.rs/tracing/latest/tracing/
 [metrics]: https://docs.rs/metrics/latest/metrics/
 
-## Login with Cloudflare access
+## Login (auth.webfold.ai)
+
+Freighter built with `ory-auth-backend` accepts a Bearer token minted by our identity service, `auth.webfold.ai` (see `docs/REGISTRY-PLAN.md`, "Authentication"). The registry config names `auth_issuer`, `auth_audience`, `auth_publish_subjects` (and optionally `auth_jwks_url`).
 
 Edit `~/.cargo/credentials.toml`, and add at the top, if `"cargo:token"` isn't there already:
 
@@ -106,14 +108,15 @@ index = "sparse+https://$hostname_of_your_instance/index/"
 replacing `$nickname_for_your_registry` with any name you like,
 and `$hostname_of_your_instance` with the actual hostname like `registry.example.net`. It has to support HTTPS.
 
-Then run:
+Then store a token from the issuer (`cargo login` reads it from standard input, so it is not on a command line):
 
 ```bash
-cloudflared access login $hostname_of_your_instance | fgrep . | cargo login --registry=$nickname_for_your_registry
+cargo login --registry=$nickname_for_your_registry   # paste the token when prompted
 ```
 
-If you're using service auth tokens, you need to obtain a JWT from `CF_Authorization` cookie instead,
-by making an HTTP request to an endpoint protected by Cloudflare Accesss. Then pipe it to the `cargo login` command above.
+For OCI clients, log in with any username and the token as the password (`docker login`, `skopeo login`, `crane auth login`).
+
+The upstream Cloudflare Access backend (`cloudflare-auth-backend`) is carried over from cloudflare/freighter and is unused here: nothing we ship selects it.
 
 ## Fork notice
 
