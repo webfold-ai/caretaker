@@ -10,7 +10,7 @@
     "code": "DRIFT001",
     "severity": "error",
     "path": "caretaker-bump/src/plan.rs",
-    "line": 267,
+    "line": 291,
     "detail": "retired name \"hashtrinity\": \"build(deps): bump hashtrinity\","
   },
   {

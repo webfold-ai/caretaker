@@ -542,8 +542,16 @@ fn a_real_bump_commits_only_what_it_changed_and_leaves_stray_files_alone() {
     let files = files_in_head(p);
     assert!(files.contains(&"Cargo.toml".to_owned()), "{files:?}");
     for f in &files {
-        assert!(["Cargo.toml", "Cargo.lock", "CHANGELOG.md"].contains(&f.as_str()), "unrelated file committed: {f} in {files:?}");
+        assert!(
+            ["Cargo.toml", "Cargo.lock", "CHANGELOG.md", "evidence.jsonl"].contains(&f.as_str()),
+            "unrelated file committed: {f} in {files:?}"
+        );
     }
+    // The bump's own evidence is deliberately in the release commit, and the receipt says so.
+    assert!(files.contains(&"evidence.jsonl".to_owned()), "the bump's evidence is not in its commit: {files:?}");
+    let out = stdout(&o);
+    assert!(out.contains("evidence: ") && out.contains("evidence.jsonl") && out.contains("committed in the release commit"), "{out}");
+    assert!(!git(p, &["status", "--porcelain", "-uall"]).contains("evidence.jsonl"), "evidence.jsonl is left untracked");
     assert!(git(p, &["rev-parse", "v0.1.1"]).len() >= 40, "the bump was not tagged");
 
     // Strays: still untracked, not staged, not removed, byte-identical.
@@ -722,4 +730,21 @@ fn merge_help_says_its_authorizer_is_a_stub() {
     let help = stdout(&ctl(&["merge", "--help"]));
     let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(flat.contains("CedarStubAuthorizer") && flat.contains("not Cedar"), "{help}");
+}
+
+#[test]
+fn evidence_git_ignores_is_written_not_committed_and_named_in_the_receipt() {
+    let d = bump_fixture();
+    let p = d.path();
+    put(p, ".gitignore", "evidence.jsonl\n");
+    git(p, &["add", ".gitignore"]);
+    git(p, &["commit", "-q", "-m", "chore: ignore evidence"]);
+    let gnupg = tempfile::tempdir().unwrap();
+    let o = bump_real(p, &["--no-sign"], gnupg.path());
+    assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
+    assert!(!files_in_head(p).contains(&"evidence.jsonl".to_owned()));
+    assert!(p.join("evidence.jsonl").is_file(), "ignored evidence should still be on disk");
+    assert!(stdout(&o).contains("written but NOT committed: git ignores it"), "{}", stdout(&o));
+    assert!(stderr(&o).contains("warning: evidence:"), "{}", stderr(&o));
+    assert_eq!(git(p, &["status", "--porcelain", "-uall"]), "", "an ignored file must not show as untracked");
 }

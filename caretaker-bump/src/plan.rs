@@ -21,6 +21,30 @@ pub struct BumpPlan {
     pub changelog: String,
 }
 
+/// Why a `--force` was refused.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ForceError {
+    #[error("--force needs --reason saying why the commits are being overridden")]
+    MissingReason,
+    #[error("--reason must say why the bump is forced; it is empty")]
+    BlankReason,
+    #[error("--reason only goes with --force")]
+    ReasonWithoutForce,
+}
+
+/// The one rule for forcing a bump, shared by `caretakers-bump apply` and `caretakerctl bump` so the
+/// two entry points cannot drift apart: a forced bump needs a non-blank reason, and a reason without
+/// a force is a mistake. Returns the line to record in the commit body (`None` when not forced).
+pub fn forced_bump_note(force: Option<&str>, reason: Option<&str>) -> Result<Option<String>, ForceError> {
+    match (force, reason.map(str::trim)) {
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(ForceError::ReasonWithoutForce),
+        (Some(_), None) => Err(ForceError::MissingReason),
+        (Some(_), Some("")) => Err(ForceError::BlankReason),
+        (Some(kind), Some(why)) => Ok(Some(format!("forced {kind} bump: {why}"))),
+    }
+}
+
 impl BumpPlan {
     /// The same plan with the bump kind chosen by the caller instead of read off the commits.
     /// `next` is recomputed from `current`; the commits and changelog draft are kept.
@@ -300,6 +324,23 @@ mod tests {
         assert_eq!(
             bump_for(&["chore(deps)!: bump x past a breaking change"]),
             BumpKind::Major
+        );
+    }
+}
+
+#[cfg(test)]
+mod force_rule_tests {
+    use super::*;
+
+    #[test]
+    fn a_forced_bump_needs_a_real_reason_and_a_reason_needs_a_force() {
+        assert_eq!(forced_bump_note(None, None), Ok(None));
+        assert_eq!(forced_bump_note(Some("major"), None), Err(ForceError::MissingReason));
+        assert_eq!(forced_bump_note(Some("major"), Some(" \t")), Err(ForceError::BlankReason));
+        assert_eq!(forced_bump_note(None, Some("why")), Err(ForceError::ReasonWithoutForce));
+        assert_eq!(
+            forced_bump_note(Some("minor"), Some("  api break  ")).unwrap().as_deref(),
+            Some("forced minor bump: api break")
         );
     }
 }

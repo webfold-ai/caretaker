@@ -21,7 +21,7 @@ use clap::{Args, ValueEnum};
 use caretaker_bump::{
     apply::{apply, ApplyRequest},
     history::commits_for_plan,
-    plan::plan_bump,
+    plan::{forced_bump_note, plan_bump},
     version::BumpKind,
 };
 use caretaker_datasource::VersionSet;
@@ -97,11 +97,7 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         let kind = BumpKind::parse_forced(s).context("--force must be none, patch, minor or major")?;
         plan = plan.with_forced_bump(kind);
     }
-    let note = match (&a.force, a.reason.as_deref().map(str::trim)) {
-        (Some(_), Some("")) => bail!("--reason must say why the bump is forced; it is empty"),
-        (Some(kind), Some(why)) => Some(format!("forced {kind} bump: {why}")),
-        _ => None,
-    };
+    let note = forced_bump_note(a.force.as_deref(), a.reason.as_deref())?;
     let bump_word = format!("{:?}", plan.bump).to_lowercase();
     if a.json {
         let out = serde_json::json!({
@@ -150,6 +146,10 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         "bumped {} {} → {} (tag {})",
         a.package, outcome.from, outcome.to, outcome.tag
     );
+    println!("{}", outcome.evidence.describe());
+    if !outcome.evidence.is_committed() {
+        eprintln!("warning: {}", outcome.evidence.describe());
+    }
     Ok(())
 }
 

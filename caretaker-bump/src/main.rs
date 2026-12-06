@@ -16,7 +16,7 @@ use serde::Serialize;
 use caretaker_bump::apply::{apply, ApplyRequest};
 use caretaker_bump::commit::ConventionalCommit;
 use caretaker_bump::history::{git_log, latest_tag, release_range};
-use caretaker_bump::plan::plan_bump;
+use caretaker_bump::plan::{forced_bump_note, plan_bump};
 use caretaker_bump::version::SemVer;
 
 #[derive(Debug, Parser)]
@@ -77,9 +77,14 @@ enum Cmd {
         #[arg(long)]
         auto_push: bool,
 
-        /// Force a specific bump kind, ignoring commits.
-        #[arg(long, value_parser = ["none", "patch", "minor", "major"])]
+        /// Force a specific bump kind, ignoring commits. Needs --reason.
+        #[arg(long, value_parser = ["none", "patch", "minor", "major"], requires = "reason")]
         force: Option<String>,
+
+        /// Why the bump is forced. Required with --force, refused without it, and recorded in the
+        /// commit body. The same rule `caretakerctl bump` applies.
+        #[arg(long, requires = "force")]
+        reason: Option<String>,
 
         /// Conventional-commit range to consider. Defaults to everything since the latest tag (or
         /// all of `HEAD` when there is no tag yet).
@@ -163,10 +168,13 @@ fn main() -> Result<()> {
         Cmd::Apply {
             auto_push,
             force,
+            reason,
             range,
             no_evidence,
         } => {
             let _ = no_evidence; // currently unused; reserved for test mode
+            // The rule is checked before anything is read or written.
+            let note = forced_bump_note(force.as_deref(), reason.as_deref())?;
             let from_version = latest_tag(&cli.repo)?;
             let range = release_range(&cli.repo, range)?;
             let log = git_log(&cli.repo, &range)?;
@@ -191,12 +199,16 @@ fn main() -> Result<()> {
                 commits: &final_plan.commits,
                 auto_push,
                 sign: !cli.no_sign,
-                note: None,
+                note: note.as_deref(),
             })?;
             println!(
                 "bumped {} {} → {} (tag {})",
                 cli.package, outcome.from, outcome.to, outcome.tag
             );
+            println!("{}", outcome.evidence.describe());
+            if !outcome.evidence.is_committed() {
+                eprintln!("warning: {}", outcome.evidence.describe());
+            }
         }
         Cmd::Tag { version, push } => {
             let v = SemVer::parse(&version)?;

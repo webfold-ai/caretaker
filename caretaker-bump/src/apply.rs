@@ -23,6 +23,11 @@
 //!   evidence file byte-identically, undoes the commit if one was made, and returns an error that
 //!   names the step that failed ([`ApplyError::RolledBack`]). If a restore itself fails, that is a
 //!   different error ([`ApplyError::RestoreFailed`]) naming the files left changed.
+//! * The bump's signed evidence event (`evidence.jsonl` in the repo root) is part of the release: when
+//!   it is written and git does not ignore it, it is committed in the release commit by explicit
+//!   pathspec, so it is in the history and cannot be lost by a clean checkout or swept into someone
+//!   else's commit. Where it went is always in [`ApplyOutcome::evidence`]; if it cannot be written
+//!   the bump still completes (an unwritable path never failed a release) but the receipt says so.
 //! * A failed *push* is not rolled back: the commit and tag are complete and local, and the error
 //!   ([`ApplyError::PushFailed`]) says so.
 
@@ -94,6 +99,16 @@ impl Snapshot {
             }
         }
         failed
+    }
+
+    /// Put one file back as the snapshot found it (removing it if it did not exist). Best-effort.
+    fn restore_one(&self, path: &Path) {
+        if let Some((_, bytes)) = self.files.iter().find(|(p, _)| p == path) {
+            let _ = match bytes {
+                Some(b) => std::fs::write(path, b),
+                None => std::fs::remove_file(path),
+            };
+        }
     }
 
     fn names(&self) -> String {
@@ -218,24 +233,25 @@ fn run_steps(
         )
     })?;
 
-    // Step 4: install an evidence sink and emit a §3.2 event.
-    if let Ok(signer) = read_or_generate_signer(evidence_path) {
-        // Best-effort; if the path isn't writable (e.g. CI), we
-        // skip evidence rather than fail the bump.
-        let _ = install_file_sink(evidence_path, signer);
-        let event = VersionBumpEvent::new(
-            req.package_name,
-            &req.plan.current.to_string(),
-            &req.plan.next.to_string(),
-            &format!("{:?}", req.plan.bump).to_lowercase(),
-            req.plan.commits.len() as u32,
-        );
-        let _ = emit_bump(&event);
-    }
+    // Step 4: the bump's evidence event. Best-effort by design (an unwritable path does not fail a
+    // release), but never silent: the outcome carries an `EvidenceReceipt` that says what happened.
+    let written = write_evidence(req, evidence_path, snapshot);
 
     // Step 5: stage and commit exactly the files this bump changed. The pathspec on `commit` is what
     // keeps anything else in the index out of the release commit.
-    let paths = changed_paths(req, lock, snapshot).map_err(|e| ("select files", e))?;
+    let mut paths = changed_paths(req, lock, snapshot).map_err(|e| ("select files", e))?;
+    let evidence = match written {
+        Err(reason) => {
+            // Leave nothing behind: the sink creates the file when it opens.
+            snapshot.restore_one(evidence_path);
+            EvidenceReceipt::NotWritten(reason)
+        }
+        Ok(()) if git_takes(req, evidence_path).map_err(|e| ("select files", e))? => {
+            paths.push(evidence_path.to_string_lossy().into_owned());
+            EvidenceReceipt::Committed(evidence_path.to_path_buf())
+        }
+        Ok(()) => EvidenceReceipt::IgnoredNotCommitted(evidence_path.to_path_buf()),
+    };
     let mut add: Vec<&str> = vec!["add", "--"];
     add.extend(paths.iter().map(String::as_str));
     git_run(req.repo_root, &add).map_err(|e| ("stage", e))?;
@@ -263,7 +279,47 @@ fn run_steps(
         to: req.plan.next,
         tag: tag.to_owned(),
         commit_sha: git_head(req.repo_root).unwrap_or_default(),
+        evidence,
     })
+}
+
+/// Install the sink and emit the bump event, then check that the file actually grew: the sink
+/// reports nothing back, so an event that went nowhere would otherwise look like success.
+fn write_evidence(req: &ApplyRequest<'_>, path: &Path, snapshot: &Snapshot) -> Result<(), String> {
+    let signer = read_or_generate_signer(path).map_err(|e| format!("signer: {e}"))?;
+    install_file_sink(path, signer).map_err(|e| format!("{e:#}"))?;
+    let event = VersionBumpEvent::new(
+        req.package_name,
+        &req.plan.current.to_string(),
+        &req.plan.next.to_string(),
+        &format!("{:?}", req.plan.bump).to_lowercase(),
+        req.plan.commits.len() as u32,
+    );
+    emit_bump(&event)?;
+    let before = snapshot
+        .files
+        .iter()
+        .find(|(p, _)| p == path)
+        .and_then(|(_, b)| b.as_ref())
+        .map_or(0, Vec::len) as u64;
+    let after = std::fs::metadata(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .len();
+    if after <= before {
+        return Err(format!("the evidence sink wrote no event to {}", path.display()));
+    }
+    Ok(())
+}
+
+/// Would `git add` take this path (i.e. it is not ignored)?
+fn git_takes(req: &ApplyRequest<'_>, path: &Path) -> Result<bool, ApplyError> {
+    let ignored = std::process::Command::new("git")
+        .args(["check-ignore", "-q", "--"])
+        .arg(path)
+        .current_dir(req.repo_root)
+        .status()
+        .map_err(|e| ApplyError::Git { error: e.to_string() })?;
+    Ok(!ignored.success())
 }
 
 /// The files the commit may contain: the manifest and changelog always, the lockfile when it
@@ -363,6 +419,39 @@ pub struct ApplyOutcome {
     pub to: crate::version::SemVer,
     pub tag: String,
     pub commit_sha: String,
+    /// What became of the bump's evidence. Always present: the evidence is what an auditor looks
+    /// for, so its fate is part of the result, not a side effect.
+    pub evidence: EvidenceReceipt,
+}
+
+/// Where the bump's signed evidence event went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EvidenceReceipt {
+    /// Written, and committed in the release commit by explicit pathspec.
+    Committed(PathBuf),
+    /// Written, but git ignores the path, so it is not in the commit. The file is where it says.
+    IgnoredNotCommitted(PathBuf),
+    /// Not written (best-effort by design: an unwritable path does not fail a release). Nothing is
+    /// left on disk.
+    NotWritten(String),
+}
+
+impl EvidenceReceipt {
+    /// One line for the operator, naming the path.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Committed(p) => format!("evidence: {} (committed in the release commit)", p.display()),
+            Self::IgnoredNotCommitted(p) => {
+                format!("evidence: {} written but NOT committed: git ignores it", p.display())
+            }
+            Self::NotWritten(why) => format!("evidence: NOT WRITTEN: {why}"),
+        }
+    }
+
+    /// `true` when there is evidence an auditor can find in the history.
+    pub fn is_committed(&self) -> bool {
+        matches!(self, Self::Committed(_))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -448,5 +537,67 @@ mod tests {
             note: None,
         });
         assert!(matches!(commit_msg, Err(ApplyError::NothingToDo)));
+    }
+}
+
+#[cfg(test)]
+mod evidence_receipt_tests {
+    use super::*;
+    use crate::version::{BumpKind, SemVer};
+
+    fn request<'a>(root: &'a Path, plan: BumpPlan) -> ApplyRequest<'a> {
+        ApplyRequest {
+            repo_root: root,
+            cargo_toml: root,
+            changelog: root,
+            package_name: "fx",
+            plan,
+            commits: &[],
+            auto_push: false,
+            sign: false,
+            note: None,
+        }
+    }
+
+    fn plan() -> BumpPlan {
+        let current = SemVer { major: 0, minor: 1, patch: 0 };
+        BumpPlan {
+            current,
+            next: current.bump(BumpKind::Patch),
+            bump: BumpKind::Patch,
+            commits: vec![],
+            changelog: String::new(),
+        }
+    }
+
+    #[test]
+    fn evidence_that_cannot_be_written_is_an_error_not_silence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let req = request(tmp.path(), plan());
+        let snap = Snapshot::take(&[]).unwrap();
+        // A path whose directory does not exist: the sink cannot open it.
+        let err = write_evidence(&req, &tmp.path().join("no-such-dir").join("evidence.jsonl"), &snap).unwrap_err();
+        assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn evidence_that_is_written_grows_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("evidence.jsonl");
+        let req = request(tmp.path(), plan());
+        let snap = Snapshot::take(&[&path]).unwrap();
+        write_evidence(&req, &path, &snap).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    }
+
+    #[test]
+    fn the_receipt_names_the_path_and_says_whether_it_was_committed() {
+        let p = PathBuf::from("/r/evidence.jsonl");
+        assert!(EvidenceReceipt::Committed(p.clone()).describe().contains("/r/evidence.jsonl (committed"));
+        assert!(EvidenceReceipt::Committed(p.clone()).is_committed());
+        assert!(EvidenceReceipt::IgnoredNotCommitted(p.clone()).describe().contains("NOT committed"));
+        assert!(!EvidenceReceipt::IgnoredNotCommitted(p).is_committed());
+        let nw = EvidenceReceipt::NotWritten("disk full".into());
+        assert!(nw.describe().contains("NOT WRITTEN: disk full") && !nw.is_committed());
     }
 }
