@@ -59,6 +59,20 @@ A bump writes a signed evidence event to `evidence.jsonl` in the repo root and c
 
 Not covered by any of this: key rotation, a registry of key ids, and the workflows still use the throwaway default (wiring the key in needs `.github/workflows` edits).
 
+### What CI's test job runs, and what it does not
+
+`.github/workflows/ci.yml` runs `cargo test --workspace --lib`. That runs **unit tests only**: anything under `tests/` is not run, and a crate with no library target (`caretakerctl`, which is a bin) is skipped altogether, including its own bin unit tests. A row that lives only there is green-by-absence in CI: "the tests pass" and "the tests ran" become different sentences. Measured on the box: CI's command runs 714 of the 1091 tests in the workspace; the other 377 run only under a plain `cargo test --workspace`.
+
+What is done about it, for the evidence receipt and the mode guard: those rows' bodies live once in `caretaker-bump/tests/common/` and are called from both the integration test and `#[cfg(test)]` wrappers in `caretaker-bump/src/apply.rs`, so CI's `--lib` run executes them (the lib resolves `caretaker_bump::…` through `extern crate self`).
+
+**What CI's `--lib` run still does not run** (the fix is to add `cargo test --workspace` or `--tests` to the job, which needs the `workflow` token scope that no agent has):
+- `caretakerctl/tests/remediate.rs` (33 rows) and the `caretakerctl` bin unit tests (5): the rows drive the real binary (`CARGO_BIN_EXE_caretakerctl` exists only in integration tests), so they cannot be moved into a unit test without re-implementing the process-level check;
+- `caretaker-bump/tests/force_reason.rs` (4 rows): the same, for the `caretakers-bump` binary;
+- `caretaker-merge/tests/isolation.rs` (8 rows), the proof that a merge candidate never touches the checkout it was pointed at. Not moved here; it could be moved the same way;
+- everything else under `tests/`, for example `caretaker-drift/tests/checks.rs` (24 rows). A drift test failed on `main` for a while without CI noticing, because CI never ran it.
+
+Mode-dependent rows (a read-only file) cannot be built as uid 0. They print `SKIPPED <row>: file modes not enforced for uid 0: mode-dependent rows skipped` and, with `CARETAKER_REQUIRE_MODE_ROWS=1`, fail instead of passing hollow.
+
 ## The daily pipeline (`fleet-update`)
 
 The one thing that changes the fleet without a person: CronJob `fleet-update` in namespace `caretaker`,

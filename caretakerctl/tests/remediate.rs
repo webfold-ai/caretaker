@@ -10,6 +10,9 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
+#[path = "../../caretaker-bump/tests/common/mode_guard.rs"]
+mod mode_guard;
+
 const VERSIONS: &str = r#"{
   "serde": {
     "name": "serde",
@@ -731,26 +734,45 @@ fn merge_help_says_its_authorizer_is_a_stub() {
     let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(flat.contains("CedarStubAuthorizer") && flat.contains("not Cedar"), "{help}");
 }
-
 #[test]
 fn evidence_git_ignores_is_written_not_committed_and_named_in_the_receipt() {
     let d = bump_fixture();
     let p = d.path();
+    let keys = tempfile::tempdir().unwrap();
+    // The key this row configures, and its id, so the receipt can be held to naming exactly that key
+    // (the library row `evidence_written_but_ignored_by_git_names_the_signer_that_signed_it` also
+    // covers the throwaway-key case).
+    let seed = write_seed(keys.path(), "seed", SEED_A);
+    let key_id = key_id_of(&seed, keys.path());
     put(p, ".gitignore", "evidence.jsonl\n");
     git(p, &["add", ".gitignore"]);
     git(p, &["commit", "-q", "-m", "chore: ignore evidence"]);
     let gnupg = tempfile::tempdir().unwrap();
-    let o = bump_real(p, &["--no-sign"], gnupg.path());
+    let o = bump_real(p, &["--no-sign", "--signing-key-file", seed.to_str().unwrap()], gnupg.path());
     assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
     assert!(!files_in_head(p).contains(&"evidence.jsonl".to_owned()));
     assert!(p.join("evidence.jsonl").is_file(), "ignored evidence should still be on disk");
-    assert!(stdout(&o).contains("written but NOT committed: git ignores it"), "{}", stdout(&o));
-    // It was written and signed, so the receipt names the signer (here a throwaway one, and says so).
-    assert!(stdout(&o).contains("signed by ed25519:"), "written-but-ignored evidence was signed; the receipt must say by whom:\n{}", stdout(&o));
+    let out = stdout(&o);
+    assert!(out.contains("written but NOT committed: git ignores it"), "{out}");
+    // It was written and signed, so the receipt must name THE key that signed it: not merely some key.
+    assert!(
+        out.contains(&format!("signed by {key_id} (key from")),
+        "the receipt must name the configured key {key_id}:\n{out}"
+    );
+    assert!(!out.contains("CANNOT"), "a configured key is verifiable; the receipt must not say otherwise:\n{out}");
     assert!(stderr(&o).contains("warning: evidence:"), "{}", stderr(&o));
     assert_eq!(git(p, &["status", "--porcelain", "-uall"]), "", "an ignored file must not show as untracked");
 }
 
+/// The signing key id for a seed file, as `caretakerctl evidence pubkey` reports it.
+fn key_id_of(seed: &Path, scratch: &Path) -> String {
+    let o = ctl(&[
+        "evidence", "pubkey", "--signing-key-file", seed.to_str().unwrap(), "--keys-dir",
+        scratch.join("pubkeys").to_str().unwrap(),
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    stdout(&o).split("for key ").nth(1).expect("`evidence pubkey` names the key").trim().to_owned()
+}
 // ---------------------------------------------------------------------------------------------
 // Who signed the evidence, and can anyone check it?
 // ---------------------------------------------------------------------------------------------
@@ -853,21 +875,12 @@ fn set_read_only(p: &Path) {
     std::fs::set_permissions(p, perm).unwrap();
 }
 
-/// Running as root ignores file modes; the rows that need a read-only file cannot be built then.
-fn modes_are_enforced(dir: &Path) -> bool {
-    let probe = dir.join(".mode-probe");
-    std::fs::write(&probe, "x").unwrap();
-    set_read_only(&probe);
-    let enforced = std::fs::write(&probe, "y").is_err();
-    let _ = std::fs::remove_file(&probe);
-    enforced
-}
 
 #[test]
 fn a_read_only_manifest_failing_the_write_reports_that_nothing_changed_not_a_failed_rollback() {
     let d = bump_fixture();
     let p = d.path();
-    if !modes_are_enforced(p) {
+    if !mode_guard::require_enforced_modes(p, "a_read_only_manifest_failing_the_write_reports_that_nothing_changed_not_a_failed_rollback") {
         return;
     }
     let gnupg = tempfile::tempdir().unwrap();
@@ -887,7 +900,7 @@ fn a_read_only_manifest_failing_the_write_reports_that_nothing_changed_not_a_fai
 fn a_read_only_changelog_restores_what_the_bump_had_already_written_and_not_the_changelog() {
     let d = bump_fixture();
     let p = d.path();
-    if !modes_are_enforced(p) {
+    if !mode_guard::require_enforced_modes(p, "a_read_only_changelog_restores_what_the_bump_had_already_written_and_not_the_changelog") {
         return;
     }
     let gnupg = tempfile::tempdir().unwrap();
@@ -1002,18 +1015,14 @@ fn evidence_pubkey_applies_the_same_seed_mode_rule() {
 fn an_unwritable_tracked_evidence_file_gives_a_not_written_receipt_with_no_signer_anywhere() {
     let d = bump_fixture();
     let p = d.path();
-    if !modes_are_enforced(p) {
+    if !mode_guard::require_enforced_modes(p, "an_unwritable_tracked_evidence_file_gives_a_not_written_receipt_with_no_signer_anywhere") {
         return;
     }
     let keys = tempfile::tempdir().unwrap();
     let gnupg = tempfile::tempdir().unwrap();
     // A real configured key, so a receipt that named a signer anyway would have one to name.
     let seed = write_seed(keys.path(), "seed", SEED_A);
-    let key_id = {
-        let o = ctl(&["evidence", "pubkey", "--signing-key-file", seed.to_str().unwrap(), "--keys-dir", keys.path().join("t").to_str().unwrap()]);
-        assert!(o.status.success(), "{}", stderr(&o));
-        stdout(&o).split("for key ").nth(1).unwrap().trim().to_owned()
-    };
+    let key_id = key_id_of(&seed, keys.path());
     put(p, "evidence.jsonl", "{\"earlier\":\"release\"}\n");
     git(p, &["add", "evidence.jsonl"]);
     git(p, &["commit", "-q", "-m", "chore: track evidence"]);
