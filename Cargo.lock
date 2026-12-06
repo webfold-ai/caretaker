@@ -1979,10 +1979,12 @@ version = "2.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "cookie",
  "freighter-api-types",
+ "freighter-auth",
  "hmac 0.12.1",
  "http 1.4.0",
  "jsonwebtoken 10.3.0",
