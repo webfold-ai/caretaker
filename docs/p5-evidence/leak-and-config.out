@@ -1,0 +1,51 @@
+token strings in receipts+scripts: 0  basic-b64 strings: 0  (expect 0 0)
+positive control (token fed to the same grep): 1
+token strings in the production journal: 0  b64: 0
+token strings on any process cmdline right now: 0
+--- production.yaml structure (secret-ish lines masked)
+# SELF-MINTED AUTH PROOF config (filesystem-auth-backend), not the Cloudflare Access production config
+service:
+  address: "127.0.0.1:3100"
+  metrics_address: "127.0.0.1:3101"
+  download_endpoint: "http://127.0.0.1:3100/downloads/{crate}/{version}"
+  api_endpoint: "http://127.0.0.1:3100"
+  auth_required: <masked>
+  allow_registration: false
+  oci:
+    enabled: true
+    data_dir: /var/lib/freighter-production/oci-p5
+    admission_file: /etc/freighter/p5/admission.yaml
+index_path: /var/lib/freighter-production/index
+auth_path: <masked>
+auth_tokens_pepper: <masked>
+store:
+  name: "freighter-production"
+  endpoint_url: "http://127.0.0.1:18080/s3/"
+  region: "auto"
+  access_key_id: <masked>
+  access_key_secret: <masked>
+--- nix-staging.yaml structure (masked)
+service:
+  address: "127.0.0.1:3000"
+  metrics_address: "127.0.0.1:3001"
+  download_endpoint: "http://127.0.0.1:3000/downloads/{crate}/{version}"
+  api_endpoint: "http://127.0.0.1:3000"
+  auth_required: <masked>
+  allow_registration: false
+index_path: /var/lib/webfold-freighter/index
+# PLACEHOLDERS: the real Cloudflare Access team URL, audience tag and publisher service-token id are owner-held
+auth_team_base_url: "https: <masked>
+auth_audience: <masked>
+auth_publish_access_ids: <masked>
+store:
+  name: "freighter-staging"
+  endpoint_url: "http://127.0.0.1:18080/s3/"
+  region: "auto"
+  access_key_id: <masked>
+  access_key_secret: <masked>
+--- leftover files: . .. module-unit.json nix-staging.yaml p4 p5 pepper-nix pepper-production pepper-staging production.yaml production.yaml.pre-p5 s3-production.key s3-staging.key self staging.yaml 
+ls: cannot access '/etc/systemd/system/webfold-freighter.service.d': No such file or directory
+/etc/systemd/system/freighter-production.service.d:
+p5-oci.conf
+--- no promoted marker: ls: cannot access '/etc/freighter/PRODUCTION-PROMOTED': No such file or directory
+/dev/mapper/pve-vm--595--disk--0     31950 11469     18827  38% /

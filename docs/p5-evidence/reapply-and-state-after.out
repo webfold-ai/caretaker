@@ -1,0 +1,41 @@
+mint http=200 token-file-mode=600 prefix-ok=1 (token never printed)
+registration closed: 401 (expect 401)
+pid=344225 exe=/opt/freighter/releases/p4-proxy/freighter
+journal: oci_enabled=true
+config class: proof
+config keys present (names only): oci: enabled data_dir admission_file auth_path auth_tokens_pepper 
+
+=== c. after restart  2026-12-06T14:23:21Z  [unit freighter-production pid=344225, up since Sun 2026-12-06 14:23:15 UTC]
+    GET /v2/ unauthenticated: 401
+    [post-restart] GET p5/hello/manifests/<digest> -> 200; Docker-Content-Digest: sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08; body hashes to sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08 (EQUAL to the requested digest)
+    [post-restart] GET p5/hello/blobs/sha256:0ca9b7e122740e04a07d3f298a61a2864453157e57ec4b385eae5cfe767d5a6c -> 200, 182 bytes, EQUAL
+    [post-restart] GET p5/hello/blobs/sha256:39c6c6612241ee4f6aa3c69a200f185dcd1963dcb83a9ce783c89d00435b65c5 -> 200, 163 bytes, EQUAL
+    [post-restart] layer content: p5 staging hello marker
+    RESULT pull by digest after restart: PASS
+    tag v1 -> sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08 (pushed digest sha256:b1406fed7c5c9c7bdc2b3bc508c6ef16dfd80a3803dcf29609a45650bac89e08)
+    tags/list: {"name":"p5/hello","tags":["v1"]}
+=== state snapshot: AFTER-P5  2026-12-06T14:23:21Z  host=freighter
+--- webfold-freighter active=active pid=344080 exe=/nix/store/4a1wjkki3280d3nc77lblam2997bspjw-freighter-2.0.1/bin/freighter since=Sun 2026-12-06 14:22:56 UTC
+    ExecStart: path=/nix/store/4a1wjkki3280d3nc77lblam2997bspjw-freighter-2.0.1/bin/freighter 
+    drop-ins: 
+    unit file sha256: cc54685cfd6d9936
+    oci_enabled in journal: 
+--- freighter-production active=active pid=344225 exe=/opt/freighter/releases/p4-proxy/freighter since=Sun 2026-12-06 14:23:15 UTC
+    ExecStart: path=/opt/freighter/releases/p4-proxy/freighter 
+    drop-ins: p5-oci.conf 
+    unit file sha256: f557dde1e15c86b2
+    oci_enabled in journal: oci_enabled=true
+--- config file hashes (hash only; the contents are never printed)
+    /etc/freighter/nix-staging.yaml sha256 a5a72b6ccc8e0647 class=placeholder
+    /etc/freighter/production.yaml sha256 07249c74763b5b97 class=proof
+--- /opt/freighter/current -> /opt/freighter/releases/e1b9383-module  sha256 4c1c9569b2675c52a5ec01431dd3e4e0b6a72d39cfb39a5518590ad517d4125a
+--- port 3000
+    GET /                  -> HTTP/1.1 200 OK body[0:80]=The registry URL for cargo is "sparse+https://http://127.0.0.1:3000/index".  Thi
+    GET /v2/               -> HTTP/1.1 404 Not Found body[0:80]=Freighter: There is no such URL at the root of the server
+    GET /healthcheck       -> HTTP/1.1 500 Internal Server Error body[0:80]=auth failed
+    GET /index/config.json -> HTTP/1.1 401 Unauthorized body[0:80]=error: This registry requires cargo authentication https://doc.rust-lang.org/car
+--- port 3100
+    GET /                  -> HTTP/1.1 200 OK body[0:80]=The registry URL for cargo is "sparse+https://http://127.0.0.1:3100/index".  Thi
+    GET /v2/               -> HTTP/1.1 401 Unauthorized body[0:80]={"errors":[{"code":"UNAUTHORIZED","message":"authentication required"}]}
+    GET /healthcheck       -> HTTP/1.1 200 OK body[0:80]=OK
+    GET /index/config.json -> HTTP/1.1 401 Unauthorized body[0:80]=error: This registry requires cargo authentication https://doc.rust-lang.org/car

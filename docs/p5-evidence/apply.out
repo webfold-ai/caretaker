@@ -1,0 +1,7 @@
+kept the previous production.yaml as production.yaml.pre-p5 (0600)
+mint http=200 token-file-mode=600 prefix-ok=1 (token never printed)
+registration closed: 401 (expect 401)
+pid=343285 exe=/opt/freighter/releases/p4-proxy/freighter
+journal: oci_enabled=true
+config class: proof
+config keys present (names only): oci: enabled data_dir admission_file auth_path auth_tokens_pepper 

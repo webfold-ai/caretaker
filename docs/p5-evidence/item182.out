@@ -1,0 +1,24 @@
+[proof package] webfold-freighter active=active pid=343724 exe=/opt/freighter/releases/p4-proxy/freighter listeners=127.0.0.1:3001 127.0.0.1:3000 
+[proof package, production-configuration instance] freighter-production active=active pid=343723 exe=/opt/freighter/releases/p4-proxy/freighter listeners=127.0.0.1:3101 127.0.0.1:3100 
+PASS  healthcheck 200 on both
+PASS  registration closed
+PASS  publish 1.6948.0 with the staging token
+PASS  publish with the production-environment token refused (401)
+PASS  cargo fetch resolved and downloaded 1.6948.0
+PASS  direct download: 200 806B
+PASS  staging token on the production-configuration index: 401
+PASS  production token on the staging index: 401
+PASS  production token on a staging download: 401
+PASS  no token: 401
+[after restart, was pid 343724] webfold-freighter active=active pid=343846 exe=/opt/freighter/releases/p4-proxy/freighter listeners=127.0.0.1:3001 127.0.0.1:3000 
+PASS  download after registry restart: 200 806B
+s3 pid 334631 -> 343877
+[after backend+registry restart] webfold-freighter active=active pid=343896 exe=/opt/freighter/releases/p4-proxy/freighter listeners=127.0.0.1:3001 127.0.0.1:3000 
+PASS  download after backend+registry restart: 200 806B
+[rolled back] webfold-freighter active=active pid=343948 exe=/opt/freighter/releases/p1b-oci/freighter listeners=127.0.0.1:3001 127.0.0.1:3000 
+PASS  download on the previous binary: 200 806B
+[forward again] webfold-freighter active=active pid=343999 exe=/opt/freighter/releases/p4-proxy/freighter listeners=127.0.0.1:3001 127.0.0.1:3000 
+PASS  download after rolling forward: 200 806B
+[restored to the module package with placeholder Cloudflare Access config] webfold-freighter active=active pid=344080 exe=/nix/store/4a1wjkki3280d3nc77lblam2997bspjw-freighter-2.0.1/bin/freighter listeners=127.0.0.1:3001
+PASS  both configs classify as placeholder again
+PROOF PASSED (self-minted auth; not the Cloudflare Access path)
