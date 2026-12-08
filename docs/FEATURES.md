@@ -61,11 +61,31 @@ Not covered by any of this: key rotation, a registry of key ids, and the workflo
 
 ### What CI's test job runs, and what it does not
 
-`.github/workflows/ci.yml` runs `cargo test --workspace --lib`. That runs **unit tests only**: anything under `tests/` is not run, and a crate with no library target (`caretakerctl`, which is a bin) is skipped altogether, including its own bin unit tests. A row that lives only there is green-by-absence in CI: "the tests pass" and "the tests ran" become different sentences. Measured on the box: CI's command runs 714 of the 1091 tests in the workspace; the other 377 run only under a plain `cargo test --workspace`.
+`.github/workflows/ci.yml` runs `cargo test --workspace --lib`. That runs **unit tests only**: anything under `tests/` is not run, and a crate with no library target (`caretakerctl`, which is a bin) is skipped altogether, including its own bin unit tests. A row that lives only there is green-by-absence in CI: "the tests pass" and "the tests ran" become different sentences.
+
+Measured on the build box at `5146067` (origin/main), both runs green:
+
+| command | test targets | passed | failed | ignored |
+|---|---|---|---|---|
+| `cargo test --workspace --lib` | 30 | 717 | 0 | 1 |
+| `cargo test --workspace` | 108 | 1097 | 0 | 7 |
+
+So the `--lib` form ran 717 of 1097 tests. The 78 targets it skipped are 380 tests: 34 integration-test
+targets under `tests/`, 7 unit-test targets for `src/bin/*.rs`, 7 for `src/main.rs`, and all 30 doctest
+targets.
+
+**The gate is `scripts/check-full-suite.sh`.** It runs `cargo test --workspace` and then refuses a run in
+which any class of target is missing — library unit tests, bin unit tests, `tests/` integration tests,
+doctests — and refuses output whose started-target count does not reconcile with its summarised-target
+count. It hard-codes no test count: a count is a number someone has to remember to raise. The `ci.yml`
+`test` job still says `cargo test --workspace --lib` until a maintainer applies the one-line change
+(`- run: scripts/check-full-suite.sh`); the `workflow` token scope is not held by the agents that
+propose changes here, so that edit is not in the tree. Until it lands, the rows below are still
+green-by-absence in CI.
 
 What is done about it, for the evidence receipt and the mode guard: those rows' bodies live once in `caretaker-bump/tests/common/` and are called from both the integration test and `#[cfg(test)]` wrappers in `caretaker-bump/src/apply.rs`, so CI's `--lib` run executes them (the lib resolves `caretaker_bump::…` through `extern crate self`).
 
-**What CI's `--lib` run still does not run** (the fix is to add `cargo test --workspace` or `--tests` to the job, which needs the `workflow` token scope that no agent has):
+**What CI's `--lib` run does not run** (all of it runs under `scripts/check-full-suite.sh`):
 - `caretakerctl/tests/remediate.rs` (33 rows) and the `caretakerctl` bin unit tests (5): the rows drive the real binary (`CARGO_BIN_EXE_caretakerctl` exists only in integration tests), so they cannot be moved into a unit test without re-implementing the process-level check;
 - `caretaker-bump/tests/force_reason.rs` (4 rows): the same, for the `caretakers-bump` binary;
 - `caretaker-merge/tests/isolation.rs` (8 rows), the proof that a merge candidate never touches the checkout it was pointed at. Not moved here; it could be moved the same way;
@@ -140,6 +160,7 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 | `provision-build-box-sccache.sh` | wire the box to sccache | the box; see the sccache practice |
 | `provision-build-box-blaze.sh` | install the pinned blaze release into `$TOOLS/bin`, sha256-checked, `--remove` to undo | the box, a developer machine; see the blaze practice |
 | `check-features-map.sh` | fails when a binary, script or page is not named on this page | CI (`ci.yml`), a person |
+| `check-full-suite.sh` | runs `cargo test --workspace` and fails when any class of test target (lib unit, bin unit, `tests/`, doctests) did not run | CI (`ci.yml`, once applied), a person |
 | `check-dep-sourcing.sh` | fail a manifest that depends on a path outside the repository (`DEP-1`) | CI, `caretakerctl verify` |
 | `assert_evidence_jsonl_valid.sh` | validate the evidence stream | CI |
 | `assert_policy_digest_stable.sh` | policy digests are unchanged | CI |
