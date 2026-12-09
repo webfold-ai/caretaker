@@ -257,15 +257,8 @@ impl GateService {
         let job_id = spec.job_id.to_string();
         tokio::spawn(async move {
             let (state, description) = match this.jobs.await_result(&job_id, this.cfg.wait).await {
-                Ok(result) if result.outcome.is_success() => (
-                    StatusState::Success,
-                    describe(&result.outcome, result.output.as_ref()),
-                ),
-                Ok(result) => (
-                    StatusState::Failure,
-                    describe(&result.outcome, result.output.as_ref()),
-                ),
-                Err(e) => (StatusState::Failure, format!("no gate result: {e}")),
+                Ok(result) => judge(&result.outcome, result.output.as_ref()),
+                Err(e) => (StatusState::Error, format!("no gate result: {e}")),
             };
             this.report(&req, state, description).await;
             this.running
@@ -357,42 +350,102 @@ fn header<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
     h.get(name).and_then(|v| v.to_str().ok())
 }
 
-/// The one-line status description: libtest's own totals when the job printed them, otherwise
-/// the outcome. It never invents a count that was not in the output.
-fn describe(outcome: &JobOutcome, output: Option<&JobOutput>) -> String {
-    let mut passed: u64 = 0;
-    let mut failed: u64 = 0;
-    if let Some(tail) = output.and_then(|o| o.stdout_tail.as_deref()) {
-        for line in tail.lines() {
-            let Some(rest) = line.split("test result:").nth(1) else {
-                continue;
+/// libtest's own totals across every test binary in the job's output.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Totals {
+    passed: u64,
+    failed: u64,
+    ignored: u64,
+    /// How many `test result:` lines were parsed. Zero means the output was absent or truncated.
+    lines: u64,
+    /// One of the lines said `FAILED`, even if its counts could not be read.
+    saw_failed: bool,
+}
+
+fn totals(output: Option<&JobOutput>) -> Totals {
+    let mut t = Totals::default();
+    let Some(tail) = output.and_then(|o| o.stdout_tail.as_deref()) else {
+        return t;
+    };
+    for line in tail.lines() {
+        let Some(rest) = line.split("test result:").nth(1) else {
+            continue;
+        };
+        t.lines += 1;
+        t.saw_failed |= rest.contains("FAILED");
+        for part in rest.split(';') {
+            let part = part.trim();
+            let count = |suffix: &str| {
+                part.strip_suffix(suffix)
+                    .and_then(|p| p.split_whitespace().last())
+                    .and_then(|n| n.parse::<u64>().ok())
             };
-            for part in rest.split(';') {
-                let part = part.trim();
-                let count = |suffix: &str| {
-                    part.strip_suffix(suffix)
-                        .and_then(|p| p.split_whitespace().last())
-                        .and_then(|n| n.parse::<u64>().ok())
-                };
-                if let Some(n) = count(" passed") {
-                    passed += n;
-                }
-                if let Some(n) = count(" failed") {
-                    failed += n;
-                }
+            if let Some(n) = count(" passed") {
+                t.passed += n;
+            }
+            if let Some(n) = count(" failed") {
+                t.failed += n;
+            }
+            if let Some(n) = count(" ignored") {
+                t.ignored += n;
             }
         }
     }
+    t
+}
+
+/// The status a job's own result earns, and the line that says why.
+///
+/// Success is never granted on exit 0 alone: it needs parsed libtest totals, and every one of
+/// them clean. A truncated log, a `FAILED` total, a signal death (exit 128+n, which is how
+/// box-run's target cap arrives as SIGKILL) and an executor abort are all failures; the
+/// infrastructure ones are `Error` rather than `Failure`.
+fn judge(outcome: &JobOutcome, output: Option<&JobOutput>) -> (StatusState, String) {
+    let t = totals(output);
+    let counts = || {
+        format!(
+            "tests {} passed / {} failed (ignored {})",
+            t.passed, t.failed, t.ignored
+        )
+    };
     match outcome {
-        JobOutcome::Succeeded if passed + failed > 0 => format!("tests {passed}/{failed} fmt ok"),
-        JobOutcome::Succeeded => "gate passed".to_string(),
-        JobOutcome::Failed { exit_code } if passed + failed > 0 => {
-            format!("tests {passed}/{failed} exit {exit_code}")
+        JobOutcome::TimedOut => (StatusState::Error, "killed: timeout".to_string()),
+        JobOutcome::OomKilled => (StatusState::Error, "killed: out of memory".to_string()),
+        JobOutcome::Aborted { reason } => (StatusState::Error, format!("gate aborted: {reason}")),
+        JobOutcome::Succeeded if t.lines == 0 => {
+            (StatusState::Failure, "tests: no totals parsed".to_string())
         }
-        JobOutcome::Failed { exit_code } => format!("gate failed (exit {exit_code})"),
-        JobOutcome::TimedOut => "gate timed out".to_string(),
-        JobOutcome::OomKilled => "gate OOM-killed".to_string(),
-        JobOutcome::Aborted { reason } => format!("gate aborted: {reason}"),
+        JobOutcome::Succeeded if t.failed > 0 || t.saw_failed => (StatusState::Failure, counts()),
+        JobOutcome::Succeeded => (
+            StatusState::Success,
+            format!("tests {}/0 ignored {} fmt ok", t.passed, t.ignored),
+        ),
+        JobOutcome::Failed { exit_code } => {
+            // 128+n is a signal death: 137 is SIGKILL, what the box target cap sends.
+            if *exit_code >= 128 {
+                let signal = exit_code - 128;
+                return (
+                    StatusState::Error,
+                    format!("killed: signal {signal} (box cap?)"),
+                );
+            }
+            if t.lines == 0 {
+                return (
+                    StatusState::Failure,
+                    format!("tests: no totals parsed (exit {exit_code})"),
+                );
+            }
+            if t.failed > 0 || t.saw_failed {
+                return (StatusState::Failure, counts());
+            }
+            (
+                StatusState::Failure,
+                format!(
+                    "tests {}/0 ignored {} exit {exit_code}",
+                    t.passed, t.ignored
+                ),
+            )
+        }
     }
 }
 
@@ -474,12 +527,7 @@ mod tests {
         status: Arc<FakeStatus>,
     }
 
-    fn env(pass: bool) -> Env {
-        let jobs = Arc::new(FakeJobs {
-            submitted: Mutex::new(Vec::new()),
-            pass: AtomicBool::new(pass),
-        });
-        let status = Arc::new(FakeStatus::default());
+    fn projects() -> BTreeMap<String, GateProject> {
         let mut projects = BTreeMap::new();
         projects.insert(
             "webfold-ai/iotadb".to_string(),
@@ -495,12 +543,69 @@ mod tests {
                 cpu_limit: Some(4.0),
             },
         );
+        projects
+    }
+
+    fn env(pass: bool) -> Env {
+        let jobs = Arc::new(FakeJobs {
+            submitted: Mutex::new(Vec::new()),
+            pass: AtomicBool::new(pass),
+        });
+        let status = Arc::new(FakeStatus::default());
         let gate = Arc::new(GateService::new(
-            GateConfig::new(SECRET.as_bytes().to_vec(), projects),
+            GateConfig::new(SECRET.as_bytes().to_vec(), projects()),
             jobs.clone(),
             Some(status.clone()),
         ));
         Env { gate, jobs, status }
+    }
+
+    /// Accept `n` HTTP requests on `listener`, answer 201, and return the raw requests.
+    async fn mock_github(listener: tokio::net::TcpListener, n: usize) -> Vec<String> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut reqs = Vec::new();
+        for _ in 0..n {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 16384];
+            let read = sock.read(&mut buf).await.unwrap();
+            reqs.push(String::from_utf8_lossy(&buf[..read]).to_string());
+            sock.write_all(b"HTTP/1.1 201 Created\r\ncontent-length: 2\r\n\r\n{}")
+                .await
+                .unwrap();
+        }
+        reqs
+    }
+
+    #[tokio::test]
+    async fn a_red_commit_writes_a_github_failure_with_counts_through_the_real_writer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(mock_github(listener, 2));
+        let writer = Arc::new(
+            crate::status_github::GithubStatus::with_api(&format!("http://{addr}"), "test-token")
+                .unwrap(),
+        );
+        let jobs = Arc::new(FakeJobs {
+            submitted: Mutex::new(Vec::new()),
+            pass: AtomicBool::new(false),
+        });
+        let gate = Arc::new(GateService::new(
+            GateConfig::new(SECRET.as_bytes().to_vec(), projects()),
+            jobs,
+            Some(writer),
+        ));
+        let b = body("opened", "webfold-ai/iotadb");
+        assert_eq!(gate.deliver(&signed(&b), &b).await.0, 202);
+
+        let reqs = server.await.unwrap();
+        let last = &reqs[1];
+        assert!(
+            last.starts_with("POST /repos/webfold-ai/iotadb/statuses/"),
+            "{last}"
+        );
+        assert!(last.contains("\"context\":\"webfold-ci/iotadb\""), "{last}");
+        assert!(last.contains("\"state\":\"failure\""), "{last}");
+        assert!(last.contains("245 passed / 2 failed"), "{last}");
     }
 
     fn body(action: &str, head_repo: &str) -> Bytes {
@@ -565,7 +670,7 @@ mod tests {
         assert_eq!(seen[0].state, StatusState::Pending);
         assert_eq!(seen[1].state, StatusState::Success);
         assert_eq!(seen[1].context, "webfold-ci/iotadb");
-        assert_eq!(seen[1].description, "tests 247/0 fmt ok");
+        assert_eq!(seen[1].description, "tests 247/0 ignored 0 fmt ok");
     }
 
     #[tokio::test]
@@ -575,25 +680,74 @@ mod tests {
         assert_eq!(e.gate.deliver(&signed(&b), &b).await.0, 202);
         let seen = wait_statuses(&e, 2).await;
         assert_eq!(seen[1].state, StatusState::Failure);
-        assert_eq!(seen[1].description, "tests 245/2 exit 1");
+        assert_eq!(
+            seen[1].description,
+            "tests 245 passed / 2 failed (ignored 0)"
+        );
+    }
+
+    fn tail(text: &str) -> Option<JobOutput> {
+        Some(JobOutput {
+            artifacts: vec![],
+            stdout_tail: Some(text.to_string()),
+        })
     }
 
     #[test]
-    fn a_failure_without_test_output_still_names_the_exit_code() {
-        assert_eq!(
-            describe(&JobOutcome::Failed { exit_code: 1 }, None),
-            "gate failed (exit 1)"
+    fn exit_zero_without_totals_is_not_success() {
+        let (state, why) = judge(&JobOutcome::Succeeded, None);
+        assert_eq!(state, StatusState::Failure);
+        assert!(why.contains("no totals"), "{why}");
+        let (state, why) = judge(
+            &JobOutcome::Succeeded,
+            tail("a truncated log with no test result").as_ref(),
         );
-        assert_eq!(
-            describe(
-                &JobOutcome::Failed { exit_code: 1 },
-                Some(&JobOutput {
-                    artifacts: vec![],
-                    stdout_tail: Some("not a test line".to_string()),
-                })
-            ),
-            "gate failed (exit 1)"
+        assert_eq!(state, StatusState::Failure);
+        assert!(why.contains("no totals"), "{why}");
+    }
+
+    #[test]
+    fn exit_zero_with_failed_totals_is_not_success() {
+        let out = tail("test result: FAILED. 240 passed; 7 failed; 2 ignored; finished in 3s");
+        let (state, why) = judge(&JobOutcome::Succeeded, out.as_ref());
+        assert_eq!(state, StatusState::Failure);
+        assert_eq!(why, "tests 240 passed / 7 failed (ignored 2)");
+    }
+
+    #[test]
+    fn one_failed_binary_among_clean_ones_is_still_a_failure() {
+        let out = tail(
+            "test result: ok. 200 passed; 0 failed; 0 ignored\ntest result: FAILED. 40 passed; 7 failed; 2 ignored",
         );
+        let (state, why) = judge(&JobOutcome::Succeeded, out.as_ref());
+        assert_eq!(state, StatusState::Failure);
+        assert_eq!(why, "tests 240 passed / 7 failed (ignored 2)");
+    }
+
+    #[test]
+    fn a_signal_death_is_an_error_naming_the_cause() {
+        let (state, why) = judge(&JobOutcome::Failed { exit_code: 137 }, None);
+        assert_eq!(state, StatusState::Error);
+        assert!(why.contains("killed") && why.contains("9"), "{why}");
+        let (state, why) = judge(&JobOutcome::OomKilled, None);
+        assert_eq!(state, StatusState::Error);
+        assert!(why.contains("memory"), "{why}");
+    }
+
+    #[test]
+    fn clean_totals_and_exit_zero_are_success_and_report_ignored() {
+        let out = tail("test result: ok. 247 passed; 0 failed; 3 ignored; finished in 1s");
+        let (state, why) = judge(&JobOutcome::Succeeded, out.as_ref());
+        assert_eq!(state, StatusState::Success);
+        assert_eq!(why, "tests 247/0 ignored 3 fmt ok");
+    }
+
+    #[test]
+    fn a_nonzero_exit_with_clean_totals_still_fails() {
+        let out = tail("test result: ok. 10 passed; 0 failed; 0 ignored");
+        let (state, why) = judge(&JobOutcome::Failed { exit_code: 1 }, out.as_ref());
+        assert_eq!(state, StatusState::Failure);
+        assert_eq!(why, "tests 10/0 ignored 0 exit 1");
     }
 
     #[tokio::test]

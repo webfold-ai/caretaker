@@ -38,6 +38,8 @@ pub struct BoxSlotConfig {
     pub target_root: PathBuf,
     /// Wall-clock ceiling for the whole gate. `cargo-slot` itself also caps at 5400 s.
     pub timeout: Duration,
+    /// Refuse to start below this much free space on the target filesystem (box-run's floor).
+    pub min_free_mb: u64,
 }
 
 impl Default for BoxSlotConfig {
@@ -46,6 +48,7 @@ impl Default for BoxSlotConfig {
             cargo_slot: PathBuf::from("cargo-slot"),
             target_root: PathBuf::from("/factory/.target"),
             timeout: Duration::from_secs(5400),
+            min_free_mb: 6000,
         }
     }
 }
@@ -65,6 +68,10 @@ impl BoxSlotConfig {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .map_or(d.timeout, Duration::from_secs),
+            min_free_mb: std::env::var("BOX_SLOT_MIN_FREE_MB")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(d.min_free_mb),
         }
     }
 
@@ -118,6 +125,114 @@ pub fn target_dir(root: &Path, repo_url: &str, commit: &str) -> PathBuf {
     root.join(format!("ci-{}-{commit}", repo_name(repo_url)))
 }
 
+/// `df -m --output=avail` prints a header then one number.
+fn parse_df_avail(out: &str) -> Result<u64, String> {
+    let mut last = None;
+    for line in out.lines() {
+        let line = line.trim();
+        if !line.is_empty() && line != "Avail" {
+            last = Some(line);
+        }
+    }
+    last.and_then(|l| l.parse::<u64>().ok())
+        .ok_or_else(|| format!("cannot read df output: {out:?}"))
+}
+
+/// The box floor: never start a build under it.
+fn floor_check(free_mb: u64, min_mb: u64) -> Result<(), ExecutorError> {
+    if free_mb < min_mb {
+        return Err(ExecutorError::PrepareFailed(format!(
+            "box floor: {free_mb} MB free < {min_mb}"
+        )));
+    }
+    Ok(())
+}
+
+/// The nearest existing ancestor, for `df` before the target exists.
+fn existing_ancestor(path: &Path) -> PathBuf {
+    let mut p = path;
+    loop {
+        if p.exists() {
+            return p.to_path_buf();
+        }
+        match p.parent() {
+            Some(parent) => p = parent,
+            None => return PathBuf::from("/"),
+        }
+    }
+}
+
+async fn free_mb(path: &Path) -> Result<u64, String> {
+    let out = tokio::process::Command::new("df")
+        .args(["-m", "--output=avail"])
+        .arg(path)
+        .output()
+        .await
+        .map_err(|e| format!("cannot run df: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "df failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    parse_df_avail(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        total += if meta.is_dir() {
+            dir_size(&entry.path())
+        } else {
+            meta.len()
+        };
+    }
+    total
+}
+
+/// A target directory that removes itself on every exit path: an early return, an error, a
+/// panic, or the daemon dropping the prepared job. `remove_now` is the explicit cleanup; `Drop`
+/// is the guard.
+struct TargetDir {
+    path: PathBuf,
+}
+
+impl TargetDir {
+    fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// Delete the tree and return the bytes freed (0 when it is already gone).
+    fn remove_now(&self) -> u64 {
+        if !self.path.exists() {
+            return 0;
+        }
+        let bytes = dir_size(&self.path);
+        match std::fs::remove_dir_all(&self.path) {
+            Ok(()) => {
+                tracing::info!(path = %self.path.display(), bytes, "removed the job target");
+                bytes
+            }
+            Err(e) => {
+                tracing::warn!(path = %self.path.display(), error = %e, "could not remove the job target");
+                0
+            }
+        }
+    }
+}
+
+impl Drop for TargetDir {
+    fn drop(&mut self) {
+        self.remove_now();
+    }
+}
+
 fn outcome(exit: Exit) -> JobOutcome {
     if exit.timed_out {
         return JobOutcome::TimedOut;
@@ -132,7 +247,7 @@ fn outcome(exit: Exit) -> JobOutcome {
 
 struct SlotState {
     checkout: tempfile::TempDir,
-    target: PathBuf,
+    target: TargetDir,
 }
 
 pub struct BoxSlotExecutor {
@@ -202,6 +317,13 @@ impl Executor for BoxSlotExecutor {
 
     async fn prepare(&self, lease: &JobLease) -> Result<PreparedJob, ExecutorError> {
         let source = self.validate(lease)?;
+        // The box floor is checked before anything is created: a job that cannot fit must not
+        // start (and must not leave a target behind).
+        let probe = existing_ancestor(&self.cfg.target_root);
+        let free = free_mb(&probe)
+            .await
+            .map_err(ExecutorError::PrepareFailed)?;
+        floor_check(free, self.cfg.min_free_mb)?;
         let checkout = checkout_to_tempdir(source, false).await.map_err(|e| {
             ExecutorError::PrepareFailed(format!("checkout {}: {e}", source.commit))
         })?;
@@ -211,7 +333,10 @@ impl Executor for BoxSlotExecutor {
         })?;
         Ok(PreparedJob::new(
             lease.clone(),
-            SlotState { checkout, target },
+            SlotState {
+                checkout,
+                target: TargetDir::new(target),
+            },
         ))
     }
 
@@ -226,7 +351,7 @@ impl Executor for BoxSlotExecutor {
         let mut cmd = tokio::process::Command::new(&self.cfg.cargo_slot);
         cmd.args(&args)
             .current_dir(state.checkout.path())
-            .env("CARGO_TARGET_DIR", &state.target)
+            .env("CARGO_TARGET_DIR", &state.target.path)
             .env("CARGO_TERM_COLOR", "always");
         let started_at = Utc::now();
         let exit = run_streaming(cmd, events, Some(self.cfg.timeout))
@@ -243,14 +368,10 @@ impl Executor for BoxSlotExecutor {
     }
 
     async fn cleanup(&self, prepared: PreparedJob) -> Result<(), ExecutorError> {
-        // Dropping `SlotState` deletes the checkout. The target directory is a cache and stays.
-        let state = prepared.state::<SlotState>();
-        if !state.target.exists() {
-            return Err(ExecutorError::CleanupFailed(format!(
-                "target {} disappeared",
-                state.target.display()
-            )));
-        }
+        // The explicit step; `TargetDir`'s Drop repeats it harmlessly if cleanup is skipped.
+        // The checkout is deleted when `PreparedJob` is dropped.
+        let freed = prepared.state::<SlotState>().target.remove_now();
+        tracing::info!(bytes = freed, "box-slot cleanup done");
         Ok(())
     }
 }
@@ -259,6 +380,7 @@ impl Executor for BoxSlotExecutor {
 mod tests {
     #![expect(clippy::unwrap_used, reason = "test assertions")]
     use runner_core::testing::test_lease;
+    use runner_core::NullEventSink;
     use runner_protocol::SourceSpec;
 
     use super::*;
@@ -346,6 +468,70 @@ mod tests {
                 timed_out: true
             }),
             JobOutcome::TimedOut
+        );
+    }
+
+    #[test]
+    fn the_box_floor_refuses_below_six_thousand_mb() {
+        assert!(floor_check(6000, 6000).is_ok());
+        let e = floor_check(5999, 6000).unwrap_err().to_string();
+        assert!(e.contains("box floor: 5999 MB free < 6000"), "{e}");
+    }
+
+    #[test]
+    fn df_output_is_parsed() {
+        assert_eq!(parse_df_avail("Avail\n  24158\n").unwrap(), 24158);
+        assert!(parse_df_avail("Avail\n").is_err());
+    }
+
+    #[test]
+    fn the_target_guard_removes_the_tree_when_dropped() {
+        let root = tempfile::tempdir().unwrap();
+        let t = root.path().join("ci-x");
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::write(t.join("blob"), vec![0u8; 16]).unwrap();
+        {
+            let _guard = TargetDir::new(t.clone());
+            assert!(t.exists());
+        }
+        assert!(!t.exists(), "Drop must remove the target");
+    }
+
+    #[tokio::test]
+    async fn a_failing_job_still_removes_its_target() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let script = root.path().join("cargo-slot");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'test result: FAILED. 0 passed; 1 failed'\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let target = root.path().join("ci-iotadb-aaaa");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("blob"), vec![0u8; 4096]).unwrap();
+
+        let prepared = PreparedJob::new(
+            lease(&["cargo-slot", "test"]),
+            SlotState {
+                checkout: tempfile::tempdir().unwrap(),
+                target: TargetDir::new(target.clone()),
+            },
+        );
+        let exec = BoxSlotExecutor::new(BoxSlotConfig {
+            cargo_slot: script,
+            target_root: root.path().to_path_buf(),
+            timeout: Duration::from_secs(5),
+            min_free_mb: 0,
+        });
+        let result = exec.run(&prepared, &NullEventSink).await.unwrap();
+        assert!(!result.outcome.is_success());
+        exec.cleanup(prepared).await.unwrap();
+        assert!(
+            !target.exists(),
+            "the target must be gone after a failing job"
         );
     }
 }
