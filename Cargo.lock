@@ -638,6 +638,20 @@ name = "executor-agent"
 version = "0.1.0"
 
 [[package]]
+name = "executor-box-slot"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "runner-core",
+ "runner-protocol",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "executor-buildkit"
 version = "0.1.0"
 dependencies = [
@@ -737,6 +751,11 @@ dependencies = [
  "miniz_oxide",
  "zlib-rs",
 ]
+
+[[package]]
+name = "fleet-lease"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/saga?tag=v0.1.0#1aeedd937952cfad775b1b47b02ba8678bbff723"
 
 [[package]]
 name = "form_urlencoded"
@@ -1292,6 +1311,7 @@ name = "lore-runner"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "executor-box-slot",
  "executor-buildkit",
  "executor-microvm",
  "executor-oci",
@@ -1554,6 +1574,7 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "fleet-lease",
  "hex",
  "hmac 0.12.1",
  "http-body-util",
@@ -2055,7 +2076,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 [[package]]
 name = "saga-pipeline"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/saga?rev=42890a089030e47e0bee4ea497fec6740ce15173#42890a089030e47e0bee4ea497fec6740ce15173"
+source = "git+https://github.com/webfold-ai/saga?tag=v0.1.0#1aeedd937952cfad775b1b47b02ba8678bbff723"
 dependencies = [
  "chrono",
  "hex",

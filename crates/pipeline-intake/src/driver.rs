@@ -21,7 +21,9 @@ use saga_pipeline::lane::Lane;
 use saga_pipeline::preview;
 use saga_pipeline::run::{PipelineRun, RunError, RunState, Stage};
 
-use crate::ports::{DeployRequest, Deployer, EdgePort, Environment, JobPort};
+use crate::ports::{
+    DeployRequest, Deployer, EdgePort, Environment, JobPort, Status, StatusPort, StatusState,
+};
 use crate::store::{RunRecord, RunStore};
 
 #[derive(Debug, Clone)]
@@ -104,6 +106,12 @@ pub struct Driver {
     pub edge: Arc<dyn EdgePort>,
     pub deployer: Arc<dyn Deployer>,
     pub store: RunStore,
+    /// Where commit statuses go. `None` means the deployment has no forge token: runs still run.
+    status: Option<Arc<dyn StatusPort>>,
+    /// Prefix of the status context: the check is `<prefix>/<repo name>`.
+    status_context: String,
+    /// Base for a run's `target_url`; `{base}/runs/{id}` when set.
+    status_target_base: Option<String>,
     /// One lock per hostname. Everything that changes what a hostname serves (a release, a
     /// promote, a teardown) holds it, so a stale run can never land after a newer one or after a
     /// teardown.
@@ -135,8 +143,70 @@ impl Driver {
             edge,
             deployer,
             store: RunStore::new(),
+            status: None,
+            status_context: "webfold-ci".to_string(),
+            status_target_base: None,
             locks: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// Report commit statuses (context `<prefix>/<repo name>`) with an optional target URL base.
+    #[must_use]
+    pub fn with_status(
+        mut self,
+        status: Arc<dyn StatusPort>,
+        context_prefix: impl Into<String>,
+        target_base: Option<String>,
+    ) -> Self {
+        self.status = Some(status);
+        self.status_context = context_prefix.into();
+        self.status_target_base = target_base;
+        self
+    }
+
+    /// Write one commit status for run `id`. A missing port, or a forge that refuses, is a
+    /// warning: the run's own result is not changed by whether the status could be published.
+    async fn report(&self, id: &str, state: StatusState, description: impl Into<String>) {
+        let Some(port) = &self.status else {
+            return;
+        };
+        let Some(rec) = self.store.get(id) else {
+            return;
+        };
+        let repo = rec.req.build.project.clone();
+        let sha = rec.req.build.source.commit.clone();
+        let name = repo.rsplit('/').next().unwrap_or(repo.as_str()).to_string();
+        let status = Status {
+            repo,
+            sha,
+            context: format!("{}/{name}", self.status_context),
+            state,
+            description: description.into(),
+            target_url: self
+                .status_target_base
+                .as_ref()
+                .map(|b| format!("{}/runs/{id}", b.trim_end_matches('/'))),
+        };
+        if let Err(e) = port.set(&status).await {
+            tracing::warn!(run_id = %id, error = %e, "could not write the forge status");
+        }
+    }
+
+    /// Report the final state of a finished run, if it has one. Pending/running runs write nothing.
+    pub async fn report_final(&self, id: &str) {
+        let Some(rec) = self.store.get(id) else {
+            return;
+        };
+        let (state, description) = match rec.run.state() {
+            RunState::Succeeded => (StatusState::Success, "gate passed".to_string()),
+            RunState::Failed { stage, reason } => (
+                StatusState::Failure,
+                format!("failed at {stage:?}: {reason}"),
+            ),
+            RunState::Cancelled => (StatusState::Error, "run cancelled".to_string()),
+            _ => return,
+        };
+        self.report(id, state, description).await;
     }
 
     fn staging_hostname(&self, req: &RunRequest) -> String {
@@ -178,6 +248,10 @@ impl Driver {
         if !superseded.is_empty() {
             tracing::info!(%hostname, ?superseded, "older runs for this hostname were superseded");
         }
+        // A required check must appear as pending as soon as the run exists, before the build
+        // can take minutes: otherwise a PR shows no check at all while it waits.
+        self.report(&job_id, StatusState::Pending, "gate queued")
+            .await;
         Ok(Started {
             run_id: job_id,
             lane,
@@ -227,9 +301,15 @@ impl Driver {
         }
     }
 
-    /// Run the stages from the build result up to the approval gate (production) or to the end
-    /// (preview). Never panics and never returns an error: every failure is recorded on the run.
+    /// Run the stages and then publish the run's final state as a commit status.
     pub async fn drive(&self, run_id: &str, lane: Lane) {
+        self.drive_stages(run_id, lane).await;
+        self.report_final(run_id).await;
+    }
+
+    /// The stages themselves. Never panics and never returns an error: every failure is
+    /// recorded on the run.
+    async fn drive_stages(&self, run_id: &str, lane: Lane) {
         if !self.stage_build(run_id, lane).await {
             return;
         }
@@ -607,8 +687,14 @@ impl Driver {
         Ok(())
     }
 
-    /// Deploy the pinned digest to the production target and flip the production hostname to it.
+    /// Deploy the pinned digest to the production target and flip the production hostname to it,
+    /// then publish the final status.
     pub async fn promote(&self, run_id: &str) {
+        self.promote_stages(run_id).await;
+        self.report_final(run_id).await;
+    }
+
+    async fn promote_stages(&self, run_id: &str) {
         let Some(rec) = self.store.get(run_id) else {
             return;
         };

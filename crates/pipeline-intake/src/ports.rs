@@ -101,6 +101,52 @@ impl RunnerPort for NoRunners {
     }
 }
 
+/// The state carried by one commit status. The wire spelling is GitHub's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusState {
+    Pending,
+    Success,
+    Failure,
+    Error,
+}
+
+impl StatusState {
+    #[must_use]
+    pub const fn as_github(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Success => "success",
+            Self::Failure => "failure",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// One commit status to write back to the forge.
+///
+/// It deliberately carries no token and has a `Debug`: it is logged and compared in tests, and
+/// nothing in it is a secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// `owner/repo`, as the webhook names it.
+    pub repo: String,
+    /// The commit the status belongs to (a PR's head sha).
+    pub sha: String,
+    /// The check name branch protection requires, e.g. `webfold-ci/iotadb`.
+    pub context: String,
+    pub state: StatusState,
+    /// One line for the PR page (GitHub caps it at 140 characters).
+    pub description: String,
+    /// Where a reader can see the run, e.g. the intake's own `/runs/{id}`.
+    pub target_url: Option<String>,
+}
+
+/// Write commit statuses back to the forge. A failure here is logged and never fails the run.
+#[async_trait]
+pub trait StatusPort: Send + Sync {
+    async fn set(&self, status: &Status) -> Result<(), String>;
+}
+
 /// A deployer for operators who run the workload themselves: it maps `(project, environment)`
 /// to a fixed target they started out of band. It never starts anything.
 pub struct StaticDeployer {

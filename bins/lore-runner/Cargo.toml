@@ -16,6 +16,7 @@ path = "src/main.rs"
 runner-core = { workspace = true }
 runner-protocol = { workspace = true }
 executor-oci = { workspace = true }
+executor-box-slot = { workspace = true }
 executor-buildkit = { workspace = true }
 executor-microvm = { workspace = true }
 lease-client-iotadb = { workspace = true }

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lease_client_iotadb::{IotadbConfig, IotadbLeaseClient};
-use runner_core::{Daemon, ExecutorRegistry, host_capabilities, load_or_create_runner_id};
+use runner_core::{host_capabilities, load_or_create_runner_id, Daemon, ExecutorRegistry};
 
 #[tokio::main]
 async fn main() {
@@ -36,23 +36,42 @@ async fn main() {
     // Egress for `NetworkPolicy::Allowlist` jobs: public destinations only unless the operator opts in
     // (a registry on the LAN), via LORE_EGRESS_ALLOW_PRIVATE=1.
     let allow_private = std::env::var("LORE_EGRESS_ALLOW_PRIVATE").is_ok_and(|v| v == "1");
-    registry.register(Arc::new(
-        executor_oci::OciExecutor::new().with_egress(executor_oci::EgressConfig { allow_private, log: None }),
-    ));
+    registry.register(Arc::new(executor_oci::OciExecutor::new().with_egress(
+        executor_oci::EgressConfig {
+            allow_private,
+            log: None,
+        },
+    )));
+    // The box lane: cargo-slot runs the gate on the host, so it is advertised only where the
+    // box's slot binary actually exists.
+    let box_slot_cfg = executor_box_slot::BoxSlotConfig::from_env();
+    if box_slot_cfg.available() {
+        registry.register(Arc::new(executor_box_slot::BoxSlotExecutor::new(
+            box_slot_cfg,
+        )));
+    } else {
+        tracing::warn!("cargo-slot is not on PATH; this runner will not accept box-slot jobs");
+    }
     // Advertise `buildkit` only where `docker buildx` actually works, so the control plane never
     // leases a build to a runner that cannot run it.
     if buildx_available() {
         registry.register(Arc::new(executor_buildkit::BuildkitExecutor::new()));
     } else {
-        tracing::warn!("`docker buildx` is not available; this runner will not accept buildkit jobs");
+        tracing::warn!(
+            "`docker buildx` is not available; this runner will not accept buildkit jobs"
+        );
     }
 
     // Advertise `microvm` only where Firecracker + /dev/kvm exist (deploy/proxmox/MICROVM-CONTRACT.md).
     let microvm_cfg = executor_microvm::MicrovmConfig::from_env();
     if executor_microvm::MicrovmExecutor::available(&microvm_cfg) {
-        registry.register(Arc::new(executor_microvm::MicrovmExecutor::new(microvm_cfg)));
+        registry.register(Arc::new(executor_microvm::MicrovmExecutor::new(
+            microvm_cfg,
+        )));
     } else {
-        tracing::warn!("firecracker or /dev/kvm is not available; this runner will not accept microvm jobs");
+        tracing::warn!(
+            "firecracker or /dev/kvm is not available; this runner will not accept microvm jobs"
+        );
     }
 
     let capabilities = host_capabilities::probe(runner_id, registry.kinds());
@@ -72,7 +91,8 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let iotadb_addr = std::env::var("LORE_IOTADB_ADDR").unwrap_or_else(|_| "127.0.0.1:6390".to_string());
+    let iotadb_addr =
+        std::env::var("LORE_IOTADB_ADDR").unwrap_or_else(|_| "127.0.0.1:6390".to_string());
     let task_queue = std::env::var("LORE_TASK_QUEUE").unwrap_or_else(|_| "tq".to_string());
     let max_concurrent_jobs: usize = std::env::var("LORE_MAX_CONCURRENT_JOBS")
         .ok()
@@ -87,17 +107,21 @@ async fn main() {
     );
 
     // The iotadb key comes from the file named by IOTADB_KEY_FILE; a named-but-unreadable file stops startup.
-    let iotadb_cfg = match IotadbConfig::new(iotadb_addr, task_queue, signing_key).with_key_from_env() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!("{e}");
-            std::process::exit(1);
-        }
-    };
+    let iotadb_cfg =
+        match IotadbConfig::new(iotadb_addr, task_queue, signing_key).with_key_from_env() {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!("{e}");
+                std::process::exit(1);
+            }
+        };
     let lease_client = Arc::new(IotadbLeaseClient::new(iotadb_cfg));
     // An iotadb that requires a key we do not have (or refuses ours) is a startup failure, not a retry loop.
     match lease_client.check_access().await {
-        Err(e @ (lease_client_iotadb::AccessError::AuthRequired(_) | lease_client_iotadb::AccessError::AuthRejected(_))) => {
+        Err(
+            e @ (lease_client_iotadb::AccessError::AuthRequired(_)
+            | lease_client_iotadb::AccessError::AuthRejected(_)),
+        ) => {
             tracing::error!(error = ?e, "iotadb authentication failed at startup: set IOTADB_KEY_FILE to a file holding an iotadb key with scope iotadb:access");
             std::process::exit(1);
         }
@@ -105,7 +129,12 @@ async fn main() {
         Ok(()) => {}
     }
 
-    let daemon = Daemon::new(capabilities, Arc::new(registry), lease_client, max_concurrent_jobs);
+    let daemon = Daemon::new(
+        capabilities,
+        Arc::new(registry),
+        lease_client,
+        max_concurrent_jobs,
+    );
 
     // IotadbLeaseClient::poll_lease already blocks internally for up to
     // IotadbConfig::poll_timeout per BRPOP attempt (times max_claim_attempts), which is the real

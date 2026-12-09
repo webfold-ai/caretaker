@@ -24,6 +24,7 @@ required-features = ["iotadb"]
 
 [dependencies]
 saga-pipeline = { workspace = true }
+fleet-lease = { git = "https://github.com/webfold-ai/saga", tag = "v0.1.0" }
 runner-protocol = { workspace = true }
 lease-client-iotadb = { workspace = true, optional = true }
 axum = { workspace = true }

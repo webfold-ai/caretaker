@@ -21,8 +21,11 @@
 pub mod docker_deployer;
 pub mod driver;
 pub mod edge_http;
-pub mod ports;
 #[cfg(feature = "iotadb")]
 pub mod iotadb;
+pub mod leases;
+pub mod ports;
+pub mod pr_gate;
 pub mod server;
+pub mod status_github;
 pub mod store;
