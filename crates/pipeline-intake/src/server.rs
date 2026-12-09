@@ -18,12 +18,13 @@ use axum::{Json, Router};
 use chrono::Utc;
 use saga_pipeline::intake::{handle, Action, Delivery, IntakeConfig};
 use saga_pipeline::run::RunState;
-use saga_pipeline::runner::LeaseBook;
 use serde_json::{json, Value};
 use tracing::{error, info, warn};
 
 use crate::driver::{Driver, DriverError};
+use crate::leases::Leases;
 use crate::ports::RunnerPort;
+use crate::pr_gate::GateService;
 
 /// GitHub caps webhook payloads at 25 MiB; real pushes are far smaller.
 const MAX_BODY: usize = 5 * 1024 * 1024;
@@ -63,13 +64,15 @@ struct Inner {
     cfg: IntakeConfig,
     driver: Arc<Driver>,
     runners: Arc<dyn RunnerPort>,
-    leases: Mutex<LeaseBook>,
+    leases: Mutex<Leases>,
     seen: Mutex<Recent>,
     /// build dedupe key -> run id, for runs still in flight. `None` is a reservation: the build is
     /// being submitted and has no run id yet. Reserving is atomic with the check, so two
     /// concurrent deliveries for one commit cannot both submit.
     building: Mutex<HashMap<String, Option<String>>>,
     api_token: Option<String>,
+    /// The pull-request gate, when this deployment serves one.
+    gate: Option<Arc<GateService>>,
 }
 
 #[derive(Clone)]
@@ -85,15 +88,38 @@ impl AppState {
         runners: Arc<dyn RunnerPort>,
         api_token: Option<String>,
     ) -> Self {
+        Self::build(cfg, driver, runners, api_token, None)
+    }
+
+    /// A deployment that also serves the pull-request gate.
+    #[must_use]
+    pub fn with_gate(
+        cfg: IntakeConfig,
+        driver: Arc<Driver>,
+        runners: Arc<dyn RunnerPort>,
+        api_token: Option<String>,
+        gate: Arc<GateService>,
+    ) -> Self {
+        Self::build(cfg, driver, runners, api_token, Some(gate))
+    }
+
+    fn build(
+        cfg: IntakeConfig,
+        driver: Arc<Driver>,
+        runners: Arc<dyn RunnerPort>,
+        api_token: Option<String>,
+        gate: Option<Arc<GateService>>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 cfg,
                 driver,
                 runners,
-                leases: Mutex::new(LeaseBook::new()),
+                leases: Mutex::new(Leases::new()),
                 seen: Mutex::new(Recent::default()),
                 building: Mutex::new(HashMap::new()),
                 api_token: api_token.filter(|t| !t.is_empty()),
+                gate,
             }),
         }
     }
@@ -150,6 +176,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/webhooks/github", post(github_webhook))
+        .route("/webhooks/github/gate", post(github_gate))
         .route("/runs/{id}", get(get_run))
         .route("/runs/{id}/approve", post(approve_run))
         .route("/runs/{id}/reject", post(reject_run))
@@ -176,6 +203,14 @@ async fn github_webhook(State(st): State<AppState>, headers: HeaderMap, body: By
         }
     }
     reply
+}
+
+async fn github_gate(State(st): State<AppState>, headers: HeaderMap, body: Bytes) -> Reply {
+    let Some(gate) = st.inner.gate.clone() else {
+        return reply(503, json!({"error": "the PR gate is not configured"}));
+    };
+    let (code, v) = gate.deliver(&headers, &body).await;
+    reply(code, v)
 }
 
 /// Handle one delivery. Also returns the delivery id if this call marked it as seen.
@@ -475,7 +510,10 @@ async fn reject_run(
         .and_then(|v| v.get("reason").and_then(Value::as_str).map(str::to_string))
         .unwrap_or_else(|| "no reason given".to_string());
     match st.inner.driver.reject(&id, &who, &reason) {
-        Ok(()) => reply(200, json!({"status": "rejected"})),
+        Ok(()) => {
+            st.inner.driver.report_final(&id).await;
+            reply(200, json!({"status": "rejected"}))
+        }
         Err(e) => driver_error(&e),
     }
 }

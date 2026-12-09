@@ -19,6 +19,7 @@ members = [
     "crates/runner-core",
     "crates/lease-client-iotadb",
     "crates/executor-oci",
+    "crates/executor-box-slot",
     "crates/egress-proxy",
     "crates/executor-microvm",
     "crates/executor-buildkit",
@@ -45,9 +46,10 @@ publish = false
 # docs/NIX.md, sees only this repository), and the committed Cargo.lock never contained it. To work on
 # saga and lore-runner together, add `[patch."https://github.com/webfold-ai/saga"]` with the path
 # to your checkout in a local `.cargo/config.toml`, not here.
-# rev, not branch (temporary, owner-visible): webfold-ai/saga main at 126f52e has a manifest that does not parse
-# (Cargo.toml:65 `the table crate = ...`), so any consumer resolving it fails. Move to `branch = "main"` once saga is fixed.
-saga-pipeline = { git = "https://github.com/webfold-ai/saga", rev = "42890a089030e47e0bee4ea497fec6740ce15173" }
+# Tagged, per the fleet ruling that public repositories are consumed by tag. v0.1.0 is the
+# first semver tag and is at/after the commit that deleted `LeaseBook`; the intake adapts to
+# the `fleet-lease` fold (see crates/pipeline-intake/src/leases.rs).
+saga-pipeline = { git = "https://github.com/webfold-ai/saga", tag = "v0.1.0" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 tokio = { version = "1", features = ["full"] }
@@ -64,6 +66,7 @@ runner-protocol = { path = "crates/runner-protocol" }
 runner-core = { path = "crates/runner-core" }
 lease-client-iotadb = { path = "crates/lease-client-iotadb" }
 executor-oci = { path = "crates/executor-oci" }
+executor-box-slot = { path = "crates/executor-box-slot" }
 egress-proxy = { path = "crates/egress-proxy" }
 pipeline-intake = { path = "crates/pipeline-intake" }
 executor-microvm = { path = "crates/executor-microvm" }

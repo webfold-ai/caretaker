@@ -14,7 +14,8 @@ use hmac::{Hmac, Mac};
 use http_body_util::BodyExt;
 use pipeline_intake::driver::{Driver, DriverConfig};
 use pipeline_intake::ports::{
-    DeployRequest, Deployer, EdgePort, EdgeResponse, Environment, JobPort, NoRunners,
+    DeployRequest, Deployer, EdgePort, EdgeResponse, Environment, JobPort, NoRunners, Status,
+    StatusPort, StatusState,
 };
 use pipeline_intake::server::{router, AppState};
 use runner_protocol::{JobOutcome, JobOutput, JobResult, JobSpec, LeaseId, OutputArtifact};
@@ -286,7 +287,6 @@ struct FakeDeployer {
     retired: Mutex<Vec<String>>,
     fails: bool,
 }
-
 #[async_trait]
 impl Deployer for FakeDeployer {
     async fn deploy(&self, req: &DeployRequest) -> Result<String, String> {
@@ -305,12 +305,30 @@ impl Deployer for FakeDeployer {
 
 // ── harness ─────────────────────────────────────────────────────────────
 
+#[derive(Default)]
+struct FakeStatus {
+    seen: Mutex<Vec<Status>>,
+    fails: AtomicBool,
+}
+
+#[async_trait]
+impl StatusPort for FakeStatus {
+    async fn set(&self, status: &Status) -> Result<(), String> {
+        self.seen.lock().unwrap().push(status.clone());
+        if self.fails.load(Ordering::SeqCst) {
+            return Err("github is down".to_string());
+        }
+        Ok(())
+    }
+}
+
 struct Env {
     app: axum::Router,
     state: AppState,
     jobs: Arc<FakeJobs>,
     edge: Arc<FakeEdge>,
     deployer: Arc<FakeDeployer>,
+    status: Arc<FakeStatus>,
 }
 
 fn project(policy: PublishPolicy, test: &[&str]) -> ProjectConfig {
@@ -358,12 +376,9 @@ fn env_with(
     cfg.probe_attempts = 3;
     cfg.probe_interval = Duration::from_millis(1);
     cfg.build_wait = Duration::from_secs(5);
-    let driver = Arc::new(Driver::new(
-        cfg,
-        jobs.clone(),
-        edge.clone(),
-        deployer.clone(),
-    ));
+    let driver = Driver::new(cfg, jobs.clone(), edge.clone(), deployer.clone());
+    let status = Arc::new(FakeStatus::default());
+    let driver = Arc::new(driver.with_status(status.clone(), "webfold-ci", None));
     let mut projects = BTreeMap::new();
     projects.insert("acme/site".to_string(), project(policy, test));
     let icfg = IntakeConfig {
@@ -383,6 +398,7 @@ fn env_with(
         jobs,
         edge,
         deployer,
+        status,
     }
 }
 
@@ -1183,4 +1199,88 @@ async fn the_in_flight_build_map_does_not_grow_with_finished_runs() {
         1,
         "the finished run's entry was pruned"
     );
+}
+
+// ── commit status ──────────────────────────────────────────────────────
+
+async fn wait_for_statuses(e: &Env, n: usize) -> Vec<Status> {
+    for _ in 0..300 {
+        let seen = e.status.seen.lock().unwrap().clone();
+        if seen.len() >= n {
+            return seen;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "only {} status(es) were written: {:?}",
+        e.status.seen.lock().unwrap().len(),
+        *e.status.seen.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_successful_preview_publishes_pending_then_success_for_the_head_sha() {
+    let e = happy();
+    let (s, v) = webhook(&e.app, "push", "st1", &push("feat/login", 'a')).await;
+    assert_eq!(s, 202, "{v}");
+    wait_for(&e.app, v["run_id"].as_str().unwrap(), "succeeded").await;
+
+    let seen = wait_for_statuses(&e, 2).await;
+    assert_eq!(seen[0].state, StatusState::Pending);
+    assert_eq!(seen[1].state, StatusState::Success);
+    for st in &seen {
+        assert_eq!(st.repo, "acme/site");
+        assert_eq!(st.sha, "a".repeat(40));
+        assert_eq!(st.context, "webfold-ci/site");
+    }
+}
+
+#[tokio::test]
+async fn a_failing_gate_publishes_a_failure_naming_the_stage() {
+    let mut jobs = FakeJobs::new(Build::FullEvidence);
+    jobs.tests_pass = false;
+    let e = env_with(
+        jobs,
+        true,
+        false,
+        PublishPolicy::PRODUCTION,
+        &["cargo", "test"],
+        Some(TOKEN),
+    );
+    let (_, v) = webhook(&e.app, "push", "st2", &push("feat/x", 'b')).await;
+    wait_for(&e.app, v["run_id"].as_str().unwrap(), "failed").await;
+
+    let seen = wait_for_statuses(&e, 2).await;
+    assert_eq!(seen[1].state, StatusState::Failure);
+    assert!(
+        seen[1].description.contains("Test"),
+        "the failing stage is named: {}",
+        seen[1].description
+    );
+}
+
+#[tokio::test]
+async fn a_bad_signature_publishes_no_status_and_submits_nothing() {
+    let e = happy();
+    let body = serde_json::to_vec(&push("feat/x", 'a')).unwrap();
+    let bad = Request::builder()
+        .method("POST")
+        .uri("/webhooks/github")
+        .header("x-github-event", "push")
+        .header("x-hub-signature-256", "sha256=00")
+        .body(Body::from(body))
+        .unwrap();
+    assert_eq!(call(&e.app, bad).await.0, 401);
+    assert!(e.status.seen.lock().unwrap().is_empty());
+    assert!(e.jobs.executors().is_empty());
+}
+
+#[tokio::test]
+async fn a_forge_outage_does_not_fail_the_run() {
+    let e = happy();
+    e.status.fails.store(true, Ordering::SeqCst);
+    let (_, v) = webhook(&e.app, "push", "st3", &push("feat/x", 'c')).await;
+    wait_for(&e.app, v["run_id"].as_str().unwrap(), "succeeded").await;
+    let seen = wait_for_statuses(&e, 2).await;
+    assert_eq!(seen[1].state, StatusState::Success);
 }

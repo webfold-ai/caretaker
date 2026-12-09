@@ -9,6 +9,11 @@
 //! | `INTAKE_REGISTRY` | — | **yes** — registry namespace images are pushed to |
 //! | `INTAKE_LANES` | `oci` | no — comma list of lanes the runner pool offers (`oci`,`youki`,`kata`,`firecracker`,…) |
 //! | `INTAKE_API_TOKEN` / `_FILE` | — | no — bearer token for the approve/reject/rollback API; unset ⇒ those endpoints answer 503 |
+//! | `INTAKE_GITHUB_STATUS_TOKEN` / `_FILE` | — | no — forge token that writes commit statuses (needs only `statuses:write`); unset ⇒ runs still run but no status is published |
+//! | `INTAKE_STATUS_CONTEXT` | `webfold-ci` | no — the status context is `<this>/<repo name>`; branch protection requires that exact check |
+//! | `INTAKE_STATUS_TARGET_URL` | — | no — base URL for a run's `target_url` (`<base>/runs/<id>`) |
+//! | `INTAKE_GATE_PROJECTS_FILE` | — | no — JSON object `owner/repo -> {image, command, egress, env, subdir, timeout_secs, memory_limit_bytes, cpu_limit}`; set ⇒ `/webhooks/github/gate` serves the PR gate |
+//! | `INTAKE_GATE_WAIT_SECS` | 3600 | no — how long a PR gate may run before its status is written as a failure |
 //! | `INTAKE_EDGE_URL`, `INTAKE_EDGE_SECRET` / `_FILE` | — | no — `edge-lb` control API; unset ⇒ every edge call fails loudly |
 //! | `INTAKE_DOCKER_ADVERTISE_HOST` | — | no — set ⇒ deploy by running the pinned image on **this host's Docker** (hardened, loopback-bound), reachable by the edge at this address. Also `INTAKE_DOCKER_BIND` (default `127.0.0.1`), `INTAKE_DOCKER_PORT` (container port, default 8080), `INTAKE_DOCKER_MEMORY` (`512m`), `INTAKE_DOCKER_CPUS` (`1.0`) |
 //! | `INTAKE_STATIC_TARGETS_FILE` | — | no — JSON `[["owner/repo","preview|staging|production","http://host:port"],…]` of out-of-band workload targets; unset ⇒ deploys fail loudly |
@@ -23,9 +28,13 @@ use std::time::Duration;
 use pipeline_intake::docker_deployer::{DockerDeployer, DockerDeployerConfig, SystemDocker};
 use pipeline_intake::driver::{Driver, DriverConfig};
 use pipeline_intake::edge_http::{HttpEdge, NoEdge};
-use pipeline_intake::ports::{Deployer, EdgePort, NoDeployer, NoRunners, QueueMap, StaticDeployer};
 use pipeline_intake::iotadb::IotadbJobs;
+use pipeline_intake::ports::{
+    Deployer, EdgePort, JobPort, NoDeployer, NoRunners, QueueMap, StaticDeployer, StatusPort,
+};
+use pipeline_intake::pr_gate::{GateConfig, GateProject, GateService};
 use pipeline_intake::server::{router, AppState};
+use pipeline_intake::status_github::GithubStatus;
 use saga_pipeline::intake::{IntakeConfig, ProjectConfig};
 use saga_pipeline::lane::Lane;
 use saga_pipeline::runner::PoolLimits;
@@ -154,12 +163,64 @@ fn build() -> Result<(String, AppState), String> {
         iotadb_key,
     ));
 
-    let driver = Arc::new(Driver::new(
+    let driver = Driver::new(
         DriverConfig::new(registry, preview_domain.clone(), lanes),
-        jobs,
+        jobs.clone(),
         edge,
         deployer,
-    ));
+    );
+    let status_context = std::env::var("INTAKE_STATUS_CONTEXT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "webfold-ci".to_string());
+    let status_target = std::env::var("INTAKE_STATUS_TARGET_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let status: Option<Arc<dyn StatusPort>> = match secret("INTAKE_GITHUB_STATUS_TOKEN") {
+        Some(token) => {
+            let status = GithubStatus::new(token)?;
+            info!(context = %status_context, target_url = status_target.as_deref().unwrap_or("none"), "writing commit statuses");
+            Some(Arc::new(status))
+        }
+        None => {
+            warn!("INTAKE_GITHUB_STATUS_TOKEN unset: runs will not publish a commit status");
+            None
+        }
+    };
+    let driver = match &status {
+        Some(s) => driver.with_status(s.clone(), status_context.clone(), status_target.clone()),
+        None => driver,
+    };
+    let driver = Arc::new(driver);
+
+    // The PR gate is served only when a projects file is configured; it shares the webhook
+    // secret, the job queue and the status token with the deploy intake.
+    let gate = match std::env::var("INTAKE_GATE_PROJECTS_FILE")
+        .ok()
+        .filter(|p| !p.is_empty())
+    {
+        Some(path) => {
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("read {path}: {e}"))?;
+            let projects: BTreeMap<String, GateProject> =
+                serde_json::from_str(&text).map_err(|e| format!("parse {path}: {e}"))?;
+            if projects.is_empty() {
+                warn!(%path, "INTAKE_GATE_PROJECTS_FILE registers no projects");
+            }
+            let gate_jobs: Arc<dyn JobPort> = jobs;
+            Some(Arc::new(GateService::new(
+                GateConfig {
+                    webhook_secret: webhook_secret.clone().into_bytes(),
+                    projects,
+                    context_prefix: status_context.clone(),
+                    target_url_base: status_target.clone(),
+                    wait: Duration::from_secs(u64::from(env_u32("INTAKE_GATE_WAIT_SECS", 3600))),
+                },
+                gate_jobs,
+                status.clone(),
+            )))
+        }
+        None => None,
+    };
     let cfg = IntakeConfig {
         webhook_secret: webhook_secret.into_bytes(),
         preview_domain,
@@ -170,10 +231,11 @@ fn build() -> Result<(String, AppState), String> {
     if api_token.is_none() {
         warn!("INTAKE_API_TOKEN unset: approve/reject/rollback answer 503");
     }
-    Ok((
-        bind,
-        AppState::new(cfg, driver, Arc::new(NoRunners), api_token),
-    ))
+    let state = match gate {
+        Some(g) => AppState::with_gate(cfg, driver, Arc::new(NoRunners), api_token, g),
+        None => AppState::new(cfg, driver, Arc::new(NoRunners), api_token),
+    };
+    Ok((bind, state))
 }
 
 #[tokio::main]
@@ -203,8 +265,14 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    match lease_client_iotadb::IotadbLeaseClient::new(probe_cfg).check_access().await {
-        Err(e @ (lease_client_iotadb::AccessError::AuthRequired(_) | lease_client_iotadb::AccessError::AuthRejected(_))) => {
+    match lease_client_iotadb::IotadbLeaseClient::new(probe_cfg)
+        .check_access()
+        .await
+    {
+        Err(
+            e @ (lease_client_iotadb::AccessError::AuthRequired(_)
+            | lease_client_iotadb::AccessError::AuthRejected(_)),
+        ) => {
             tracing::error!(error = ?e, "pipeline-intake: iotadb authentication failed at startup: set IOTADB_KEY_FILE to a file holding an iotadb key with scope iotadb:access");
             std::process::exit(1);
         }
