@@ -59,7 +59,7 @@ categories = ["development-tools", "version-control"]
 
 [workspace.dependencies]
 sangsec = { git = "https://github.com/webfold-ai/talon", rev = "ce8732be0f93beb3ad46d9c06aeeab036a675a26" }
-telos-policy = { git = "https://github.com/webfold-ai/telos", rev = "5cd081e3cfd2717899a9e54a8a0287425d3eaed7" }
+telos-policy = { git = "https://github.com/webfold-ai/telos", tag = "v0.1.0" }
 
 tokio = { version = "1.40", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -125,7 +125,7 @@ clap = { version = "4", features = ["derive", "string", "unicode", "env"] }
 # string adapter at the same source/revision as telos-policy, so SWC uses it
 # in both normal/build and all-feature policy graphs.
 [patch.crates-io]
-smartstring = { git = "https://github.com/webfold-ai/telos", rev = "5cd081e3cfd2717899a9e54a8a0287425d3eaed7" }
+smartstring = { git = "https://github.com/webfold-ai/telos", tag = "v0.1.0" }
 
 [profile.dev]
 incremental = true
