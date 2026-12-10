@@ -15,10 +15,9 @@ path = "src/lib.rs"
 caretaker-domain = { path = "../caretaker-domain" }
 # The validation face (profile, drift, the expectation suite) is iotadb's, consumed as a
 # dependency rather than re-implemented. No tag carries `iotadb::validation` yet: the newest,
-# v0.1.1, predates it. So this is the `branch = "main"` form the owner's rule uses until a
-# repository releases the needed API; Cargo.lock holds the commit and caretaker-pins promotes
-# the pin to the tag once the owner cuts one.
-iotadb = { git = "https://github.com/webfold-ai/iotadb", branch = "main", default-features = false }
+# v0.1.1, predates it. TEMPORARY rev pin (TODO item 375): v0.1.2 is cut in the owner's item-335
+# window and this moves to the tag then. A branch pin moves silently; a rev pin is a fact.
+iotadb = { git = "https://github.com/webfold-ai/iotadb", rev = "0a773cb548e5365024bc9698ea77dd0581b68a5c", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_norway = { workspace = true }

@@ -2996,7 +2996,7 @@ dependencies = [
 [[package]]
 name = "iotadb"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/iotadb?branch=main#04037c3610581a2eee308e908a18b417f6459649"
+source = "git+https://github.com/webfold-ai/iotadb?rev=0a773cb548e5365024bc9698ea77dd0581b68a5c#0a773cb548e5365024bc9698ea77dd0581b68a5c"
 dependencies = [
  "aim-core",
  "apeiron 0.1.0 (git+https://github.com/webfold-ai/apeiron?rev=85b404b8dc89903c5c588a2cd1d10bfa5b9e64bc)",
@@ -3038,12 +3038,12 @@ dependencies = [
 [[package]]
 name = "iotadb-bm25"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/iotadb?branch=main#04037c3610581a2eee308e908a18b417f6459649"
+source = "git+https://github.com/webfold-ai/iotadb?rev=0a773cb548e5365024bc9698ea77dd0581b68a5c#0a773cb548e5365024bc9698ea77dd0581b68a5c"
 
 [[package]]
 name = "iotadb-log"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/iotadb?branch=main#04037c3610581a2eee308e908a18b417f6459649"
+source = "git+https://github.com/webfold-ai/iotadb?rev=0a773cb548e5365024bc9698ea77dd0581b68a5c#0a773cb548e5365024bc9698ea77dd0581b68a5c"
 
 [[package]]
 name = "ipnet"
@@ -3353,7 +3353,7 @@ dependencies = [
 [[package]]
 name = "kleis"
 version = "0.1.0"
-source = "git+https://github.com/webfold-ai/iotadb?branch=main#04037c3610581a2eee308e908a18b417f6459649"
+source = "git+https://github.com/webfold-ai/iotadb?rev=0a773cb548e5365024bc9698ea77dd0581b68a5c#0a773cb548e5365024bc9698ea77dd0581b68a5c"
 dependencies = [
  "sha2 0.10.9",
 ]
