@@ -13,7 +13,7 @@
 # Reference: docs/COMPLIANCE.md §11.6 rank-0 + §11.3 evidence + ISO/IEC
 # 27001 A.8.9 (configuration management).
 
-ARG RUST_IMAGE=rust:1.89
+ARG RUST_IMAGE=rust:1.99
 ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12
 
 # ----------------------------------------------------------------------------

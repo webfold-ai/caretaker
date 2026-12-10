@@ -60,8 +60,8 @@ Telos Cedar policy file, and passes both the Telos policy and the
 `ForgeStatusWriter` / `Comment` authorization gate. Each decision is written
 to the signed evidence stream with the exact repository, change, base SHA,
 head SHA, review run, and caretaker policy digest. The optional upstream Cedar
-dependency currently requires Rust 1.89; the default workspace remains at its
-declared Rust 1.88 minimum.
+dependency requires Rust 1.89; the workspace's declared MSRV is now 1.94
+(iotadb's `aim-core` needs it) and its toolchain pin is 1.99.
 
 It also has a typed proof-plan validator and receipt evaluator. The
 `docs/agents/proof-verifier.md` specialist currently activates when a change
