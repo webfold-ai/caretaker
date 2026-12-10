@@ -267,10 +267,12 @@ fn run_steps(
     refresh_cargo_lock(req.cargo_toml, req.package_name, req.plan.next)
         .map_err(|e| ("refresh Cargo.lock", ApplyError::Rewrite(format!("cargo update: {e}"))))?;
 
-    // Step 3: prepend to CHANGELOG.md if present, or create one.
+    // Step 3: prepend to CHANGELOG.md if present, or create one. A section for the planned
+    // version that is already there is kept, not duplicated.
     let existing = std::fs::read_to_string(req.changelog).unwrap_or_default();
-    let new_changelog = changelog::prepend_to_changelog_file(&existing, &req.plan.changelog);
-    std::fs::write(req.changelog, new_changelog).map_err(|e| {
+    let prepended = changelog::prepend_to_changelog_file(&existing, &req.plan.changelog);
+    let changelog_note = prepended.message();
+    std::fs::write(req.changelog, &prepended.contents).map_err(|e| {
         (
             "write CHANGELOG.md",
             ApplyError::Io {
@@ -331,6 +333,7 @@ fn run_steps(
         to: req.plan.next,
         tag: tag.to_owned(),
         commit_sha: git_head(req.repo_root).unwrap_or_default(),
+        changelog: changelog_note,
         evidence,
     })
 }
@@ -472,6 +475,9 @@ pub struct ApplyOutcome {
     /// What became of the bump's evidence. Always present: the evidence is what an auditor looks
     /// for, so its fate is part of the result, not a side effect.
     pub evidence: EvidenceReceipt,
+    /// Set when CHANGELOG.md already had a section for the new version: the section was kept
+    /// unchanged and this is the operator-facing line saying so.
+    pub changelog: Option<String>,
 }
 
 /// Where the bump's signed evidence event went.

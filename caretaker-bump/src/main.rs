@@ -217,6 +217,9 @@ fn main() -> Result<()> {
                 "bumped {} {} → {} (tag {})",
                 cli.package, outcome.from, outcome.to, outcome.tag
             );
+            if let Some(note) = &outcome.changelog {
+                println!("{note}");
+            }
             println!("{}", outcome.evidence.describe());
             if !outcome.evidence.is_verifiable() {
                 eprintln!("warning: {}", outcome.evidence.describe());
