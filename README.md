@@ -28,6 +28,24 @@ cargo run --release --bin caretakerctl -- verify --workdir . --profile standard
 
 `caretakerctl verify` runs a verification profile (`fast` or `standard`) on a local checkout without a daemon, and exits non-zero if any step fails. Other `caretakerctl` commands are `info`, `inventory`, `policy`, `evidence`, `ossf` and `qa`. See `examples/` for a minimal TOML config and policy bundle, and `docs/architecture.md` and `docs/CODE-REVIEW-SERVICE.md` for setup details.
 
+## The `webfold-ml` gate
+
+A model or dataset repository declares what to evaluate in `webfold-ml.yaml`: a name, the
+pipeline that produces the metrics, the path triggers, and the evals with their direction and
+tolerance. `caretakerctl webfold-ml` is the gate a PR runs:
+
+```sh
+caretakerctl webfold-ml --repo . --base origin/main --head "$PR_HEAD"
+caretakerctl webfold-ml --base-dir base/ --head-dir head/ --json
+```
+
+It profiles every changed `index`, `corpus`, `manifest` and `model-data` face at both revisions
+with iotaDB's validation suite (`iotadb::validation`), compares the two profiles, and exits 1
+when a metric moves past its tolerance. The drift threshold is pre-registered at 0.25;
+per-metric tolerances come from `.caretaker/webfold-ml-history.json` where it records one, else
+the 2 % default. A regression is a caretaker review finding: `--json` prints the report,
+`--comment` prints the PR comment (one hidden marker, so a re-run updates one comment).
+
 ## Scope and non-goals
 
 - It reviews and maintains code. It does not replace a human approver.

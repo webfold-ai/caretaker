@@ -24,6 +24,7 @@ caretaker-drift = { path = "../caretaker-drift" }
 caretaker-planner = { path = "../caretaker-planner" }
 caretaker-merge = { path = "../caretaker-merge" }
 caretaker-datasource = { path = "../caretaker-datasource" }
+caretaker-ml = { path = "../caretaker-ml" }
 caretaker-policy = { path = "../caretaker-policy" }
 
 clap = { workspace = true }

@@ -25,7 +25,7 @@ change will take effect anywhere.
 | `caretaker-pins` | `caretaker-datasource` | moves every stale `git` dependency pin to what its remote offers, aligns duplicates, refreshes the lock (`check`, `apply`, `sync`) | `fleet-update.sh` stage 1–2 (daily CronJob) |
 | `caretaker-toolchain` | `caretaker-datasource` | makes every compiler pin agree (`rust-toolchain.toml`, Dockerfile, `flake.nix`, workflows) and raises MSRV to what the graph needs | `fleet-update.sh` stage 3 |
 | `caretakers-bump` | `caretaker-bump` | conventional commits → semver bump + `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` + tag (`plan`, `apply`, `tag`) | `fleet-update.sh` stage 4; `semver.yml` gate; `release-on-main.yml` in the crates |
-| `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain`, and the remediation libraries `bump`, `drift`, `plan`, `merge` (each with `--dry-run`; see below) | a person, and `caretakerctl verify` in CI profiles |
+| `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain`, the `webfold-ml` model/dataset gate, and the remediation libraries `bump`, `drift`, `plan`, `merge` (each with `--dry-run`; see below) | a person, `caretakerctl verify` in CI profiles, and the `webfold-ml` gate on a PR |
 | `caretaker-gate` | `caretaker-gates` | one mechanical gate, run standalone (`build-box`, `profile`) | `caretakerctl verify`, the box |
 | `cargo-slot` | `caretaker-gates` | the build lane: resource gate (disk, memory, swap churn, swap headroom), one flock slot, capped systemd scope; exit 75 = could not start | workers, the box; see the build-slot practice |
 | `spbench` | `caretaker-spbench` | benchmark runner and statistics for wall-clock runs of external commands | a person / `caretaker-harness` |
@@ -45,6 +45,20 @@ each subcommand is a call into its library, and `--dry-run` computes and prints 
 because `fleet-update.sh`, `semver.yml` and `drift.yml` call them. `merge` stops at "propose": it asks the
 authorizer and, without `--dry-run`, builds a candidate. It has no path to the forge merge call, which is the
 daemon's, behind a human approval. Offline `plan` takes `--versions-file`; without it `plan` asks crates.io.
+
+### `caretakerctl webfold-ml`
+
+The model/dataset gate, in `caretaker-ml` and called from `caretakerctl/src/ml_cmd.rs`. It reads
+`webfold-ml.yaml` from the PR's head tree, profiles every changed data face (`index`, `corpus`,
+`manifest`, `model-data`) at base and head with iotaDB's validation suite, and judges every
+metric: drift at the pre-registered 0.25, per-metric at `.caretaker/webfold-ml-history.json`'s
+recorded tolerance or the 2 % default, and the declaration's evals in their declared direction
+when both runs' metrics are supplied. A regression is a caretaker `ReviewFinding`; the command
+exits 1 when one is gated. Base and head are two directories (`--base-dir`/`--head-dir`) or two
+revisions of one checkout (`--repo`/`--base`/`--head`). `README.md` has the short form.
+
+Adding iotadb as a dependency raised the workspace MSRV to 1.94 (its `aim-core` needs it); the
+toolchain pin is 1.99.
 
 ### Evidence signing key (`caretakers-bump`, `caretakerctl bump`)
 
