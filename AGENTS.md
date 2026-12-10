@@ -29,7 +29,7 @@ over-ride convention everywhere else.
 
 ## Workspace conventions
 
-- **Edition 2021, MSRV 1.89.** All members pin `version.workspace = true`,
+- **Edition 2021, MSRV 1.94** (iotadb's `aim-core` needs it; the toolchain pin is 1.99). All members pin `version.workspace = true`,
   `edition.workspace = true`, `rust-version.workspace = true`.
 - **webfold-ai dependency style.** `sangsec` (the `talon` repo), `telos-policy` and the rest come from
   `git = https://github.com/webfold-ai/…`. What the pin says, in this order of preference:

@@ -7,7 +7,7 @@
 #   docker build -f Dockerfile.fleet-update -t caretaker-fleet-update .
 #
 # ARG RUST_VERSION is a pin `caretaker-toolchain` keeps in step with rust-toolchain.toml.
-ARG RUST_VERSION=1.89.0
+ARG RUST_VERSION=1.99.0
 
 FROM rust:${RUST_VERSION} AS builder
 WORKDIR /build

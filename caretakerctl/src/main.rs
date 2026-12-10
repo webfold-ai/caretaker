@@ -26,6 +26,7 @@
 //!   `caretaker-bump`, `caretaker-drift`, `caretaker-planner` and `caretaker-merge` libraries; see
 //!   `remediate_cmd.rs`.
 
+mod ml_cmd;
 mod qa_cmd;
 mod remediate_cmd;
 
@@ -120,6 +121,13 @@ enum Cmd {
     /// hard-coded allowlist per principal, not Cedar and not read from a policy bundle, so a verdict
     /// here says what the stub allows, not what a deployed policy would.
     Merge(remediate_cmd::MergeArgs),
+    /// The `webfold-ml` gate: profile every changed data face of a PR at base and head, run
+    /// iotadb's validation suite over the pair, and exit 1 on a regression past tolerance.
+    ///
+    /// The faces are `index`, `corpus`, `manifest` and `model-data`; the tolerances are the
+    /// pre-registered drift threshold (0.25), the profile's recorded history and the 2 % default.
+    /// Findings are caretaker review findings.
+    WebfoldMl(ml_cmd::WebfoldMlArgs),
     /// Run a verification profile against a local checkout — standalone,
     /// no daemon required. Exits non-zero if any step fails.
     Verify {
@@ -344,6 +352,13 @@ fn main() -> Result<()> {
             rt.block_on(remediate_cmd::plan(a, base))
         }
         Cmd::Merge(a) => rt.block_on(remediate_cmd::merge(a)),
+        Cmd::WebfoldMl(a) => {
+            let code = ml_cmd::run(a)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Cmd::Verify {
             workdir,
             profile,
