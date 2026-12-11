@@ -175,6 +175,7 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 | `provision-build-box-blaze.sh` | install the pinned blaze release into `$TOOLS/bin`, sha256-checked, `--remove` to undo | the box, a developer machine; see the blaze practice |
 | `check-features-map.sh` | fails when a binary, script or page is not named on this page | CI (`ci.yml`), a person |
 | `check-full-suite.sh` | runs `cargo test --workspace` and fails when any class of test target (lib unit, bin unit, `tests/`, doctests) did not run | CI (`ci.yml`, once applied), a person |
+| `check-ml-gate.sh` | runs caretaker-ml's tests in a workspace of the three crates it needs, because the root workspace cannot resolve on a hosted runner | CI (`ci.yml`), a person |
 | `check-dep-sourcing.sh` | fail a manifest that depends on a path outside the repository (`DEP-1`) | CI, `caretakerctl verify` |
 | `assert_evidence_jsonl_valid.sh` | validate the evidence stream | CI |
 | `assert_policy_digest_stable.sh` | policy digests are unchanged | CI |
