@@ -18,10 +18,18 @@ What is wired (P1b): only the `/v2` routes of `freighter-oci-summ-server-handler
 | `freighter-oci-ocync-distribution` (lib `ocync_distribution`) | clowdhaus/ocync `crates/ocync-distribution` | `37474712c70d1d1e8d21cc0b5359e528496ed068` | Default feature is `non-fips` (upstream: `fips`, whose `aws-lc-fips-sys` needs a Go toolchain); `fips` stays selectable. Reason, recorded: the `fips` feature builds the AWS-LC FIPS module (Go toolchain and a validated-module build), which the build hosts and the nix package do not provide, and no FIPS requirement exists today; revisit if one appears. `rust-version` and `[lints] workspace = true` dropped (the workspace root differs). No source changes. Not taken in: the crate directory's `README.md` and `CLAUDE.md`. |
 | `freighter-oci-ocync-sync` (lib `ocync_sync`) | clowdhaus/ocync `crates/ocync-sync` | `37474712c70d1d1e8d21cc0b5359e528496ed068` | Depends on `ocync-distribution` with its default (non-fips) features instead of `default-features = false`; test helper `#[path]` fixed for the renamed directory. No source changes. Not taken in: the crate directory's `README.md` and `CLAUDE.md`. |
 
-Not taken in (P0): ocync's `ocync` binary crate, `bench/`, `xtask/`, `tools/`; summ's Dockerfiles, docs and scripts; Trow (phase P4, pinned for later at
-`Trow-Registry/trow` `1647223f78c6efc371b7ff52e301f230482c92c1`, licence kept as `LICENSE.trow`).
+Not taken in (P0): ocync's `ocync` binary crate, `bench/`, `xtask/`, `tools/`; summ's Dockerfiles, docs and scripts; Trow (see "Relevance decisions" below; licence kept as `LICENSE.trow`).
 
 `LICENSE.trow` is byte-identical to Trow's `LICENSE`. Its appendix placeholders use braces (`{yyyy}`), which differs from the standard Apache text; `LICENSE.summ` and `LICENSE.ocync` are byte-identical to each other and use the standard brackets (`[yyyy]`).
+
+## Relevance decisions (2026-12-10, Orca item 202)
+
+The inventory was re-read against this tree. A capability is taken only when a named consumer in our stack needs it this quarter; nothing is lifted "to be complete".
+
+- **Trow** (`Trow-Registry/trow` `1647223f78c6efc371b7ff52e301f230482c92c1`): TAKEN AS IDEA, NOT AS CODE. The proxy cache of any upstream registry and the approve/deny admission lists are already written natively in `freighter-oci-proxy` (P4, #15): a pull-through cache with per-upstream prefixes, single-flight fetches and bounded fetches, and a default-deny allow-list with optional digest pins. NOT TAKEN: the Trow crate itself; the containerd/cri-o mirror configuration (client configuration, and there is no containerd/cri-o consumer - the compose stacks name repositories and pin by digest); the validating admission webhook and the helm chart (no Kubernetes consumer this quarter; registry-side admission is the enforcement point for the compose stacks and caretaker, and a webhook would duplicate it at a layer we do not run). `LICENSE.trow` stays as provenance.
+- **summ** (`summcr/summ` `1b1604b943e951e278477294b783d72d5707eec7`): TAKEN: `summ-core`, `summ-meta`, `summ-registry`, `summ-storage` and `summ-server` (the `/v2` handlers). NOT MOUNTED: the discovery API, the web UI, the pull counters, the tag history and the purge/sweeper. No consumer: OCI clients and `freighter sync` use `/v2`; there is no UI to feed; operations use the metrics endpoint; the iotaDB blob face's offline collector is the GC path for blob bytes. The auth modes are superseded by our own Ory backend; the missing per-repository read isolation is a separate item (207), not a lift.
+- **ocync** (`clowdhaus/ocync` `37474712c70d1d1e8d21cc0b5359e528496ed068`): TAKEN: `ocync-distribution` and `ocync-sync`, the engine of `freighter sync`.
+- **MetaEngine**: RocksDB remains the recorded interim engine. The native replacement is an iotaDB-table `MetaEngine` (rule R25), tracked separately; the `MetaEngine` trait is the seam.
 
 ## RocksDB (summ-meta engine)
 RocksDB is a C++ dependency (`librocksdb-sys`, static link). RocksDB itself is dual-licensed Apache-2.0 / GPL-2.0; **we choose Apache-2.0**.
