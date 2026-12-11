@@ -16,3 +16,7 @@ This policy covers the code and releases published from `webfold-ai/caretaker`.
 ## Contact
 
 Security: security@webfold.ai. Privacy requests: privacy@webfold.ai.
+
+## See also
+
+The detailed policy for this repository is [`docs/security-policy.md`](docs/security-policy.md).
