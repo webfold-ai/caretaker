@@ -2148,10 +2148,13 @@ dependencies = [
 name = "freighter-oci-summ-registry"
 version = "0.1.1"
 dependencies = [
+ "aws-lc-rs",
  "freighter-oci-summ-core",
  "freighter-oci-summ-meta",
+ "hex",
  "oci-spec",
  "postcard",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "sha2 0.11.0",
