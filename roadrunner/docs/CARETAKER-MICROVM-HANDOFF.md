@@ -88,7 +88,7 @@ needs no change for this; it only must keep env stable (3.4).
 3.6 **Timing on the build node** (for picking `wait`): submit → result 39–51 s for the cargo-reapi seed workload (#23/#24 receipts), with
 the job's own `build_s` at 24–30 s under CPU contention. The runner's slice is capped (CPUWeight 20, CPUQuota 400 %).
 
-3.7 **Reachability.** the build node's queue is `m1-iotadb`, which serves **loopback only** (`127.0.0.1:6390`, unit description "loopback
+3.7 **Reachability.** the microVM runners' queue (`CARETAKER_RUNNER_QUEUE`) serves **loopback only** (`127.0.0.1:6390`, unit description "loopback
 only"). caretaker-runner, wherever it runs, cannot reach it today. One of these, as a deploy decision for the owner:
 (a) a key-authenticated listener on a reachable address (iotadb already requires a key; `IOTADB_KEY_FILE`), (b) an
 ssh-forwarded local port from the caretaker host, (c) run the producer on the build node. Until then the acceptance run uses (c).

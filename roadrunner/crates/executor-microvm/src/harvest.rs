@@ -2,7 +2,7 @@
 //! cargo-reapi cache entries from the guest's work drive into the shared store and rebuild the
 //! store image the next job attaches as drive `cache`.
 //!
-//! This is `harvest` and `rebuild_cache` from `images/microvm/scripts/mini1-run.sh` (item 186's
+//! This is `harvest` and `rebuild_cache` from the guest image's run script (item 186's
 //! script path), moved into the executor so lore-runner jobs add to the cache too (item 477; before
 //! this, `cleanup` deleted the work drive and every lore-runner job left the store unchanged).
 //!
