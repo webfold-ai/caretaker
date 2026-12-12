@@ -28,6 +28,9 @@
 #![recursion_limit = "256"]
 
 pub mod gates;
+/// Caretaker's own state machines as data: Mermaid/dot diagrams and the TLA+ spec everystate
+/// checks, all from one model (Orca item 129). `caretakerctl model_check` drives it.
+pub mod model_diagram;
 pub mod qa;
 
 use std::path::Path;

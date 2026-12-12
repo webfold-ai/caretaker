@@ -70,3 +70,19 @@ the structure of install/check-release.py (inspect a tarball's members without e
 links, devices or duplicates, no .env/key files, no private key blocks or GitHub tokens) and install/verify-release.sh
 (checksum before anything is trusted), as pinned at e7d5078e2409d91b9c6f6eebe97dc26efb1f4e6d and as adapted in
 webfold-ai/webfold-saas-api deploy/verify-bundle.{sh,py}. No drumsd source is included.
+
+its-brilliant/tla-diagram (Apache-2.0, Copyright 2026 Brilliant): caretaker-verification/src/model_diagram/mermaid.rs
+lifts the Mermaid stateDiagram-v2 emission conventions (the header shape, state "label" as SN aliasing by
+declaration index, the [*] initial marker, A --> B: Action transition labels, the generated-from header
+comment). No tla-diagram source is included: the renderer projects a model already held as Rust data
+rather than parsing a checker's dot dump. https://github.com/its-brilliant/tla-diagram
+
+mattzcarey/everystate (MIT): dependency of caretaker-verification (crates.io semver 0.4.9), driving the
+`caretakerctl model_check` gate: it checks the TLA+ modules model_diagram emits over caretaker's own
+state machines. One everystate check runs per process (its "one check per process" rule), under the
+hidden `caretakerctl __model-check-run` subcommand. https://github.com/mattzcarey/everystate
+
+hegeldev/hegel (MIT, the `hegeltest` crate): dev-dependency of caretaker-verification and caretaker-bump;
+the Hypothesis-style property tests over the state machines' invariants, the changelog guard's skip rules
+and semver monotonicity are written against its generators and `#[hegel::test]` runner.
+https://github.com/hegeldev/hegel

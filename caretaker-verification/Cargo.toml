@@ -13,6 +13,10 @@ caretaker-cargo = { path = "../caretaker-cargo" }
 caretaker-datasource = { path = "../caretaker-datasource" }
 caretaker-gates = { path = "../caretaker-gates" }
 caretaker-runner = { path = "../caretaker-runner" }
+# The merge-candidate lifecycle (CandidateState) is one of the machines model_diagram renders and
+# everystate checks. caretaker-merge does not depend on caretaker-verification, so this is acyclic.
+caretaker-merge = { path = "../caretaker-merge" }
+everystate = { workspace = true }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -36,3 +40,4 @@ tar = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+hegeltest = { workspace = true }
