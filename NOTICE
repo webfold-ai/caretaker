@@ -95,3 +95,13 @@ cloudflare/freighter (MIT OR Apache-2.0; authors Noah Kennedy and Kornel Lesińs
   summcr/summ, clowdhaus/ocync and (as an idea only) Trow-Registry/trow, each with its licence text kept unchanged
   (freighter/LICENSE.summ, LICENSE.ocync, LICENSE.trow). What was changed relative to each upstream is listed in
   freighter/UPSTREAM.md.
+
+webfold-ai/roadrunner (Apache-2.0, Webfold): roadrunner/ is the remote runner, merged into this repository with a
+redacted copy of its history (internal infrastructure documentation and host details removed; the private
+repository is the archive). It carries its own third-party record, roadrunner/THIRD-PARTY-NOTICES.md:
+runner-core adapts cirunlabs/cirun-agent (MIT, Copyright (c) 2021-2025 Cirun Labs) and executor-oci adapts
+rust-lang/rustwide (MIT OR Apache-2.0); the licence texts and the adapted parts are listed there.
+
+webfold-ai/saga (Apache-2.0, The saga authors): saga/crates/saga-pipeline and saga/crates/fleet-lease are taken
+tree-only from saga v0.1.0 (1aeedd937952cfad775b1b47b02ba8678bbff723), with saga's LICENSE, NOTICE and
+ATTRIBUTION.md kept unchanged in saga/.
