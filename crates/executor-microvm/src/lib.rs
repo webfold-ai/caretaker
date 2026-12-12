@@ -8,8 +8,11 @@
 //! directory and the lock. The wire contract with the guest image is `deploy/proxmox/MICROVM-CONTRACT.md`.
 //!
 //! ## Not here yet (named, not hidden)
-//! - `JobSpec::source` is refused: the per-job `work` drive that carries the checkout is the guest
-//!   image owner's half of the contract and is not wired.
+//! - `JobSpec::source` is accepted only for repositories mapped in `LORE_MICROVM_SOURCES` (https URL -> caretaker
+//!   `tenant/repo`) and only with `LORE_MICROVM_LEASE_CMD` set: the guest then fetches the pinned commit and pushes
+//!   `run/<wo>/attempt-1` through caretaker's runner git endpoint (vsock 5253), with a per-job lease delivered as a
+//!   root-only file (`/run/m1/gitauth`), and builds with cargo-reapi against the read-only `cache` drive
+//!   (`LORE_MICROVM_CACHE_IMG`). Any other source is refused.
 //! - Only `NetworkPolicy::None`: the VM is created without a NIC.
 //! - `ResourceLimits` are not mapped onto the VM; the host's `firecracker.slice` is the ceiling.
 
@@ -55,6 +58,14 @@ pub struct MicrovmConfig {
     /// unless `allow_owner_home` (explicit, `LORE_MICROVM_ALLOW_OWNER_HOME=1`; the recipe, tests and m1ctl never set it).
     pub homes_root: PathBuf,
     pub allow_owner_home: bool,
+    /// The shared compile cache (cargo-reapi store image), attached read-only as drive `cache`. A symlink is resolved
+    /// once per job, so a cache rebuilt while the job runs never changes under it. `None` = the image's own `cache.img`.
+    pub cache_img: Option<PathBuf>,
+    /// `<lease_cmd> <tenant> <repo> <wo>` prints a per-job caretaker git lease on stdout (never logged). Required for
+    /// source jobs; `None` = source jobs are refused.
+    pub lease_cmd: Option<PathBuf>,
+    /// `https://...` repo URL -> (caretaker tenant, repo). Only these sources are accepted.
+    pub sources: Vec<(String, String, String)>,
     pub admission: Admission,
 }
 
@@ -76,6 +87,9 @@ impl Default for MicrovmConfig {
             home_img: None, // no home drive unless explicitly configured
             homes_root: format!("{root}/homes").into(),
             allow_owner_home: false,
+            cache_img: None,
+            lease_cmd: None,
+            sources: Vec::new(),
             admission: Admission {
                 min_mem_mb: 6144,
                 min_disk_mb: 20480,
@@ -114,6 +128,9 @@ impl MicrovmConfig {
         if let Some(v) = var("BUDGET_PCT").and_then(|v| v.parse().ok()) { c.admission.budget_pct = v; }
         if let Some(v) = var("MIN_MEM_MB").and_then(|v| v.parse().ok()) { c.admission.min_mem_mb = v; }
         if let Some(v) = var("MIN_DISK_MB").and_then(|v| v.parse().ok()) { c.admission.min_disk_mb = v; }
+        if let Some(v) = var("CACHE_IMG") { c.cache_img = Some(v.into()); }
+        if let Some(v) = var("LEASE_CMD") { c.lease_cmd = Some(v.into()); }
+        if let Some(v) = var("SOURCES") { c.sources = parse_sources(&v); }
         c
     }
 }
@@ -127,8 +144,40 @@ fn is_safe_image_name(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Spec checks specific to this executor (the generic ones live in `JobSpec::validate`).
-fn validate_spec(job: &JobSpec) -> Result<(), String> {
+/// `LORE_MICROVM_SOURCES`: `https://forge/a.git=tenant/repo,https://forge/b.git=tenant/other`. Malformed entries are dropped
+/// (fail closed: an unmapped source is refused).
+fn parse_sources(v: &str) -> Vec<(String, String, String)> {
+    v.split(',')
+        .filter_map(|e| {
+            let (url, tr) = e.trim().split_once('=')?;
+            let (t, r) = tr.split_once('/')?;
+            let ok = |s: &str| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+            (url.starts_with("https://") && ok(t) && ok(r) && t != ".." && r != "..").then(|| (url.to_owned(), t.to_owned(), r.to_owned()))
+        })
+        .collect()
+}
+
+/// A job whose source the guest fetches (and whose result it pushes) through caretaker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceRun {
+    tenant: String,
+    repo: String,
+    commit: String,
+    /// Work order id: the lease name and the `run/<wo>/` ref namespace (56 hex: Kleis refuses longer ids).
+    wo: String,
+    /// `job.command` minus the leading `cargo`, handed to the guest's cargo-reapi as `M1_CARGO_ARGS`.
+    cargo_args: String,
+}
+
+fn work_order_id(job: &JobSpec, tenant: &str, repo: &str, commit: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(format!("roadrunner-microvm\0{}\0{tenant}\0{repo}\0{commit}", job.job_id).as_bytes());
+    d.iter().map(|b| format!("{b:02x}")).collect::<String>()[..56].to_owned()
+}
+
+/// Spec checks specific to this executor (the generic ones live in `JobSpec::validate`). A source job must name a mapped
+/// repository and a plain `cargo <args>` command (the guest runs it under cargo-reapi after fetching through caretaker).
+fn validate_spec(job: &JobSpec, sources: &[(String, String, String)]) -> Result<Option<SourceRun>, String> {
     job.validate().map_err(|e| e.to_string())?;
     if job.executor != "microvm" {
         return Err(format!("executor must be \"microvm\", got {:?}", job.executor));
@@ -136,13 +185,73 @@ fn validate_spec(job: &JobSpec) -> Result<(), String> {
     if !is_safe_image_name(&job.image) {
         return Err(format!("image must be a plain image name ([A-Za-z0-9._-], <=64), got {:?}", job.image));
     }
-    if job.source.is_some() {
-        return Err("source checkout is not wired for microvm jobs yet (work drive is the image owner's half of the contract)".into());
-    }
     if job.network != NetworkPolicy::None {
         return Err("microvm jobs get no network device yet; only NetworkPolicy::None".into());
     }
-    Ok(())
+    let Some(src) = &job.source else { return Ok(None) };
+    let Some((_, tenant, repo)) = sources.iter().find(|(u, _, _)| *u == src.repo_url) else {
+        return Err(format!("source {:?} is not mapped to a caretaker repository (LORE_MICROVM_SOURCES)", src.repo_url));
+    };
+    if !src.subdir.is_empty() {
+        return Err("source subdir is not supported for microvm jobs".into());
+    }
+    if job.command.first().map(String::as_str) != Some("cargo") || job.command.len() < 2 {
+        return Err("a microvm source job runs `cargo <args>` (under cargo-reapi in the guest)".into());
+    }
+    let args = &job.command[1..];
+    if args.iter().any(|a| a.is_empty() || !a.bytes().all(|b| b.is_ascii_graphic())) {
+        return Err("cargo arguments must be non-empty printable words without spaces".into());
+    }
+    Ok(Some(SourceRun {
+        tenant: tenant.clone(),
+        repo: repo.clone(),
+        commit: src.commit.clone(),
+        wo: work_order_id(job, tenant, repo, &src.commit),
+        cargo_args: args.join(" "),
+    }))
+}
+
+/// The exec request for a source job: the guest supervisor with this job's work order and commit. Caller-supplied `M1_*`
+/// variables are dropped so a job cannot redirect the tenant, repo or cargo arguments.
+fn source_exec_job(job: &JobSpec, s: &SourceRun, now_unix: i64) -> JobSpec {
+    let mut j = job.clone();
+    j.command = vec!["/bin/m1-bootstrap".into(), s.wo.clone(), s.commit.clone()];
+    j.workdir = None;
+    j.env.retain(|(k, _)| !k.starts_with("M1_"));
+    j.env.extend([
+        ("M1_TENANT".to_owned(), s.tenant.clone()),
+        ("M1_REPO".to_owned(), s.repo.clone()),
+        ("M1_CARGO_ARGS".to_owned(), s.cargo_args.clone()),
+        // A restored guest's clock and entropy are the snapshot's: the supervisor sets both first.
+        ("M1_NOW".to_owned(), now_unix.to_string()),
+        ("M1_SEED".to_owned(), seed()),
+    ]);
+    j
+}
+
+fn seed() -> String {
+    use std::io::Read;
+    let mut b = [0u8; 32];
+    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Run `<lease_cmd> <tenant> <repo> <wo>`; its stdout is the bearer. Neither stdout nor the key is ever logged.
+async fn issue_lease(cmd: &Path, s: &SourceRun) -> Result<String, String> {
+    let out = Command::new(cmd)
+        .args([&s.tenant, &s.repo, &s.wo])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .map_err(|e| format!("lease command {}: {e}", cmd.display()))?;
+    if !out.status.success() {
+        return Err(format!("lease command failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let key = String::from_utf8(out.stdout).map_err(|_| "lease is not UTF-8".to_owned())?.trim().to_owned();
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("lease command printed no usable key".into());
+    }
+    Ok(key)
 }
 
 struct Vm {
@@ -157,6 +266,8 @@ struct Vm {
     bridge: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
     /// Exclusive flock on `<homes_root>/owner.lock` while the owner volume is attached (see `lock_owner_exclusive`).
     _owner_lock: Option<std::fs::File>,
+    /// Set for a source job: the guest fetches, builds and pushes through caretaker.
+    source: Option<SourceRun>,
 }
 
 /// Which admission class a job is: `M1_VM_CLASS=light` in the job env, otherwise a build VM.
@@ -210,7 +321,7 @@ impl MicrovmExecutor {
             .spawn()
             .map_err(|e| ExecutorError::PrepareFailed(format!("spawn {}: {e}", self.cfg.firecracker.display())))?;
         if let Some(pid) = child.id() { lock.set_pid(pid); } // the slot now lives and dies with the VMM itself
-        let mut vm = Vm { child, run: run.clone(), vsock: vsock.clone(), ready_ms: 0, restored: false, _lock: lock, bridge: None, _owner_lock: None };
+        let mut vm = Vm { child, run: run.clone(), vsock: vsock.clone(), ready_ms: 0, restored: false, _lock: lock, bridge: None, _owner_lock: None, source: None };
         // Listen for guest -> caretaker traffic BEFORE the guest can run (it may connect right after resume).
         if let Some(target) = &self.cfg.caretaker_addr {
             let uds = bridge::bridge_socket_path(&vsock, bridge::CARETAKER_VSOCK_PORT);
@@ -223,15 +334,20 @@ impl MicrovmExecutor {
             make_work_img(&work, self.cfg.work_size_mb).await?;
             fc_api::wait_for_socket(&api, Duration::from_secs(5)).await?;
             let home = self.cfg.home_img.as_deref();
+            // Resolve the cache once: a store rebuilt (and its `current` link moved) during this job never changes under it.
+            let cache = match &self.cfg.cache_img {
+                Some(c) => Some(std::fs::canonicalize(c).map_err(|e| format!("cache image {}: {e}", c.display()))?),
+                None => None,
+            };
             match self.snapshot_for(&job.image) {
                 Some((state, mem)) => {
                     // Drive paths are baked into a snapshot: re-point work/home at this job's files before resuming.
-                    fc_api::load_snapshot(&api, &state, &mem, &vsock, &work, home).await?;
+                    fc_api::load_snapshot(&api, &state, &mem, &vsock, &work, home, cache.as_deref()).await?;
                     vm.restored = true;
                 }
                 None => {
                     let img = self.cfg.images_dir.join(&job.image);
-                    fc_api::cold_boot(&api, &img, &vsock, self.cfg.vcpu, mem_mib, &work, home).await?;
+                    fc_api::cold_boot(&api, &img, &vsock, self.cfg.vcpu, mem_mib, &work, home, cache.as_deref()).await?;
                 }
             }
             agent::wait_ready(&vsock, self.cfg.ready_timeout).await
@@ -271,7 +387,16 @@ impl Executor for MicrovmExecutor {
             Some(h) if is_owner_home(h, &self.cfg.homes_root) => Some(admission::lock_owner_exclusive(&self.cfg.homes_root).map_err(|e| ExecutorError::PrepareFailed(format!("owner volume busy: {e}")))?),
             _ => None,
         };
-        validate_spec(&lease.job).map_err(ExecutorError::InvalidSpec)?;
+        let source = validate_spec(&lease.job, &self.cfg.sources).map_err(ExecutorError::InvalidSpec)?;
+        if source.is_some() && self.cfg.caretaker_addr.is_none() {
+            return Err(ExecutorError::InvalidSpec("source jobs need the caretaker bridge (LORE_MICROVM_CARETAKER_ADDR)".into()));
+        }
+        // A source job gets its lease before any VM exists (nothing to tear down if Kleis refuses).
+        let lease_key = match (&source, &self.cfg.lease_cmd) {
+            (Some(s), Some(cmd)) => Some(issue_lease(cmd, s).await.map_err(ExecutorError::PrepareFailed)?),
+            (Some(_), None) => return Err(ExecutorError::InvalidSpec("source jobs need LORE_MICROVM_LEASE_CMD (no lease, no caretaker access)".into())),
+            (None, _) => None,
+        };
         if let Some(target) = &self.cfg.caretaker_addr {
             bridge::probe(target).await.map_err(|e| ExecutorError::PrepareFailed(format!("failing closed: {e}")))?;
         }
@@ -283,6 +408,17 @@ impl Executor for MicrovmExecutor {
             .map_err(|e| ExecutorError::PrepareFailed(e.to_string()))?;
         let mut vm = self.boot(lease, lock).await?;
         vm._owner_lock = owner_lock;
+        if let Some(key) = lease_key {
+            // The lease reaches the guest as a root-only git config file, never as environment or a command argument.
+            let gitauth = format!("[http]\n\textraHeader = Authorization: Bearer {key}\n");
+            if let Err(e) = agent::put(&vm.vsock, "/run/m1/gitauth", &gitauth).await {
+                if let Some(b) = vm.bridge.take() { b.abort(); }
+                let _ = vm.child.kill().await;
+                let _ = std::fs::remove_dir_all(&vm.run);
+                return Err(ExecutorError::PrepareFailed(e));
+            }
+        }
+        vm.source = source;
         Ok(PreparedJob::new(lease.clone(), vm))
     }
 
@@ -292,6 +428,14 @@ impl Executor for MicrovmExecutor {
         let started_at = Utc::now();
         events.emit_progress(&format!("microvm ready in {} ms ({})", vm.ready_ms, if vm.restored { "snapshot restore" } else { "cold boot" }));
         let timeout = job.timeout_secs.map(Duration::from_secs);
+        // A source job runs the guest's supervisor: fetch <commit> through caretaker, cargo-reapi <args> against the
+        // read-only cache drive, push run/<wo>/attempt-1 through caretaker, print evidence. The host never mounts the
+        // guest's work drive.
+        let source_job = vm.source.as_ref().map(|s| {
+            events.emit_progress(&format!("source job: wo {} {}/{} at {} via caretaker", s.wo, s.tenant, s.repo, s.commit));
+            source_exec_job(job, s, Utc::now().timestamp())
+        });
+        let job = source_job.as_ref().unwrap_or(job);
         let exit = agent::exec(&vm.vsock, job, timeout, |stream, line| events.emit_line(stream, line))
             .await
             .map_err(ExecutorError::RunFailed)?;
@@ -346,7 +490,7 @@ mod tests {
 
     #[test]
     fn plain_spec_is_accepted() {
-        assert!(validate_spec(&spec()).is_ok());
+        assert!(validate_spec(&spec(), &[]).is_ok());
     }
 
     #[test]
@@ -354,7 +498,7 @@ mod tests {
         for bad in ["", ".", "..", "../x", "a/b", "a b", "x;rm", &"a".repeat(65)] {
             let mut s = spec();
             s.image = bad.into();
-            assert!(validate_spec(&s).is_err(), "{bad:?} must be refused");
+            assert!(validate_spec(&s, &[]).is_err(), "{bad:?} must be refused");
         }
     }
 
@@ -362,13 +506,76 @@ mod tests {
     fn wrong_executor_network_and_source_are_refused() {
         let mut s = spec();
         s.executor = "oci".into();
-        assert!(validate_spec(&s).unwrap_err().contains("microvm"));
+        assert!(validate_spec(&s, &[]).unwrap_err().contains("microvm"));
         let mut s = spec();
         s.network = NetworkPolicy::Allowlist { hosts: vec!["example.com".into()] };
-        assert!(validate_spec(&s).unwrap_err().contains("network"));
+        assert!(validate_spec(&s, &[]).unwrap_err().contains("network"));
         let mut s = spec();
         s.source = Some(runner_protocol::SourceSpec { repo_url: "https://x/y".into(), commit: "a".repeat(40), subdir: String::new() });
-        assert!(validate_spec(&s).unwrap_err().contains("source"));
+        assert!(validate_spec(&s, &[]).unwrap_err().contains("source"));
+    }
+
+    fn mapped() -> Vec<(String, String, String)> {
+        parse_sources("https://forge.invalid/webfold/testrepo.git=webfold/testrepo")
+    }
+
+    fn source_spec(cmd: &[&str]) -> JobSpec {
+        let mut s = spec();
+        s.command = cmd.iter().map(|c| (*c).to_owned()).collect();
+        s.source = Some(runner_protocol::SourceSpec {
+            repo_url: "https://forge.invalid/webfold/testrepo.git".into(),
+            commit: "d6a5ff310fb870ac97a460fc8da34afdf4b32d7f".into(),
+            subdir: String::new(),
+        });
+        s
+    }
+
+    #[test]
+    fn sources_parse_fail_closed() {
+        assert_eq!(mapped(), vec![("https://forge.invalid/webfold/testrepo.git".into(), "webfold".into(), "testrepo".into())]);
+        for bad in ["http://x/y=a/b", "https://x/y=a", "https://x/y=../b", "https://x/y=a/b c", "=a/b", "https://x/y"] {
+            assert!(parse_sources(bad).is_empty(), "{bad:?} must be dropped");
+        }
+    }
+
+    #[test]
+    fn a_mapped_source_job_becomes_a_caretaker_run() {
+        let job = source_spec(&["cargo", "build", "--release", "--locked", "--offline"]);
+        let s = validate_spec(&job, &mapped()).unwrap().expect("source run");
+        assert_eq!((s.tenant.as_str(), s.repo.as_str()), ("webfold", "testrepo"));
+        assert_eq!(s.cargo_args, "build --release --locked --offline");
+        assert_eq!(s.wo.len(), 56);
+        assert!(s.wo.bytes().all(|b| b.is_ascii_hexdigit()));
+        // Deterministic per job, distinct across jobs.
+        assert_eq!(validate_spec(&job, &mapped()).unwrap().unwrap().wo, s.wo);
+        let other = source_spec(&["cargo", "build"]);
+        assert_ne!(validate_spec(&other, &mapped()).unwrap().unwrap().wo, s.wo);
+    }
+
+    #[test]
+    fn source_jobs_refuse_unmapped_repos_non_cargo_commands_and_subdirs() {
+        assert!(validate_spec(&source_spec(&["cargo", "build"]), &[]).unwrap_err().contains("not mapped"));
+        assert!(validate_spec(&source_spec(&["sh", "-c", "x"]), &mapped()).unwrap_err().contains("cargo"));
+        assert!(validate_spec(&source_spec(&["cargo"]), &mapped()).unwrap_err().contains("cargo"));
+        assert!(validate_spec(&source_spec(&["cargo", "build x"]), &mapped()).is_err());
+        let mut j = source_spec(&["cargo", "build"]);
+        j.source.as_mut().unwrap().subdir = "sub".into();
+        assert!(validate_spec(&j, &mapped()).unwrap_err().contains("subdir"));
+    }
+
+    #[test]
+    fn the_source_exec_runs_the_supervisor_and_drops_caller_m1_vars() {
+        let mut job = source_spec(&["cargo", "build", "--release"]);
+        job.env = vec![("M1_REPO".into(), "evil".into()), ("RUST_LOG".into(), "info".into())];
+        let s = validate_spec(&job, &mapped()).unwrap().unwrap();
+        let x = source_exec_job(&job, &s, 1_796_000_000);
+        assert_eq!(x.command, vec!["/bin/m1-bootstrap".to_owned(), s.wo.clone(), s.commit.clone()]);
+        let get = |k: &str| x.env.iter().filter(|(a, _)| a == k).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+        assert_eq!(get("M1_REPO"), vec!["testrepo".to_owned()]);
+        assert_eq!(get("M1_CARGO_ARGS"), vec!["build --release".to_owned()]);
+        assert_eq!(get("M1_NOW"), vec!["1796000000".to_owned()]);
+        assert_eq!(get("RUST_LOG"), vec!["info".to_owned()]);
+        assert_eq!(get("M1_SEED")[0].len(), 64);
     }
 
     #[test]
