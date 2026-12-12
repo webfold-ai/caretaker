@@ -1,0 +1,18 @@
+[package]
+name = "egress-proxy"
+description = "A deny-by-default CONNECT proxy that enforces a job's NetworkPolicy::Allowlist (host:port list). No credentials pass through it: tunnels are opaque TCP and no header is read beyond the request line. Every decision is logged through a ConnectionLog."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/webfold-ai/roadrunner"
+publish = false
+
+[lib]
+name = "egress_proxy"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+thiserror = "2"
+tracing = "0.1"
+chrono = { version = "0.4", features = ["serde"] }

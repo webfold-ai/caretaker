@@ -1,0 +1,28 @@
+[package]
+name = "runner-core"
+description = "Lease protocol, job state machine, Executor trait, and the runner daemon's lifecycle (identity, capability probe, lease poll loop, executor dispatch, monitor, report). Adapts cirun-agent's (MIT) daemon-lifecycle shape onto runner-protocol's native lease format instead of cirun.io's proprietary control plane. See src/lib.rs for the exact attribution and what was and wasn't kept."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/webfold-ai/roadrunner"
+publish = false
+
+[lib]
+name = "runner_core"
+
+[dependencies]
+runner-protocol = { path = "../runner-protocol" }
+async-trait = "0.1"
+tokio = { version = "1", features = ["full"] }
+thiserror = "2"
+tracing = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v7", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+sysinfo = "0.32"
+tempfile = "3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }

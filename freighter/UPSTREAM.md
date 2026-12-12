@@ -44,7 +44,7 @@ Upstream code that this fork carries unchanged keeps its upstream copyright line
 
 ## summ, ocync, Trow
 
-Hard forks taken INTO this workspace (the house pattern used for Dynamo/uzu in webtrainer): the source is copied at a recorded
+Hard forks taken INTO this workspace (the house pattern used for Dynamo/uzu in omnigenous): the source is copied at a recorded
 upstream commit, crates are renamed with the `freighter-oci-` prefix, the original library name is kept through `[lib] name`
 so source files keep their `use summ_core::...` paths, each crate has a standalone `Cargo.toml` with a
 `[package.metadata.upstream]` note, and the upstream licence text is kept unchanged at the repository root (`LICENSE.summ`,

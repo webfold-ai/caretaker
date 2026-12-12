@@ -17,7 +17,7 @@ mention, so the map cannot drift silently again.
 
 ## Entry points
 
-Fifteen binaries in twelve packages (two of them in `freighter/`, see below). "Runs it" is the only column that matters when deciding whether a
+Nineteen binaries in fifteen packages (two in `freighter/`, four in `roadrunner/`). "Runs it" is the only column that matters when deciding whether a
 change will take effect anywhere.
 
 | binary | package | what it does | runs it |
@@ -37,6 +37,10 @@ change will take effect anywhere.
 | `faultbox`, `faultbox-seal-token` | `caretaker-chaos` | toxiproxy-shaped TCP chaos proxy with a REST control plane | a person / `caretaker-harness` |
 | `freighter` | `freighter` (`freighter/crates/freighter`) | the registry server: a private Cargo registry and, with the `oci` feature and `service.oci.enabled`, an OCI distribution registry; `freighter sync` mirrors digest-pinned images | a deployment (`freighter/deploy/`, `freighter/nix/`, `freighter/docker/`); see below |
 | `freighter-client` | `freighter-client` | a very basic Cargo registry client, for testing (feature `binary`) | a person |
+| `lore-runner` | `lore-runner` (`roadrunner/bins/lore-runner`) | the runner daemon: leases jobs from the iotaDB queue, runs each in an executor (OCI, BuildKit, box-slot, microVM), reports the result | a deployment; `roadrunner/README.md` |
+| `lore-submit` | `lore-runner` | submits a job to the queue and waits for its result | a person / CI |
+| `m1-vsock-bridge` | `executor-microvm` (`roadrunner/crates/executor-microvm`) | relays a microVM guest's vsock connections to the caretaker endpoint | the microVM host |
+| `pipeline-intake` | `pipeline-intake` (`roadrunner/crates/pipeline-intake`) | GitHub webhook intake: verify, build via lore-runner, test, deploy, probe, promote (feature `iotadb`) | a deployment |
 
 ### `caretakerctl bump | drift | plan | merge`
 

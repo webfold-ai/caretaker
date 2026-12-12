@@ -14,7 +14,7 @@ serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
 [dev-dependencies]
-postcard = { version = "1", features = ["alloc"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }  # caretaker move: no heapless-cas (heapless 0.7 advisories); only alloc is used
 
 [package.metadata.upstream]
 repo = "https://github.com/summcr/summ"

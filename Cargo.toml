@@ -58,6 +58,27 @@ members = [
     "freighter/crates/freighter-oci-sync",
     "freighter/crates/freighter-oci-iotadb-blobs",
     "freighter/crates/freighter-oci-proxy",
+    # roadrunner: the remote runner (job-lease protocol, executors, the lore-runner binary, the PR intake),
+    # merged in with its (redacted) history; see roadrunner/README.md. Its crates keep their own version
+    # (0.1.0), edition and MSRV, written out in each manifest.
+    "roadrunner/crates/runner-protocol",
+    "roadrunner/crates/runner-core",
+    "roadrunner/crates/lease-client-iotadb",
+    "roadrunner/crates/executor-oci",
+    "roadrunner/crates/executor-box-slot",
+    "roadrunner/crates/egress-proxy",
+    "roadrunner/crates/executor-microvm",
+    "roadrunner/crates/executor-buildkit",
+    "roadrunner/crates/executor-agent",
+    "roadrunner/crates/artifact-client",
+    "roadrunner/crates/log-stream",
+    "roadrunner/crates/attestation",
+    "roadrunner/crates/pipeline-intake",
+    "roadrunner/bins/lore-runner",
+    # saga: the two crates roadrunner's PR intake needs, taken tree-only from webfold-ai/saga v0.1.0
+    # (1aeedd937952cfad775b1b47b02ba8678bbff723); see saga/NOTICE.
+    "saga/crates/saga-pipeline",
+    "saga/crates/fleet-lease",
 ]
 exclude = [
     "vendor/invokr",

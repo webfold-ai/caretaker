@@ -16,11 +16,10 @@ ignore = [
     # Added 2026-12-12 with freighter/ (unmaintained, informational, no upgrade available); each enters only through
     # freighter crates. Removal: unsafe-libyaml comes with serde_yaml, used directly by freighter (caretaker itself uses
     # serde_norway; moving freighter to it removes this one); astral-tokio-tar and pin-utils come through the lifted ocync
-    # and the AWS SDK; atomic-polyfill through a dev-dependency tree. Re-check when those upstreams move.
+    # and the AWS SDK. Re-check when those upstreams move.
     "RUSTSEC-2024-0449", # unsafe-libyaml (serde_yaml, freighter)
     "RUSTSEC-2026-0440", # astral-tokio-tar (freighter-oci-ocync-distribution)
     "RUSTSEC-2026-0441", # pin-utils (freighter-storage via the AWS SDK)
-    "RUSTSEC-2023-0089", # atomic-polyfill (freighter dev-dependency tree)
 ]
 
 [licenses]
@@ -68,7 +67,6 @@ allow-git = [
     "https://github.com/webfold-ai/apeiron",
     "https://github.com/webfold-ai/wirefold",
     "https://github.com/webfold-ai/transcode",
-    "https://github.com/webfold-ai/roadrunner",
     "https://github.com/webfold-ai/modelfold",
     "https://github.com/webfold-ai/guardfold",
     "https://github.com/webfold-ai/verdict",
