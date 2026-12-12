@@ -6,3 +6,4 @@
 /.harness
 wohash/telos-workorder/
 wohash/target/
+.hegel/
