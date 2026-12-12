@@ -437,7 +437,7 @@ mod tests {
         let state = std::sync::Arc::new(iotadb::resp::new_ephemeral_state());
         let serve_addr = addr.clone();
         tokio::spawn(async move {
-            let _ = iotadb::resp::serve(serve_addr, state).await;
+            let _ = iotadb::resp::serve(serve_addr, state, iotadb::resp::Access::Open).await;
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
         addr

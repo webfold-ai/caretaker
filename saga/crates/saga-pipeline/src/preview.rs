@@ -71,9 +71,8 @@ pub fn fork_pr_key(n: u64) -> String {
 pub fn hostname(project: &str, key: &str, base_domain: &str) -> String {
     let key_label = dns_label(key.strip_prefix("b:").unwrap_or(key), KEY_LABEL_CAP);
     format!(
-        "{}--{}.{}",
+        "{}--{key_label}.{}",
         dns_label(project, PROJECT_LABEL_CAP),
-        key_label,
         base_domain.trim_matches('.')
     )
 }
