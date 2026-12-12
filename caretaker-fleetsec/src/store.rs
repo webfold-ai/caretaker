@@ -128,7 +128,7 @@ impl RespStore {
     /// recorded and fails EVERY command (and [`Self::config_error`] reports it), never an unauthenticated run. Unset
     /// leaves no key: right for a server without authentication, and a loud `AuthRequired` for one with it.
     #[must_use]
-    pub fn with_key_from_env(mut self) -> Self {
+    pub fn with_key_from_env(self) -> Self {
         match std::env::var(ENV_KEY_FILE) {
             Ok(path) if !path.trim().is_empty() => self.with_key_file(path.trim()),
             _ => self,
@@ -316,8 +316,10 @@ impl Store for RespStore {
             Reply::Array(v) => {
                 let flat: Vec<String> = v.into_iter().map(bulk_string).collect::<Result<_, _>>()?;
                 Ok(flat
-                    .chunks_exact(2)
-                    .map(|c| (c[0].clone(), c[1].clone()))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|[k, v]| (k.clone(), v.clone()))
                     .collect())
             }
             other => Err(StoreError::Protocol(format!(
