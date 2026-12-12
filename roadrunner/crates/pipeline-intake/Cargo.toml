@@ -1,0 +1,47 @@
+[package]
+name = "pipeline-intake"
+description = "GitHub webhook -> build job -> staged release on the edge. Verifies the delivery, submits the build to lore-runner, waits for its result, runs the test, deploys, has the edge probe the unit, waits for approval, and promotes. Previews and teardown included."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/webfold-ai/roadrunner"
+publish = false
+
+[lib]
+name = "pipeline_intake"
+
+[features]
+default = ["iotadb"]
+# The production job port: submit to and await results from iotadb (needs the private iotadb
+# git dependency). Off for hermetic tests.
+iotadb = ["dep:lease-client-iotadb"]
+
+[[bin]]
+name = "pipeline-intake"
+path = "src/main.rs"
+required-features = ["iotadb"]
+
+[dependencies]
+saga-pipeline = { path = "../../../saga/crates/saga-pipeline" }
+fleet-lease = { path = "../../../saga/crates/fleet-lease" }
+runner-protocol = { path = "../runner-protocol" }
+lease-client-iotadb = { path = "../lease-client-iotadb", optional = true }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "2"
+sha2 = "0.10"
+hex = "0.4"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+hmac = "0.12"
