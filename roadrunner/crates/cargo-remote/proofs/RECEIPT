@@ -1,8 +1,8 @@
 # cargo-remote job state machine: Lean kernel check receipt.
 # Written only by a green `CARGO_REMOTE_WRITE_RECEIPT=1 LEAN=<lean> cargo test -p cargo-remote --test proofs_gate -- --ignored lean_kernel_check`.
-lean Lean (version 4.31.0, x86_64-unknown-linux-gnu, commit 68218e876d2a38b1985b8590fff244a83c321783, Release)
-checked_at 2026-12-12T03:04:44Z
-sha256 374be3a8c0bfad39c25b21258dbaf1c0ce5ed42e64cc498fcf001fdd894490aa src/machine.rs
+lean Lean (version 4.30.0-rc2, x86_64-unknown-linux-gnu, commit 3dc1a088b6d2d8eafe25a7cd7ec7b58d731bd7cc, Release)
+checked_at 2026-12-12T16:45:37Z
+sha256 019674fa8109d61b6ea74d385f827499f6bd9a7ebe3d444fe24eaf5fb0ead641 src/machine.rs
 sha256 79d5a11a3492b44599763e9ecd75d30ef9001b83889a48bebcf7eaef45ee510e proofs/JobMachine.lean
 axioms CargoRemote.terminal_absorbing: [propext]
 axioms CargoRemote.exit_zero_iff_succeeded: [propext]
