@@ -17,16 +17,16 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderValue, Method, StatusCode};
-use axum::middleware::{from_fn_with_state, Next};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::Response;
-use axum::Router;
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use freighter_auth::{AuthError, Refusal, Resource, Verb};
-use summ_server::app::{route, v2_routes, AppState, Endpoint};
+use summ_server::app::{AppState, Endpoint, route, v2_routes};
 use summ_server::backend::{Backend, Engine};
 use summ_server::config::ServerConfig;
 use summ_server::seam::Registry;
@@ -41,8 +41,12 @@ pub fn open_registry(data_dir: &Path) -> Result<Arc<dyn Registry>, String> {
     open_registry_with(data_dir, summ_registry::RegistryOptions::default())
 }
 
-fn open_registry_with(data_dir: &Path, options: summ_registry::RegistryOptions) -> Result<Arc<dyn Registry>, String> {
-    std::fs::create_dir_all(data_dir).map_err(|e| format!("creating {}: {e}", data_dir.display()))?;
+fn open_registry_with(
+    data_dir: &Path,
+    options: summ_registry::RegistryOptions,
+) -> Result<Arc<dyn Registry>, String> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|e| format!("creating {}: {e}", data_dir.display()))?;
     let backend = Backend::open(data_dir, Engine::Rocks, options)?;
     Ok(Arc::new(backend))
 }
@@ -52,9 +56,15 @@ fn open_registry_with(data_dir: &Path, options: summ_registry::RegistryOptions) 
 fn registry_options(oci: &crate::OciConfig) -> Result<summ_registry::RegistryOptions, String> {
     let model_signing = match &oci.model_signing_key_file {
         None => None,
-        Some(path) => Some(summ_registry::model_signing::ModelSigning::from_key_file(path).map_err(|e| e.to_string())?),
+        Some(path) => Some(
+            summ_registry::model_signing::ModelSigning::from_key_file(path)
+                .map_err(|e| e.to_string())?,
+        ),
     };
-    Ok(summ_registry::RegistryOptions { model_signing, ..summ_registry::RegistryOptions::default() })
+    Ok(summ_registry::RegistryOptions {
+        model_signing,
+        ..summ_registry::RegistryOptions::default()
+    })
 }
 
 /// [`open_registry`] with the blob bytes where `oci.blob_backend` says: the local disk (the default) or iotaDB's blob face. The metadata engine is on the
@@ -63,19 +73,31 @@ fn registry_options(oci: &crate::OciConfig) -> Result<summ_registry::RegistryOpt
 /// # Errors
 /// A message naming the problem (an address that is not https or loopback, a key file that is not an owner-only regular file, a directory that cannot
 /// be created); no request is made to the blob face, so the registry starts whether or not the face is up.
-pub fn open_registry_for(oci: &crate::OciConfig, data_dir: &Path) -> Result<Arc<dyn Registry>, String> {
+pub fn open_registry_for(
+    oci: &crate::OciConfig,
+    data_dir: &Path,
+) -> Result<Arc<dyn Registry>, String> {
     let options = registry_options(oci)?;
     match oci.blob_backend {
         crate::BlobBackendKind::Fs => open_registry_with(data_dir, options),
         crate::BlobBackendKind::Iotadb => {
-            let url = oci.iotadb_blob_url.clone().ok_or("service.oci.iotadb_blob_url is required with blob_backend: iotadb")?;
-            let key_file = oci.iotadb_blob_key_file.clone().ok_or("service.oci.iotadb_blob_key_file is required with blob_backend: iotadb")?;
-            std::fs::create_dir_all(data_dir).map_err(|e| format!("creating {}: {e}", data_dir.display()))?;
-            let blobs = freighter_oci_iotadb_blobs::IotaDbBlobBackend::open(&freighter_oci_iotadb_blobs::IotaDbBlobConfig {
-                url,
-                key_file,
-                staging_dir: data_dir.join("blob-staging"),
-            })?;
+            let url = oci
+                .iotadb_blob_url
+                .clone()
+                .ok_or("service.oci.iotadb_blob_url is required with blob_backend: iotadb")?;
+            let key_file = oci
+                .iotadb_blob_key_file
+                .clone()
+                .ok_or("service.oci.iotadb_blob_key_file is required with blob_backend: iotadb")?;
+            std::fs::create_dir_all(data_dir)
+                .map_err(|e| format!("creating {}: {e}", data_dir.display()))?;
+            let blobs = freighter_oci_iotadb_blobs::IotaDbBlobBackend::open(
+                &freighter_oci_iotadb_blobs::IotaDbBlobConfig {
+                    url,
+                    key_file,
+                    staging_dir: data_dir.join("blob-staging"),
+                },
+            )?;
             open_registry_over_with(data_dir, Arc::new(blobs), options)
         }
     }
@@ -85,12 +107,20 @@ pub fn open_registry_for(oci: &crate::OciConfig, data_dir: &Path) -> Result<Arc<
 ///
 /// # Errors
 /// A message if the directory cannot be created or the stores cannot be opened.
-pub fn open_registry_over(data_dir: &Path, blobs: Arc<dyn summ_storage::BlobBackend>) -> Result<Arc<dyn Registry>, String> {
+pub fn open_registry_over(
+    data_dir: &Path,
+    blobs: Arc<dyn summ_storage::BlobBackend>,
+) -> Result<Arc<dyn Registry>, String> {
     open_registry_over_with(data_dir, blobs, summ_registry::RegistryOptions::default())
 }
 
-fn open_registry_over_with(data_dir: &Path, blobs: Arc<dyn summ_storage::BlobBackend>, options: summ_registry::RegistryOptions) -> Result<Arc<dyn Registry>, String> {
-    std::fs::create_dir_all(data_dir).map_err(|e| format!("creating {}: {e}", data_dir.display()))?;
+fn open_registry_over_with(
+    data_dir: &Path,
+    blobs: Arc<dyn summ_storage::BlobBackend>,
+    options: summ_registry::RegistryOptions,
+) -> Result<Arc<dyn Registry>, String> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|e| format!("creating {}: {e}", data_dir.display()))?;
     let backend = Backend::open_with_blobs(data_dir, Engine::Rocks, options, blobs)?;
     Ok(Arc::new(backend))
 }
@@ -101,8 +131,12 @@ fn open_registry_over_with(data_dir: &Path, blobs: Arc<dyn summ_storage::BlobBac
 /// # Errors
 /// A message if the directory cannot be created or the stores cannot be opened.
 pub fn open_cache_registry(data_dir: &Path) -> Result<Arc<dyn Registry>, String> {
-    std::fs::create_dir_all(data_dir).map_err(|e| format!("creating {}: {e}", data_dir.display()))?;
-    let options = summ_registry::RegistryOptions { validate_references: false, ..summ_registry::RegistryOptions::default() };
+    std::fs::create_dir_all(data_dir)
+        .map_err(|e| format!("creating {}: {e}", data_dir.display()))?;
+    let options = summ_registry::RegistryOptions {
+        validate_references: false,
+        ..summ_registry::RegistryOptions::default()
+    };
     Ok(Arc::new(Backend::open(data_dir, Engine::Rocks, options)?))
 }
 
@@ -137,10 +171,15 @@ pub fn classify(method: &Method, path: &str) -> (Target, Verb) {
     };
     match route(path) {
         Ok(Endpoint::Base | Endpoint::Catalog) | Err(_) => (Target::Catalog, Verb::List),
-        Ok(Endpoint::TagList { name } | Endpoint::Referrers { name, .. }) => (Target::Repository(name), Verb::Pull),
-        Ok(Endpoint::Manifest { name, .. } | Endpoint::Blob { name, .. } | Endpoint::Uploads { name } | Endpoint::Upload { name, .. }) => {
-            verb_for(&name)
+        Ok(Endpoint::TagList { name } | Endpoint::Referrers { name, .. }) => {
+            (Target::Repository(name), Verb::Pull)
         }
+        Ok(
+            Endpoint::Manifest { name, .. }
+            | Endpoint::Blob { name, .. }
+            | Endpoint::Uploads { name }
+            | Endpoint::Upload { name, .. },
+        ) => verb_for(&name),
     }
 }
 
@@ -151,7 +190,9 @@ pub fn mount_source(method: &Method, query: Option<&str>) -> Option<String> {
         return None;
     }
     let q = query?;
-    q.split('&').find_map(|kv| kv.strip_prefix("from=")).map(percent_decode)
+    q.split('&')
+        .find_map(|kv| kv.strip_prefix("from="))
+        .map(percent_decode)
 }
 
 fn percent_decode(s: &str) -> String {
@@ -184,7 +225,9 @@ fn credential(request: &Request) -> Result<Option<String>, ()> {
 /// Parse an `Authorization` value. The scheme is matched case-insensitively (RFC 7235): `Basic` (the password is the credential), `Bearer`, or no scheme (a bare token).
 fn parse_credential(value: &str) -> Result<String, ()> {
     let value = value.trim();
-    let (scheme, rest) = value.split_once(' ').map_or(("", value), |(s, r)| (s, r.trim()));
+    let (scheme, rest) = value
+        .split_once(' ')
+        .map_or(("", value), |(s, r)| (s, r.trim()));
     if scheme.eq_ignore_ascii_case("basic") {
         let decoded = STANDARD.decode(rest).map_err(|_| ())?;
         let text = String::from_utf8(decoded).map_err(|_| ())?;
@@ -202,45 +245,97 @@ fn oci_error(status: StatusCode, code: &str, message: &str, challenge: bool) -> 
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    headers.insert("docker-distribution-api-version", HeaderValue::from_static("registry/2.0"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    headers.insert(
+        "docker-distribution-api-version",
+        HeaderValue::from_static("registry/2.0"),
+    );
     if challenge {
-        headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(r#"Basic realm="freighter""#));
+        headers.insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static(r#"Basic realm="freighter""#),
+        );
     }
     response
 }
 
 fn denied(error: &AuthError) -> Response {
     match error {
-        AuthError::Unauthorized | AuthError::InvalidCredentials => {
-            oci_error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "authentication required", true)
-        }
+        AuthError::Unauthorized | AuthError::InvalidCredentials => oci_error(
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHORIZED",
+            "authentication required",
+            true,
+        ),
         AuthError::TokenRefused(refusal) => oci_error(
             StatusCode::UNAUTHORIZED,
             "UNAUTHORIZED",
             &format!("token refused: {}", refusal.name()),
             true,
         ),
-        AuthError::InsufficientScope(scope) => oci_error(StatusCode::FORBIDDEN, "DENIED", &format!("insufficient scope: {scope}"), false),
-        AuthError::Forbidden | AuthError::CrateNotFound => oci_error(StatusCode::FORBIDDEN, "DENIED", "requested access to the resource is denied", false),
-        AuthError::Unimplemented => oci_error(StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED", "this authentication backend does not support registry access", false),
-        AuthError::ServiceError(_) => oci_error(StatusCode::INTERNAL_SERVER_ERROR, "UNKNOWN", "internal error", false),
+        AuthError::InsufficientScope(scope) => oci_error(
+            StatusCode::FORBIDDEN,
+            "DENIED",
+            &format!("insufficient scope: {scope}"),
+            false,
+        ),
+        AuthError::Forbidden | AuthError::CrateNotFound => oci_error(
+            StatusCode::FORBIDDEN,
+            "DENIED",
+            "requested access to the resource is denied",
+            false,
+        ),
+        AuthError::Unimplemented => oci_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "UNSUPPORTED",
+            "this authentication backend does not support registry access",
+            false,
+        ),
+        AuthError::ServiceError(_) => oci_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "UNKNOWN",
+            "internal error",
+            false,
+        ),
     }
 }
 
-async fn check(state: &ServiceState, token: &str, target: &Target, verb: Verb) -> Result<(), Response> {
+async fn check(
+    state: &ServiceState,
+    token: &str,
+    target: &Target,
+    verb: Verb,
+) -> Result<(), Response> {
     let resource = match target {
         Target::Catalog => Resource::Catalog,
         Target::Repository(name) => Resource::Repository(name),
     };
-    state.auth.authorize(token, resource, verb).await.map_err(|e| denied(&e))
+    state
+        .auth
+        .authorize(token, resource, verb)
+        .await
+        .map_err(|e| denied(&e))
 }
 
-async fn authorize(State(state): State<Arc<ServiceState>>, request: Request, next: Next) -> Response {
+async fn authorize(
+    State(state): State<Arc<ServiceState>>,
+    request: Request,
+    next: Next,
+) -> Response {
     let token = match credential(&request) {
         Ok(Some(token)) => token,
         Ok(None) => return denied(&AuthError::TokenRefused(Refusal::Absent)),
-        Err(()) => return oci_error(StatusCode::BAD_REQUEST, "UNAUTHORIZED", "malformed credential", false),
+        Err(()) => {
+            return oci_error(
+                StatusCode::BAD_REQUEST,
+                "UNAUTHORIZED",
+                "malformed credential",
+                false,
+            );
+        }
     };
     let (target, verb) = classify(request.method(), request.uri().path());
     if let Err(response) = check(&state, &token, &target, verb).await {
@@ -264,36 +359,86 @@ mod tests {
 
     #[test]
     fn methods_map_to_verbs() {
-        assert_eq!(classify(&Method::GET, "/v2/a/b/manifests/latest"), (repo("a/b"), Verb::Pull));
-        assert_eq!(classify(&Method::HEAD, "/v2/a/blobs/sha256:00"), (repo("a"), Verb::Pull));
-        assert_eq!(classify(&Method::PUT, "/v2/a/manifests/latest"), (repo("a"), Verb::Push));
-        assert_eq!(classify(&Method::POST, "/v2/a/blobs/uploads/"), (repo("a"), Verb::Push));
-        assert_eq!(classify(&Method::PATCH, "/v2/a/blobs/uploads/abc"), (repo("a"), Verb::Push));
-        assert_eq!(classify(&Method::DELETE, "/v2/a/manifests/sha256:00"), (repo("a"), Verb::Delete));
-        assert_eq!(classify(&Method::DELETE, "/v2/a/blobs/sha256:00"), (repo("a"), Verb::Delete));
-        assert_eq!(classify(&Method::GET, "/v2/a/tags/list"), (repo("a"), Verb::Pull));
-        assert_eq!(classify(&Method::GET, "/v2/"), (Target::Catalog, Verb::List));
-        assert_eq!(classify(&Method::GET, "/v2/_catalog"), (Target::Catalog, Verb::List));
-        assert_eq!(classify(&Method::GET, "/v2/not/an/endpoint"), (Target::Catalog, Verb::List));
+        assert_eq!(
+            classify(&Method::GET, "/v2/a/b/manifests/latest"),
+            (repo("a/b"), Verb::Pull)
+        );
+        assert_eq!(
+            classify(&Method::HEAD, "/v2/a/blobs/sha256:00"),
+            (repo("a"), Verb::Pull)
+        );
+        assert_eq!(
+            classify(&Method::PUT, "/v2/a/manifests/latest"),
+            (repo("a"), Verb::Push)
+        );
+        assert_eq!(
+            classify(&Method::POST, "/v2/a/blobs/uploads/"),
+            (repo("a"), Verb::Push)
+        );
+        assert_eq!(
+            classify(&Method::PATCH, "/v2/a/blobs/uploads/abc"),
+            (repo("a"), Verb::Push)
+        );
+        assert_eq!(
+            classify(&Method::DELETE, "/v2/a/manifests/sha256:00"),
+            (repo("a"), Verb::Delete)
+        );
+        assert_eq!(
+            classify(&Method::DELETE, "/v2/a/blobs/sha256:00"),
+            (repo("a"), Verb::Delete)
+        );
+        assert_eq!(
+            classify(&Method::GET, "/v2/a/tags/list"),
+            (repo("a"), Verb::Pull)
+        );
+        assert_eq!(
+            classify(&Method::GET, "/v2/"),
+            (Target::Catalog, Verb::List)
+        );
+        assert_eq!(
+            classify(&Method::GET, "/v2/_catalog"),
+            (Target::Catalog, Verb::List)
+        );
+        assert_eq!(
+            classify(&Method::GET, "/v2/not/an/endpoint"),
+            (Target::Catalog, Verb::List)
+        );
     }
 
     #[test]
     fn the_authorization_scheme_is_case_insensitive() {
         let basic = STANDARD.encode("ci:secret-token");
         for scheme in ["Basic", "basic", "BASIC", "bAsIc"] {
-            assert_eq!(parse_credential(&format!("{scheme} {basic}")), Ok("secret-token".to_owned()), "{scheme}");
+            assert_eq!(
+                parse_credential(&format!("{scheme} {basic}")),
+                Ok("secret-token".to_owned()),
+                "{scheme}"
+            );
         }
         for scheme in ["Bearer", "bearer", "BEARER"] {
-            assert_eq!(parse_credential(&format!("{scheme} secret-token")), Ok("secret-token".to_owned()), "{scheme}");
+            assert_eq!(
+                parse_credential(&format!("{scheme} secret-token")),
+                Ok("secret-token".to_owned()),
+                "{scheme}"
+            );
         }
-        assert_eq!(parse_credential("fr1_bare-token"), Ok("fr1_bare-token".to_owned()));
+        assert_eq!(
+            parse_credential("fr1_bare-token"),
+            Ok("fr1_bare-token".to_owned())
+        );
         assert_eq!(parse_credential("Basic !!!"), Err(()));
-        assert_eq!(parse_credential(&format!("Basic {}", STANDARD.encode("no-colon"))), Err(()));
+        assert_eq!(
+            parse_credential(&format!("Basic {}", STANDARD.encode("no-colon"))),
+            Err(())
+        );
     }
 
     #[test]
     fn mount_source_is_read_from_the_query() {
-        assert_eq!(mount_source(&Method::POST, Some("mount=sha256:ab&from=lib%2Fbase")), Some("lib/base".to_owned()));
+        assert_eq!(
+            mount_source(&Method::POST, Some("mount=sha256:ab&from=lib%2Fbase")),
+            Some("lib/base".to_owned())
+        );
         assert_eq!(mount_source(&Method::POST, Some("mount=sha256:ab")), None);
         assert_eq!(mount_source(&Method::GET, Some("from=x")), None);
         assert_eq!(mount_source(&Method::POST, None), None);

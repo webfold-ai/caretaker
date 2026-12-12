@@ -17,7 +17,7 @@ mention, so the map cannot drift silently again.
 
 ## Entry points
 
-Thirteen binaries in ten packages. "Runs it" is the only column that matters when deciding whether a
+Fifteen binaries in twelve packages (two of them in `freighter/`, see below). "Runs it" is the only column that matters when deciding whether a
 change will take effect anywhere.
 
 | binary | package | what it does | runs it |
@@ -35,6 +35,8 @@ change will take effect anywhere.
 | `caretaker-reviewd` | `caretaker-reviewd` | isolated internal HTTP worker for code review | a service; see `CODE-REVIEW-SERVICE.md` |
 | `caretakerd` | `caretakerd` | the daemon: webhooks, merge candidates, the reconciliation loop | a deployment |
 | `faultbox`, `faultbox-seal-token` | `caretaker-chaos` | toxiproxy-shaped TCP chaos proxy with a REST control plane | a person / `caretaker-harness` |
+| `freighter` | `freighter` (`freighter/crates/freighter`) | the registry server: a private Cargo registry and, with the `oci` feature and `service.oci.enabled`, an OCI distribution registry; `freighter sync` mirrors digest-pinned images | a deployment (`freighter/deploy/`, `freighter/nix/`, `freighter/docker/`); see below |
+| `freighter-client` | `freighter-client` | a very basic Cargo registry client, for testing (feature `binary`) | a person |
 
 ### `caretakerctl bump | drift | plan | merge`
 
@@ -130,6 +132,23 @@ Mode-dependent rows (a read-only file) cannot be built as uid 0. They print `SKI
 
 Two rows guard those controls themselves, so they cannot rot into a hollow green. `the_guard_really_prints_skipped_and_really_fails_when_required` re-runs a mode-dependent row in a child copy of the test binary with the decision forced to "not enforced" (`CARETAKER_TEST_FORCE_MODES_UNENFORCED`) and checks the child's real stderr and exit status, with and without `CARETAKER_REQUIRE_MODE_ROWS`: delete the `SKIPPED` line, or the env read, and it fails. `every_shared_row_has_a_wrapper_in_both_places` reads `caretaker-bump/tests/common/` and fails if any `row_` body lacks a `#[test]` wrapper in `tests/evidence_receipt.rs` or in `src/apply.rs` (the one CI's `--lib` runs), so the next row cannot be added without being run in CI. What no row can check: that the mode probe is right in a *root* job, since only a root job exercises it.
 
+### `freighter` (the registry, `freighter/`)
+
+The former `webfold-ai/freighter` (a fork of cloudflare/freighter), merged in with its history as 18 workspace members
+that keep their own version (2.0.1), edition, licence and lints. What runs it:
+
+| what | where | runs it |
+|---|---|---|
+| CI: feature matrix, clippy, tests, e2e on Postgres + S3, three-OS check, image build, semgrep | `.github/workflows/freighter.yml` (path-filtered to `freighter/**`, `Cargo.toml`, `Cargo.lock`) | pull requests and pushes to `main` |
+| container image `ghcr.io/webfold-ai/freighter` | `.github/workflows/freighter-release.yml` | a `freighter-vX.Y.Z` tag (never a caretaker `vX.Y.Z` tag) |
+| managed Nix build and staging proof | `freighter/nix/` (`package.nix`, `deploy/flake.nix`, `deploy/*.sh`) | a person on the build host; `freighter/nix/deploy/README.md` |
+| systemd units: ingress socket, interim health probe | `freighter/deploy/systemd/` | a deployment; `freighter/deploy/README.md` |
+| OCI conformance measurement (runner v1.1.1) | `freighter/nix/deploy/oci-conformance.sh` | a person; it measures, it never gates (exit 0 always: read the counts) |
+
+Its release binary is built with `--profile freighter-release` (unwinding panics, debug info), not caretaker's
+`release`. `release-plz.toml` marks every freighter crate `release = false`. Attribution and every change made to
+upstream: `freighter/NOTICE`, `freighter/UPSTREAM.md`.
+
 ## The daily pipeline (`fleet-update`)
 
 The one thing that changes the fleet without a person: CronJob `fleet-update` in namespace `caretaker`,
@@ -210,6 +229,8 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 | page | read it when |
 |---|---|
 | [`runner-git-endpoint.md`](runner-git-endpoint.md) | a runner must fetch or push git without a forge credential: the lease, the per-run ref namespace, the boundaries |
+| [`entireio-feature-map.md`](entireio-feature-map.md) | comparing caretaker with Entire (a Git forge for agent and human collaboration): their components, our home for each, the gaps |
+| [`research-product-publication-process.md`](research-product-publication-process.md) | publishing a research claim: which WF-RD-001 controls are mechanical (the `ResearchClaims` gate) and which are review controls |
 | `architecture.md` — Architecture | first, always |
 | `capability-map.md` — Capability map | deciding what caretaker owns |
 | `PLAN.md` — plan + state | the roadmap behind the code |

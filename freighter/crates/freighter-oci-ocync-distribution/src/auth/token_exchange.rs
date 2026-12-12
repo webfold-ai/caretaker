@@ -293,7 +293,9 @@ fn validate_realm_url(realm: &reqwest::Url, registry_base: &reqwest::Url) -> Res
 
     // Layer 5: a registry named by address, or on loopback, is bound by PORT as well as host: a realm on another port of the same address is another
     // service. (Freighter addition.)
-    if (realm.host().and_then(|h| address(&h)).is_some() || is_loopback(registry_base)) && realm.port_or_known_default() != registry_base.port_or_known_default() {
+    if (realm.host().and_then(|h| address(&h)).is_some() || is_loopback(registry_base))
+        && realm.port_or_known_default() != registry_base.port_or_known_default()
+    {
         return Err(realm_err(
             registry_str,
             format!("realm URL '{realm}' is on a different port than the registry"),
@@ -1655,14 +1657,33 @@ mod port_binding_tests {
     use super::validate_realm_url;
 
     fn realm(realm: &str, registry: &str) -> bool {
-        validate_realm_url(&reqwest::Url::parse(realm).unwrap(), &reqwest::Url::parse(registry).unwrap()).is_ok()
+        validate_realm_url(
+            &reqwest::Url::parse(realm).unwrap(),
+            &reqwest::Url::parse(registry).unwrap(),
+        )
+        .is_ok()
     }
 
     #[test]
     fn a_loopback_or_address_registry_binds_its_realm_by_port_too() {
-        assert!(realm("http://127.0.0.1:5000/token", "http://127.0.0.1:5000"));
-        assert!(!realm("http://127.0.0.1:6000/token", "http://127.0.0.1:5000"), "another loopback port is another service");
-        assert!(!realm("http://localhost:6000/token", "http://localhost:5000"));
-        assert!(realm("https://auth.docker.io/token", "https://registry-1.docker.io"), "named registries keep binding by domain");
+        assert!(realm(
+            "http://127.0.0.1:5000/token",
+            "http://127.0.0.1:5000"
+        ));
+        assert!(
+            !realm("http://127.0.0.1:6000/token", "http://127.0.0.1:5000"),
+            "another loopback port is another service"
+        );
+        assert!(!realm(
+            "http://localhost:6000/token",
+            "http://localhost:5000"
+        ));
+        assert!(
+            realm(
+                "https://auth.docker.io/token",
+                "https://registry-1.docker.io"
+            ),
+            "named registries keep binding by domain"
+        );
     }
 }

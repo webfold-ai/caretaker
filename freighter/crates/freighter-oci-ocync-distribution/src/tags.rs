@@ -371,13 +371,24 @@ mod tests {
             let server = wiremock::MockServer::start().await;
             wiremock::Mock::given(wiremock::matchers::method("GET"))
                 .and(wiremock::matchers::path("/v2/repo/tags/list"))
-                .respond_with(wiremock::ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200).set_body_raw(body, "application/json"),
+                )
                 .mount(&server)
                 .await;
-            let client = crate::client::RegistryClientBuilder::new(url::Url::parse(&server.uri()).unwrap()).build().unwrap();
-            let got = client.list_tags(&RepositoryName::new("repo").unwrap()).await;
+            let client =
+                crate::client::RegistryClientBuilder::new(url::Url::parse(&server.uri()).unwrap())
+                    .build()
+                    .unwrap();
+            let got = client
+                .list_tags(&RepositoryName::new("repo").unwrap())
+                .await;
             if expect_ok {
-                assert_eq!(got.unwrap(), vec!["a".to_owned(), "b".to_owned()], "a page of exactly the cap is read");
+                assert_eq!(
+                    got.unwrap(),
+                    vec!["a".to_owned(), "b".to_owned()],
+                    "a page of exactly the cap is read"
+                );
             } else {
                 match got {
                     Err(Error::AnswerTooLarge { max, .. }) => assert_eq!(max, cap),
@@ -433,9 +444,15 @@ mod tests {
                 });
             }
         });
-        let client = crate::client::RegistryClientBuilder::new(url::Url::parse(&format!("http://127.0.0.1:{port}")).unwrap()).build().unwrap();
+        let client = crate::client::RegistryClientBuilder::new(
+            url::Url::parse(&format!("http://127.0.0.1:{port}")).unwrap(),
+        )
+        .build()
+        .unwrap();
         let _ = std::fs::write("/proc/self/clear_refs", "5");
-        let got = client.list_tags(&RepositoryName::new("repo").unwrap()).await;
+        let got = client
+            .list_tags(&RepositoryName::new("repo").unwrap())
+            .await;
         match got {
             Err(Error::AnswerTooLarge { max, .. }) => assert_eq!(max, cap),
             other => panic!("an endless page must be AnswerTooLarge, got {other:?}"),
@@ -445,10 +462,17 @@ mod tests {
         let written = most.load(Ordering::SeqCst);
         let peak = std::fs::read_to_string("/proc/self/status")
             .ok()
-            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VmHWM:").map(|v| v.trim().to_owned())))
+            .and_then(|s| {
+                s.lines()
+                    .find_map(|l| l.strip_prefix("VmHWM:").map(|v| v.trim().to_owned()))
+            })
             .unwrap_or_default();
-        println!("[tag page, endless no-length answer] server wrote {written} bytes of 512 MiB offered (cap {cap}); process peak RSS {peak}");
-        assert!(written < cap + 32 * 1024 * 1024, "the server wrote {written} bytes: the read did not stop at the cap");
+        println!(
+            "[tag page, endless no-length answer] server wrote {written} bytes of 512 MiB offered (cap {cap}); process peak RSS {peak}"
+        );
+        assert!(
+            written < cap + 32 * 1024 * 1024,
+            "the server wrote {written} bytes: the read did not stop at the cap"
+        );
     }
-
 }

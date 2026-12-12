@@ -23,7 +23,7 @@
 use crate::{AuthError, AuthProvider, AuthResult, Refusal};
 use async_trait::async_trait;
 use freighter_api_types::ownership::response::ListedOwner;
-use http::{header::AUTHORIZATION, HeaderMap, StatusCode};
+use http::{HeaderMap, StatusCode, header::AUTHORIZATION};
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
@@ -101,7 +101,10 @@ impl Scopes {
     fn into_set(self, out: &mut HashSet<String>) {
         match self {
             Self::One(s) => out.extend(s.split_whitespace().map(str::to_owned)),
-            Self::Many(v) => out.extend(v.into_iter().flat_map(|s| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>())),
+            Self::Many(v) => out.extend(
+                v.into_iter()
+                    .flat_map(|s| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>()),
+            ),
         }
     }
 }
@@ -127,10 +130,15 @@ struct KeySet {
 
 impl KeySet {
     fn needs_fetch(&self, kid: &str, now: Instant) -> bool {
-        if self.attempted.is_some_and(|t| now.saturating_duration_since(t) < UNKNOWN_KID_REFETCH) {
+        if self
+            .attempted
+            .is_some_and(|t| now.saturating_duration_since(t) < UNKNOWN_KID_REFETCH)
+        {
             return false;
         }
-        let stale = self.fetched.is_none_or(|t| now.saturating_duration_since(t) >= REFRESH_AFTER);
+        let stale = self
+            .fetched
+            .is_none_or(|t| now.saturating_duration_since(t) >= REFRESH_AFTER);
         stale || !self.keys.contains_key(kid)
     }
 }
@@ -154,7 +162,10 @@ pub struct OryAuthProvider {
 }
 
 fn valid_scopes(set: &HashSet<String>) -> bool {
-    !set.is_empty() && set.iter().all(|s| !s.trim().is_empty() && !s.contains(char::is_whitespace))
+    !set.is_empty()
+        && set
+            .iter()
+            .all(|s| !s.trim().is_empty() && !s.contains(char::is_whitespace))
 }
 
 fn is_loopback_http(url: &str) -> bool {
@@ -169,16 +180,24 @@ fn valid_url(url: &str) -> bool {
 
 impl OryAuthProvider {
     pub fn new(config: Config) -> AuthResult<Self> {
-        let jwks_url = config
-            .auth_jwks_url
-            .clone()
-            .unwrap_or_else(|| format!("{}/.well-known/jwks.json", config.auth_issuer.trim_end_matches('/')));
-        if !valid_url(&config.auth_issuer) || !valid_url(&jwks_url) || config.auth_audience.is_empty() {
+        let jwks_url = config.auth_jwks_url.clone().unwrap_or_else(|| {
+            format!(
+                "{}/.well-known/jwks.json",
+                config.auth_issuer.trim_end_matches('/')
+            )
+        });
+        if !valid_url(&config.auth_issuer)
+            || !valid_url(&jwks_url)
+            || config.auth_audience.is_empty()
+        {
             return Err(AuthError::ServiceError(anyhow::anyhow!(
                 "invalid ory auth config: auth_issuer and auth_jwks_url must be https (http only on loopback) and auth_audience must be set"
             )));
         }
-        if !valid_scopes(&config.auth_read_scopes) || !valid_scopes(&config.auth_push_scopes) || config.auth_jwks_max_stale_secs == 0 {
+        if !valid_scopes(&config.auth_read_scopes)
+            || !valid_scopes(&config.auth_push_scopes)
+            || config.auth_jwks_max_stale_secs == 0
+        {
             return Err(AuthError::ServiceError(anyhow::anyhow!(
                 "invalid ory auth config: auth_read_scopes and auth_push_scopes must each name at least one scope (an empty set is refused, \
                  never read as 'no scope needed'), scopes cannot contain whitespace, and auth_jwks_max_stale_secs must be above 0"
@@ -197,7 +216,11 @@ impl OryAuthProvider {
             push_scopes: config.auth_push_scopes,
             max_stale: Duration::from_secs(config.auth_jwks_max_stale_secs),
             http,
-            keys: RwLock::new(KeySet { fetched: None, attempted: None, keys: HashMap::new() }),
+            keys: RwLock::new(KeySet {
+                fetched: None,
+                attempted: None,
+                keys: HashMap::new(),
+            }),
             skew_secs: std::sync::atomic::AtomicU64::new(0),
             epoch: Instant::now(),
             frozen: std::sync::atomic::AtomicBool::new(false),
@@ -205,7 +228,11 @@ impl OryAuthProvider {
     }
 
     fn now(&self) -> Instant {
-        let base = if self.frozen.load(std::sync::atomic::Ordering::Relaxed) { self.epoch } else { Instant::now() };
+        let base = if self.frozen.load(std::sync::atomic::Ordering::Relaxed) {
+            self.epoch
+        } else {
+            Instant::now()
+        };
         base + Duration::from_secs(self.skew_secs.load(std::sync::atomic::Ordering::Relaxed))
     }
 
@@ -213,37 +240,58 @@ impl OryAuthProvider {
     /// age the cached keys to an exact second without sleeping for hours.
     #[cfg(feature = "ory-testkit")]
     pub fn freeze_clock(&self) {
-        self.frozen.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.frozen
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Move this provider's clock forward (test support; see [`OryAuthProvider::freeze_clock`]).
     #[cfg(feature = "ory-testkit")]
     pub fn advance_clock(&self, by: Duration) {
-        self.skew_secs.fetch_add(by.as_secs(), std::sync::atomic::Ordering::Relaxed);
+        self.skew_secs
+            .fetch_add(by.as_secs(), std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Fetch the key set now. The body is read in chunks and abandoned past [`JWKS_MAX_BYTES`] (`jwks_body_too_large`), whether or not the
     /// issuer declared a length; no content decoding is enabled, so a compressed body cannot expand past the bound.
     async fn fetch(&self) -> anyhow::Result<HashMap<String, DecodingKey>> {
-        let mut response = self.http.get(&self.jwks_url).send().await?.error_for_status()?;
+        let mut response = self
+            .http
+            .get(&self.jwks_url)
+            .send()
+            .await?
+            .error_for_status()?;
         // Defence in depth, not the guard: the streamed cap below already stops an oversized body, declared length or not, so removing
         // this check changes no outcome (a mutant that drops it survives by design). It only saves reading a body we will refuse.
         if let Some(declared) = response.content_length() {
-            anyhow::ensure!(declared <= JWKS_MAX_BYTES as u64, "jwks_body_too_large: the issuer declared {declared} bytes, the limit is {JWKS_MAX_BYTES}");
+            anyhow::ensure!(
+                declared <= JWKS_MAX_BYTES as u64,
+                "jwks_body_too_large: the issuer declared {declared} bytes, the limit is {JWKS_MAX_BYTES}"
+            );
         }
         let mut body: Vec<u8> = Vec::new();
         while let Some(chunk) = response.chunk().await? {
-            anyhow::ensure!(body.len() + chunk.len() <= JWKS_MAX_BYTES, "jwks_body_too_large: the body passed the limit of {JWKS_MAX_BYTES} bytes");
+            anyhow::ensure!(
+                body.len() + chunk.len() <= JWKS_MAX_BYTES,
+                "jwks_body_too_large: the body passed the limit of {JWKS_MAX_BYTES} bytes"
+            );
             body.extend_from_slice(&chunk);
         }
         let set: JwkSet = serde_json::from_slice(&body)?;
         let keys: HashMap<String, DecodingKey> = set
             .keys
             .iter()
-            .filter(|k| k.common.public_key_use.as_ref().is_none_or(|u| *u == jsonwebtoken::jwk::PublicKeyUse::Signature))
+            .filter(|k| {
+                k.common
+                    .public_key_use
+                    .as_ref()
+                    .is_none_or(|u| *u == jsonwebtoken::jwk::PublicKeyUse::Signature)
+            })
             .filter_map(|k| Some((k.common.key_id.clone()?, DecodingKey::from_jwk(k).ok()?)))
             .collect();
-        anyhow::ensure!(!keys.is_empty(), "the issuer published no usable signing keys");
+        anyhow::ensure!(
+            !keys.is_empty(),
+            "the issuer published no usable signing keys"
+        );
         Ok(keys)
     }
 
@@ -268,7 +316,9 @@ impl OryAuthProvider {
                 // Keep serving on the keys we have, for at most `max_stale` since the last good fetch (checked in `verify`); a cold start
                 // with no keys is an outage.
                 if set.keys.is_empty() {
-                    return Err(AuthError::ServiceError(anyhow::anyhow!("issuer JWKS unavailable")));
+                    return Err(AuthError::ServiceError(anyhow::anyhow!(
+                        "issuer JWKS unavailable"
+                    )));
                 }
                 Ok(())
             }
@@ -296,7 +346,10 @@ impl OryAuthProvider {
         let set = self.keys.read().await;
         // Bound how long keys outlive the issuer: without this, a key rotated out for compromise stays accepted for as long as the
         // issuer is unreachable.
-        if set.fetched.is_none_or(|t| self.now().saturating_duration_since(t) > self.max_stale) {
+        if set
+            .fetched
+            .is_none_or(|t| self.now().saturating_duration_since(t) > self.max_stale)
+        {
             return refuse(Refusal::JwksStale);
         }
         let Some(key) = set.keys.get(&kid) else {
@@ -312,8 +365,15 @@ impl OryAuthProvider {
             Ok(data) if data.claims.sub.is_empty() => refuse(Refusal::Malformed),
             Ok(data) => {
                 let mut scopes = HashSet::new();
-                data.claims.scp.into_iter().chain(data.claims.scope).for_each(|s| s.into_set(&mut scopes));
-                Ok(Verified { subject: Subject(data.claims.sub), scopes })
+                data.claims
+                    .scp
+                    .into_iter()
+                    .chain(data.claims.scope)
+                    .for_each(|s| s.into_set(&mut scopes));
+                Ok(Verified {
+                    subject: Subject(data.claims.sub),
+                    scopes,
+                })
             }
             Err(e) => refuse(match e.kind() {
                 ErrorKind::InvalidSignature => Refusal::BadSignature,
@@ -328,7 +388,10 @@ impl OryAuthProvider {
 
     /// A valid token holding every scope in `required`; otherwise 403 `insufficient_scope` naming the first missing one.
     fn require(verified: &Verified, required: &HashSet<String>) -> AuthResult<()> {
-        let mut missing: Vec<&String> = required.iter().filter(|s| !verified.scopes.contains(*s)).collect();
+        let mut missing: Vec<&String> = required
+            .iter()
+            .filter(|s| !verified.scopes.contains(*s))
+            .collect();
         missing.sort();
         match missing.first() {
             None => Ok(()),
@@ -379,12 +442,18 @@ impl AuthProvider for OryAuthProvider {
     }
 
     fn register_supported(&self) -> Result<(), &'static str> {
-        Err("<h1>Tokens are issued by the identity service</h1><p>Get a token from the issuer this registry is configured for and present it as a <code>Bearer</code> token.</p>")
+        Err(
+            "<h1>Tokens are issued by the identity service</h1><p>Get a token from the issuer this registry is configured for and present it as a <code>Bearer</code> token.</p>",
+        )
     }
 
     async fn list_owners(&self, token: &str, _crate_name: &str) -> AuthResult<Vec<ListedOwner>> {
         self.may_read(token).await?;
-        Ok(vec![ListedOwner { id: 0, login: self.issuer.clone(), name: None }])
+        Ok(vec![ListedOwner {
+            id: 0,
+            login: self.issuer.clone(),
+            name: None,
+        }])
     }
 
     async fn add_owners(&self, token: &str, _users: &[&str], _crate_name: &str) -> AuthResult<()> {
@@ -392,7 +461,12 @@ impl AuthProvider for OryAuthProvider {
         Err(AuthError::Unimplemented)
     }
 
-    async fn remove_owners(&self, token: &str, _users: &[&str], _crate_name: &str) -> AuthResult<()> {
+    async fn remove_owners(
+        &self,
+        token: &str,
+        _users: &[&str],
+        _crate_name: &str,
+    ) -> AuthResult<()> {
         self.verify(token).await?;
         Err(AuthError::Unimplemented)
     }
@@ -421,14 +495,19 @@ impl AuthProvider for OryAuthProvider {
         self.may_read(token).await
     }
 
-    fn token_from_headers<'h>(&self, headers: &'h HeaderMap) -> Result<Option<&'h str>, StatusCode> {
+    fn token_from_headers<'h>(
+        &self,
+        headers: &'h HeaderMap,
+    ) -> Result<Option<&'h str>, StatusCode> {
         match headers.get(AUTHORIZATION) {
-            Some(value) => value.to_str().map_err(|_| StatusCode::BAD_REQUEST).map(|v| Some(bearer_or_bare(v))),
+            Some(value) => value
+                .to_str()
+                .map_err(|_| StatusCode::BAD_REQUEST)
+                .map(|v| Some(bearer_or_bare(v))),
             None => Ok(None),
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -457,12 +536,26 @@ mod tests {
     }
 
     fn claims<'a>(iss: &'a str, aud: &'a str, sub: &'a str, exp_in: i64) -> Claims<'a> {
-        Claims { iss, aud, sub, exp_in, nbf_in: None, extra: Some(json!({ "scp": ["freighter.read", "freighter.push"] })) }
+        Claims {
+            iss,
+            aud,
+            sub,
+            exp_in,
+            nbf_in: None,
+            extra: Some(json!({ "scp": ["freighter.read", "freighter.push"] })),
+        }
     }
 
     /// A token of a given subject carrying exactly the given extra claims (scopes in whatever form).
     fn with_extra<'a>(iss: &'a str, sub: &'a str, extra: Option<serde_json::Value>) -> Claims<'a> {
-        Claims { iss, aud: AUD, sub, exp_in: 300, nbf_in: None, extra }
+        Claims {
+            iss,
+            aud: AUD,
+            sub,
+            exp_in: 300,
+            nbf_in: None,
+            extra,
+        }
     }
 
     fn refused<T>(r: AuthResult<T>) -> Option<Refusal> {
@@ -501,7 +594,10 @@ mod tests {
         let issuer = Issuer::start(&[&key]).await;
         let auth = provider_for(&issuer);
         let token = key.mint(&claims(&issuer.url, AUD, "someone", 300));
-        assert_eq!(auth.verify(&token).await.unwrap().subject, Subject("someone".into()));
+        assert_eq!(
+            auth.verify(&token).await.unwrap().subject,
+            Subject("someone".into())
+        );
         assert!(auth.healthcheck().await.is_ok());
     }
 
@@ -516,14 +612,47 @@ mod tests {
 
         assert_eq!(refused(auth.verify("").await), Some(Refusal::Absent));
         assert_eq!(refused(auth.verify("   ").await), Some(Refusal::Absent));
-        assert_eq!(refused(auth.verify("not-a-jwt").await), Some(Refusal::Malformed));
-        assert_eq!(refused(auth.verify(&other.mint(&claims(iss, AUD, "x", 300))).await), Some(Refusal::BadSignature));
-        assert_eq!(refused(auth.verify(&stranger.mint(&claims(iss, AUD, "x", 300))).await), Some(Refusal::UnknownKey));
-        assert_eq!(refused(auth.verify(&key.mint(&claims("https://evil.example", AUD, "x", 300))).await), Some(Refusal::WrongIssuer));
-        assert_eq!(refused(auth.verify(&key.mint(&claims(iss, "someone-else", "x", 300))).await), Some(Refusal::WrongAudience));
-        assert_eq!(refused(auth.verify(&key.mint(&claims(iss, AUD, "x", -3600))).await), Some(Refusal::Expired));
-        let early = Claims { nbf_in: Some(3600), ..claims(iss, AUD, "x", 7200) };
-        assert_eq!(refused(auth.verify(&key.mint(&early)).await), Some(Refusal::NotYetValid));
+        assert_eq!(
+            refused(auth.verify("not-a-jwt").await),
+            Some(Refusal::Malformed)
+        );
+        assert_eq!(
+            refused(auth.verify(&other.mint(&claims(iss, AUD, "x", 300))).await),
+            Some(Refusal::BadSignature)
+        );
+        assert_eq!(
+            refused(
+                auth.verify(&stranger.mint(&claims(iss, AUD, "x", 300)))
+                    .await
+            ),
+            Some(Refusal::UnknownKey)
+        );
+        assert_eq!(
+            refused(
+                auth.verify(&key.mint(&claims("https://evil.example", AUD, "x", 300)))
+                    .await
+            ),
+            Some(Refusal::WrongIssuer)
+        );
+        assert_eq!(
+            refused(
+                auth.verify(&key.mint(&claims(iss, "someone-else", "x", 300)))
+                    .await
+            ),
+            Some(Refusal::WrongAudience)
+        );
+        assert_eq!(
+            refused(auth.verify(&key.mint(&claims(iss, AUD, "x", -3600))).await),
+            Some(Refusal::Expired)
+        );
+        let early = Claims {
+            nbf_in: Some(3600),
+            ..claims(iss, AUD, "x", 7200)
+        };
+        assert_eq!(
+            refused(auth.verify(&key.mint(&early)).await),
+            Some(Refusal::NotYetValid)
+        );
     }
 
     #[tokio::test]
@@ -538,12 +667,24 @@ mod tests {
             h.insert(AUTHORIZATION, header.parse().unwrap());
             let token = auth.token_from_headers(&h).unwrap().unwrap();
             assert!(auth.auth_crate_download(token, "c").await.is_ok());
-            assert!(auth.authorize(token, Resource::Repository("r"), Verb::Push).await.is_ok());
+            assert!(
+                auth.authorize(token, Resource::Repository("r"), Verb::Push)
+                    .await
+                    .is_ok()
+            );
         }
-        let bad_oci = auth.authorize(&bad, Resource::Repository("r"), Verb::Pull).await;
+        let bad_oci = auth
+            .authorize(&bad, Resource::Repository("r"), Verb::Pull)
+            .await;
         let bad_cargo = auth.auth_crate_download(&bad, "c").await;
-        assert!(matches!(bad_oci, Err(AuthError::TokenRefused(Refusal::WrongIssuer))));
-        assert!(matches!(bad_cargo, Err(AuthError::TokenRefused(Refusal::WrongIssuer))));
+        assert!(matches!(
+            bad_oci,
+            Err(AuthError::TokenRefused(Refusal::WrongIssuer))
+        ));
+        assert!(matches!(
+            bad_cargo,
+            Err(AuthError::TokenRefused(Refusal::WrongIssuer))
+        ));
     }
 
     #[tokio::test]
@@ -551,7 +692,10 @@ mod tests {
         let key = Signer::generate("k1");
         let auth = OryAuthProvider::new(config("http://127.0.0.1:1")).unwrap();
         let token = key.mint(&claims("http://127.0.0.1:1", AUD, "x", 300));
-        assert!(matches!(auth.verify(&token).await, Err(AuthError::ServiceError(_))));
+        assert!(matches!(
+            auth.verify(&token).await,
+            Err(AuthError::ServiceError(_))
+        ));
     }
 
     // ---------- scopes ----------
@@ -562,7 +706,8 @@ mod tests {
         let issuer = Issuer::start(&[&key]).await;
         let auth = provider_for(&issuer);
         let iss = issuer.url.as_str();
-        let mint = |sub, scopes: &[&str]| key.mint(&with_extra(iss, sub, Some(json!({ "scp": scopes }))));
+        let mint =
+            |sub, scopes: &[&str]| key.mint(&with_extra(iss, sub, Some(json!({ "scp": scopes }))));
 
         let reader = mint("reader", &["freighter.read"]);
         let pusher_only = mint(WRITER, &["freighter.push"]);
@@ -574,24 +719,65 @@ mod tests {
         assert!(lacks(&auth.publish(&reader, "c").await, "freighter.push"));
         assert!(lacks(&auth.auth_yank(&reader, "c").await, "freighter.push"));
         assert!(auth.publish(&pusher_only, "c").await.is_ok());
-        assert!(lacks(&auth.auth_crate_download(&pusher_only, "c").await, "freighter.read"));
+        assert!(lacks(
+            &auth.auth_crate_download(&pusher_only, "c").await,
+            "freighter.read"
+        ));
         assert!(auth.auth_crate_download(&both, "c").await.is_ok());
         assert!(auth.publish(&both, "c").await.is_ok());
         // a different scope name is no scope at all
-        assert!(lacks(&auth.auth_crate_download(&other_scope, "c").await, "freighter.read"));
-        assert!(lacks(&auth.publish(&other_scope, "c").await, "freighter.push"));
+        assert!(lacks(
+            &auth.auth_crate_download(&other_scope, "c").await,
+            "freighter.read"
+        ));
+        assert!(lacks(
+            &auth.publish(&other_scope, "c").await,
+            "freighter.push"
+        ));
         // the push scope alone does not make a subject a publisher: the allow-list still applies
         let not_listed = mint("someone-else", &["freighter.read", "freighter.push"]);
-        assert!(matches!(auth.publish(&not_listed, "c").await, Err(AuthError::Forbidden)));
+        assert!(matches!(
+            auth.publish(&not_listed, "c").await,
+            Err(AuthError::Forbidden)
+        ));
         // every surface asks for the same scope: OCI pull/list/push/delete and a mount (push on the target, pull on the source)
-        assert!(auth.authorize(&reader, Resource::Repository("r"), Verb::Pull).await.is_ok());
-        assert!(auth.authorize(&reader, Resource::Catalog, Verb::List).await.is_ok());
-        assert!(lacks(&auth.authorize(&reader, Resource::Repository("r"), Verb::Push).await, "freighter.push"));
-        assert!(lacks(&auth.authorize(&reader, Resource::Repository("r"), Verb::Delete).await, "freighter.push"));
-        assert!(lacks(&auth.authorize(&pusher_only, Resource::Repository("src"), Verb::Pull).await, "freighter.read"));
+        assert!(
+            auth.authorize(&reader, Resource::Repository("r"), Verb::Pull)
+                .await
+                .is_ok()
+        );
+        assert!(
+            auth.authorize(&reader, Resource::Catalog, Verb::List)
+                .await
+                .is_ok()
+        );
+        assert!(lacks(
+            &auth
+                .authorize(&reader, Resource::Repository("r"), Verb::Push)
+                .await,
+            "freighter.push"
+        ));
+        assert!(lacks(
+            &auth
+                .authorize(&reader, Resource::Repository("r"), Verb::Delete)
+                .await,
+            "freighter.push"
+        ));
+        assert!(lacks(
+            &auth
+                .authorize(&pusher_only, Resource::Repository("src"), Verb::Pull)
+                .await,
+            "freighter.read"
+        ));
         // an expired writer is refused as expired, not as a missing scope
-        let stale = key.mint(&Claims { exp_in: -3600, ..with_extra(iss, WRITER, Some(json!({ "scp": ["freighter.push"] }))) });
-        assert!(matches!(auth.publish(&stale, "c").await, Err(AuthError::TokenRefused(Refusal::Expired))));
+        let stale = key.mint(&Claims {
+            exp_in: -3600,
+            ..with_extra(iss, WRITER, Some(json!({ "scp": ["freighter.push"] })))
+        });
+        assert!(matches!(
+            auth.publish(&stale, "c").await,
+            Err(AuthError::TokenRefused(Refusal::Expired))
+        ));
     }
 
     /// The three claim forms an issuer may use, each proven rather than assumed, and the two forms that must never match.
@@ -606,17 +792,24 @@ mod tests {
         // Hydra's form: `scp` is an ARRAY
         let scp_array = mint(Some(json!({ "scp": ["freighter.read"] })));
         assert!(auth.auth_crate_download(&scp_array, "c").await.is_ok());
-        assert!(lacks(&auth.publish(&scp_array, "c").await, "freighter.push"));
+        assert!(lacks(
+            &auth.publish(&scp_array, "c").await,
+            "freighter.push"
+        ));
         // `scp` as a space-delimited STRING carrying both
         let scp_string = mint(Some(json!({ "scp": "freighter.read freighter.push" })));
         assert!(auth.auth_crate_download(&scp_string, "c").await.is_ok());
         assert!(auth.publish(&scp_string, "c").await.is_ok());
         // RFC 9068's form: `scope` as a space-delimited string
-        let scope_string = mint(Some(json!({ "scope": "openid freighter.read freighter.push" })));
+        let scope_string = mint(Some(
+            json!({ "scope": "openid freighter.read freighter.push" }),
+        ));
         assert!(auth.auth_crate_download(&scope_string, "c").await.is_ok());
         assert!(auth.publish(&scope_string, "c").await.is_ok());
         // the union: read in one claim, push in the other
-        let split = mint(Some(json!({ "scp": ["freighter.read"], "scope": "freighter.push" })));
+        let split = mint(Some(
+            json!({ "scp": ["freighter.read"], "scope": "freighter.push" }),
+        ));
         assert!(auth.auth_crate_download(&split, "c").await.is_ok());
         assert!(auth.publish(&split, "c").await.is_ok());
         // negatives, each refused with the named reason: scp present but empty (array and string), scope empty, and neither claim
@@ -627,12 +820,26 @@ mod tests {
             ("neither claim", None),
         ] {
             let token = mint(extra);
-            assert!(lacks(&auth.auth_crate_download(&token, "c").await, "freighter.read"), "{label}: read");
-            assert!(lacks(&auth.publish(&token, "c").await, "freighter.push"), "{label}: write");
+            assert!(
+                lacks(
+                    &auth.auth_crate_download(&token, "c").await,
+                    "freighter.read"
+                ),
+                "{label}: read"
+            );
+            assert!(
+                lacks(&auth.publish(&token, "c").await, "freighter.push"),
+                "{label}: write"
+            );
         }
         // a substring is not a scope
-        let near = mint(Some(json!({ "scp": ["freighter.reader", "xfreighter.read"] })));
-        assert!(lacks(&auth.auth_crate_download(&near, "c").await, "freighter.read"));
+        let near = mint(Some(
+            json!({ "scp": ["freighter.reader", "xfreighter.read"] }),
+        ));
+        assert!(lacks(
+            &auth.auth_crate_download(&near, "c").await,
+            "freighter.read"
+        ));
         // a scope claim of the wrong type is malformed, not "no scopes"
         let weird = mint(Some(json!({ "scp": 7 })));
         assert_eq!(refused(auth.verify(&weird).await), Some(Refusal::Malformed));
@@ -647,10 +854,28 @@ mod tests {
         c.auth_push_scopes = ["registry:write".to_owned()].into();
         let auth = OryAuthProvider::new(c).unwrap();
         let iss = issuer.url.as_str();
-        let mint = |scopes: &[&str]| key.mint(&with_extra(iss, WRITER, Some(json!({ "scp": scopes }))));
-        assert!(auth.auth_crate_download(&mint(&["registry:read", "tenant:acme"]), "c").await.is_ok());
-        assert!(lacks(&auth.auth_crate_download(&mint(&["registry:read"]), "c").await, "tenant:acme"));
-        assert!(lacks(&auth.auth_crate_download(&mint(&["freighter.read"]), "c").await, "registry:read"), "the default name no longer works once renamed");
+        let mint =
+            |scopes: &[&str]| key.mint(&with_extra(iss, WRITER, Some(json!({ "scp": scopes }))));
+        assert!(
+            auth.auth_crate_download(&mint(&["registry:read", "tenant:acme"]), "c")
+                .await
+                .is_ok()
+        );
+        assert!(lacks(
+            &auth
+                .auth_crate_download(&mint(&["registry:read"]), "c")
+                .await,
+            "tenant:acme"
+        ));
+        assert!(
+            lacks(
+                &auth
+                    .auth_crate_download(&mint(&["freighter.read"]), "c")
+                    .await,
+                "registry:read"
+            ),
+            "the default name no longer works once renamed"
+        );
         assert!(auth.publish(&mint(&["registry:write"]), "c").await.is_ok());
     }
 
@@ -668,12 +893,18 @@ mod tests {
         assert!(OryAuthProvider::new(c).is_err(), "blank scope name");
         let mut c = base();
         c.auth_push_scopes = ["two words".to_owned()].into();
-        assert!(OryAuthProvider::new(c).is_err(), "a scope with whitespace could never match");
+        assert!(
+            OryAuthProvider::new(c).is_err(),
+            "a scope with whitespace could never match"
+        );
         let mut c = base();
         c.auth_jwks_max_stale_secs = 0;
         assert!(OryAuthProvider::new(c).is_err(), "a zero staleness bound");
         // omitted from the YAML: the defaults apply and enforcement is ON
-        let parsed: Config = serde_json::from_value(json!({ "auth_issuer": "https://auth.webfold.ai", "auth_audience": "a" })).unwrap();
+        let parsed: Config = serde_json::from_value(
+            json!({ "auth_issuer": "https://auth.webfold.ai", "auth_audience": "a" }),
+        )
+        .unwrap();
         assert_eq!(parsed.auth_read_scopes, default_read_scopes());
         assert_eq!(parsed.auth_push_scopes, default_push_scopes());
         assert_eq!(parsed.auth_jwks_max_stale_secs, 14400);
@@ -697,17 +928,34 @@ mod tests {
         issuer.shutdown().await;
         // just under the bound: the refetch fails, the cached key still serves
         auth.advance_clock(Duration::from_secs(3599));
-        assert!(auth.verify(&token).await.is_ok(), "age 3599 s of a 3600 s bound is accepted");
+        assert!(
+            auth.verify(&token).await.is_ok(),
+            "age 3599 s of a 3600 s bound is accepted"
+        );
         // EXACTLY at the bound: accepted. The rule is "refused when strictly older than the bound" (age > bound), so age == bound is the last
         // accepted second.
         auth.advance_clock(Duration::from_secs(1));
-        assert!(auth.verify(&token).await.is_ok(), "age 3600 s of a 3600 s bound is accepted");
+        assert!(
+            auth.verify(&token).await.is_ok(),
+            "age 3600 s of a 3600 s bound is accepted"
+        );
         // just over the bound: refused with the named reason, even though the token itself is fine
         auth.advance_clock(Duration::from_secs(1));
-        assert_eq!(refused(auth.verify(&token).await), Some(Refusal::JwksStale), "age 3601 s is refused");
+        assert_eq!(
+            refused(auth.verify(&token).await),
+            Some(Refusal::JwksStale),
+            "age 3601 s is refused"
+        );
         // every operation, both surfaces
-        assert!(matches!(auth.auth_crate_download(&token, "c").await, Err(AuthError::TokenRefused(Refusal::JwksStale))));
-        assert!(matches!(auth.authorize(&token, Resource::Repository("r"), Verb::Push).await, Err(AuthError::TokenRefused(Refusal::JwksStale))));
+        assert!(matches!(
+            auth.auth_crate_download(&token, "c").await,
+            Err(AuthError::TokenRefused(Refusal::JwksStale))
+        ));
+        assert!(matches!(
+            auth.authorize(&token, Resource::Repository("r"), Verb::Push)
+                .await,
+            Err(AuthError::TokenRefused(Refusal::JwksStale))
+        ));
     }
 
     #[tokio::test]
@@ -729,10 +977,18 @@ mod tests {
     #[tokio::test]
     async fn a_jwks_body_over_the_cap_is_refused_by_name_declared_or_not() {
         for declare_length in [true, false] {
-            let issuer = Issuer::start_oversized(JWKS_MAX_BYTES + 1024 * 1024, declare_length).await;
+            let issuer =
+                Issuer::start_oversized(JWKS_MAX_BYTES + 1024 * 1024, declare_length).await;
             let auth = provider_for(&issuer);
-            let error = auth.healthcheck().await.expect_err("an oversized body must not be accepted").to_string();
-            assert!(error.contains("jwks_body_too_large"), "declared={declare_length}: {error}");
+            let error = auth
+                .healthcheck()
+                .await
+                .expect_err("an oversized body must not be accepted")
+                .to_string();
+            assert!(
+                error.contains("jwks_body_too_large"),
+                "declared={declare_length}: {error}"
+            );
         }
     }
 
@@ -745,7 +1001,14 @@ mod tests {
         assert!(auth.verify(&token).await.is_ok());
         // a body exactly at the cap is within the bound: it is parsed (here it holds no usable keys), not refused as too large
         let at_cap = Issuer::start_oversized(JWKS_MAX_BYTES, true).await;
-        let error = provider_for(&at_cap).healthcheck().await.expect_err("no usable keys").to_string();
-        assert!(!error.contains("jwks_body_too_large"), "a body exactly at the cap is within the bound: {error}");
+        let error = provider_for(&at_cap)
+            .healthcheck()
+            .await
+            .expect_err("no usable keys")
+            .to_string();
+        assert!(
+            !error.contains("jwks_body_too_large"),
+            "a body exactly at the cap is within the bound: {error}"
+        );
     }
 }

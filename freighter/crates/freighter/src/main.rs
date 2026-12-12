@@ -42,6 +42,7 @@ mod cli;
 mod config;
 
 #[tokio::main]
+#[allow(clippy::too_many_lines)] // one linear start-up sequence; splitting it would only scatter the config steps
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
@@ -126,10 +127,22 @@ async fn main() -> anyhow::Result<()> {
             .data_dir
             .as_deref()
             .context("service.oci.data_dir is required when service.oci.enabled is true")?;
-        let registry = freighter_server::oci::open_registry_for(&oci, dir).map_err(anyhow::Error::msg)?;
-        let guard = freighter_oci_proxy::GuardConfig::load(oci.proxy_file.as_deref(), oci.admission_file.as_deref()).map_err(anyhow::Error::msg)?;
+        let registry =
+            freighter_server::oci::open_registry_for(&oci, dir).map_err(anyhow::Error::msg)?;
+        let guard = freighter_oci_proxy::GuardConfig::load(
+            oci.proxy_file.as_deref(),
+            oci.admission_file.as_deref(),
+        )
+        .map_err(anyhow::Error::msg)?;
         tracing::info!(policy = ?freighter_oci_proxy::describe(&guard), "OCI admission control and proxy cache");
-        let cache = if guard.has_proxy() { Some(freighter_server::oci::open_cache_registry(&dir.join("proxy-cache")).map_err(anyhow::Error::msg)?) } else { None };
+        let cache = if guard.has_proxy() {
+            Some(
+                freighter_server::oci::open_cache_registry(&dir.join("proxy-cache"))
+                    .map_err(anyhow::Error::msg)?,
+            )
+        } else {
+            None
+        };
         Some(freighter_oci_proxy::guard(registry, cache, guard).map_err(anyhow::Error::msg)?)
     } else {
         None

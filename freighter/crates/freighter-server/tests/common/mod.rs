@@ -1,3 +1,5 @@
+#![allow(clippy::default_trait_access)] // test fixtures: pedantic style lints, not behaviour
+
 pub mod utils;
 
 use std::collections::{BTreeMap, HashSet};
@@ -37,7 +39,10 @@ impl IndexProvider for MockIndexProvider {
 
     async fn get_sparse_entry(&self, crate_name: &str) -> IndexResult<SparseEntries> {
         if let Some(entries) = self.crates.get(crate_name).cloned() {
-            Ok(SparseEntries { entries, last_modified: None })
+            Ok(SparseEntries {
+                entries,
+                last_modified: None,
+            })
         } else {
             Err(IndexError::NotFound)
         }

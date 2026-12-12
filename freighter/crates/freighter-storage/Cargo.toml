@@ -21,7 +21,10 @@ anyhow = "1.0.100"
 axum = { version = "0.8", default-features = false }
 async-trait = "0.1.89"
 aws-credential-types = { version = "1.2.14", features = ["hardcoded-credentials"] }
-aws-sdk-s3 = "1.136.0"
+# Without the default `rustls` (the legacy hyper 0.14 / rustls 0.21 / h2 0.3 client) and `sigv4a` (p256, crypto-bigint 0.5):
+# both pulled advisories with no fix on their lines (RUSTSEC-2026-0098/0099/0104/0382/0346/0349/0258/0387). The default HTTPS
+# client (hyper 1, rustls 0.23) is what BehaviorVersion selects; plain S3 never needs SigV4a.
+aws-sdk-s3 = { version = "1.136.0", default-features = false, features = ["http-1x", "default-https-client", "rt-tokio"] }
 base64 = "0.22.1"
 bytes = "1.11.1"
 chrono = { version = "0.4.43", default-features = false, features = ["std", "serde"] }

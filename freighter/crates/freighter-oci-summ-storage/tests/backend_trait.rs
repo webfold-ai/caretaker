@@ -11,7 +11,9 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use sha2::{Digest as _, Sha256};
 use summ_core::{Digest, Result, SummError};
-use summ_storage::{Blob, BlobBackend, BlobStore, ByteRange, DigestAlgorithm, FsBlobBackend, Upload, UploadId};
+use summ_storage::{
+    Blob, BlobBackend, BlobStore, ByteRange, DigestAlgorithm, FsBlobBackend, Upload, UploadId,
+};
 use tempfile::TempDir;
 
 fn sha256_of(bytes: &[u8]) -> Digest {
@@ -51,7 +53,13 @@ impl BlobBackend for Recording {
         self.note("create_upload");
         BlobBackend::create_upload(&self.inner, id, algorithm).await
     }
-    async fn resume_upload(&self, id: &UploadId, algorithm: DigestAlgorithm, offset: u64, state: Option<&[u8]>) -> Result<Upload> {
+    async fn resume_upload(
+        &self,
+        id: &UploadId,
+        algorithm: DigestAlgorithm,
+        offset: u64,
+        state: Option<&[u8]>,
+    ) -> Result<Upload> {
         self.note("resume_upload");
         BlobBackend::resume_upload(&self.inner, id, algorithm, offset, state).await
     }
@@ -77,31 +85,67 @@ async fn exercise(backend: &dyn BlobBackend) {
     // absent
     assert_eq!(backend.stat(&digest).await.unwrap(), None);
     assert!(!backend.contains(&digest).await.unwrap());
-    assert!(matches!(backend.open_blob(&digest).await, Err(SummError::NotFound)));
-    assert!(!backend.delete_blob(&digest).await.unwrap(), "deleting an absent blob is false");
+    assert!(matches!(
+        backend.open_blob(&digest).await,
+        Err(SummError::NotFound)
+    ));
+    assert!(
+        !backend.delete_blob(&digest).await.unwrap(),
+        "deleting an absent blob is false"
+    );
 
     // a wrong digest is refused BEFORE the blob exists
     let id = UploadId::new("wrong-digest").unwrap();
-    let mut up = backend.create_upload(&id, DigestAlgorithm::Sha256).await.unwrap();
+    let mut up = backend
+        .create_upload(&id, DigestAlgorithm::Sha256)
+        .await
+        .unwrap();
     up.append(0, Bytes::copy_from_slice(&body)).await.unwrap();
     let wrong = sha256_of(b"something else");
-    assert!(matches!(backend.commit_upload(up, &wrong).await, Err(SummError::InvalidDigest(_))));
-    assert_eq!(backend.stat(&wrong).await.unwrap(), None, "nothing stored under the wrong digest");
-    assert_eq!(backend.stat(&digest).await.unwrap(), None, "nothing stored under the right one either");
+    assert!(matches!(
+        backend.commit_upload(up, &wrong).await,
+        Err(SummError::InvalidDigest(_))
+    ));
+    assert_eq!(
+        backend.stat(&wrong).await.unwrap(),
+        None,
+        "nothing stored under the wrong digest"
+    );
+    assert_eq!(
+        backend.stat(&digest).await.unwrap(),
+        None,
+        "nothing stored under the right one either"
+    );
 
     // a chunked upload that is suspended and resumed, then committed
     let id = UploadId::new("chunked").unwrap();
-    let mut up = backend.create_upload(&id, DigestAlgorithm::Sha256).await.unwrap();
-    up.append(0, Bytes::copy_from_slice(&body[..100_000])).await.unwrap();
+    let mut up = backend
+        .create_upload(&id, DigestAlgorithm::Sha256)
+        .await
+        .unwrap();
+    up.append(0, Bytes::copy_from_slice(&body[..100_000]))
+        .await
+        .unwrap();
     let (offset, state) = (up.offset(), up.hasher_state().ok());
     drop(up);
-    let mut up = backend.resume_upload(&id, DigestAlgorithm::Sha256, offset, state.as_deref()).await.unwrap();
+    let mut up = backend
+        .resume_upload(&id, DigestAlgorithm::Sha256, offset, state.as_deref())
+        .await
+        .unwrap();
     assert_eq!(up.offset(), 100_000);
-    up.append(100_000, Bytes::copy_from_slice(&body[100_000..])).await.unwrap();
-    assert_eq!(backend.commit_upload(up, &digest).await.unwrap(), body.len() as u64);
+    up.append(100_000, Bytes::copy_from_slice(&body[100_000..]))
+        .await
+        .unwrap();
+    assert_eq!(
+        backend.commit_upload(up, &digest).await.unwrap(),
+        body.len() as u64
+    );
 
     // present: stat, contains, the whole body, a range
-    assert_eq!(backend.stat(&digest).await.unwrap(), Some(body.len() as u64));
+    assert_eq!(
+        backend.stat(&digest).await.unwrap(),
+        Some(body.len() as u64)
+    );
     assert!(backend.contains(&digest).await.unwrap());
     let blob = backend.open_blob(&digest).await.unwrap();
     assert_eq!(blob.size(), body.len() as u64);
@@ -112,7 +156,12 @@ async fn exercise(backend: &dyn BlobBackend) {
     }
     assert_eq!(got, body, "a pulled blob is the pushed blob");
     let blob = backend.open_blob(&digest).await.unwrap();
-    let range = blob.resolve(ByteRange::Inclusive { start: 1000, end: 1999 }).expect("a satisfiable range");
+    let range = blob
+        .resolve(ByteRange::Inclusive {
+            start: 1000,
+            end: 1999,
+        })
+        .expect("a satisfiable range");
     let mut part = Vec::new();
     let mut stream = blob.stream_range(range);
     while let Some(chunk) = stream.next().await {
@@ -122,8 +171,13 @@ async fn exercise(backend: &dyn BlobBackend) {
 
     // a cancelled upload leaves nothing, and cancelling twice is fine
     let id = UploadId::new("cancelled").unwrap();
-    let mut up = backend.create_upload(&id, DigestAlgorithm::Sha256).await.unwrap();
-    up.append(0, Bytes::from_static(b"abandoned")).await.unwrap();
+    let mut up = backend
+        .create_upload(&id, DigestAlgorithm::Sha256)
+        .await
+        .unwrap();
+    up.append(0, Bytes::from_static(b"abandoned"))
+        .await
+        .unwrap();
     drop(up);
     backend.cancel_upload(&id).await.unwrap();
     backend.cancel_upload(&id).await.unwrap();
@@ -132,7 +186,10 @@ async fn exercise(backend: &dyn BlobBackend) {
     // delete
     assert!(backend.delete_blob(&digest).await.unwrap());
     assert!(!backend.contains(&digest).await.unwrap());
-    assert!(!backend.delete_blob(&digest).await.unwrap(), "deleting twice: the second is false");
+    assert!(
+        !backend.delete_blob(&digest).await.unwrap(),
+        "deleting twice: the second is false"
+    );
 }
 
 #[tokio::test]
@@ -146,12 +203,29 @@ async fn the_filesystem_store_behaves_through_the_trait() {
 async fn a_wrapping_backend_sees_every_operation_and_the_default_contains_goes_through_stat() {
     let dir = TempDir::new().unwrap();
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let backend = Recording { inner: BlobStore::open(dir.path()).unwrap(), calls: Arc::clone(&calls) };
+    let backend = Recording {
+        inner: BlobStore::open(dir.path()).unwrap(),
+        calls: Arc::clone(&calls),
+    };
     exercise(&backend).await;
     let seen = calls.lock().unwrap().clone();
-    for method in ["stat", "open_blob", "delete_blob", "create_upload", "resume_upload", "commit_upload", "cancel_upload"] {
-        assert!(seen.contains(&method), "{method} was never called: {seen:?}");
+    for method in [
+        "stat",
+        "open_blob",
+        "delete_blob",
+        "create_upload",
+        "resume_upload",
+        "commit_upload",
+        "cancel_upload",
+    ] {
+        assert!(
+            seen.contains(&method),
+            "{method} was never called: {seen:?}"
+        );
     }
     // `contains` was called (exercise calls it) and, not overridden, it reached the store through `stat`
-    assert!(seen.iter().filter(|m| **m == "stat").count() > 4, "{seen:?}");
+    assert!(
+        seen.iter().filter(|m| **m == "stat").count() > 4,
+        "{seen:?}"
+    );
 }

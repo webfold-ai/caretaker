@@ -61,9 +61,21 @@ mod tests {
         ] {
             let ok_digest = bad.parse::<Digest>().ok().map(|d| digest(&d).is_ok());
             assert_ne!(ok_digest, Some(true), "digest {bad:?} must not pass");
-            assert!(reference(&bad).is_err(), "reference {bad:?} must be refused");
+            assert!(
+                reference(&bad).is_err(),
+                "reference {bad:?} must be refused"
+            );
         }
-        for bad in ["", "..", ".hidden", "a/b", "a b", "a%2fb", "-x", &"t".repeat(129)] {
+        for bad in [
+            "",
+            "..",
+            ".hidden",
+            "a/b",
+            "a b",
+            "a%2fb",
+            "-x",
+            &"t".repeat(129),
+        ] {
             assert!(reference(bad).is_err(), "reference {bad:?} must be refused");
         }
     }

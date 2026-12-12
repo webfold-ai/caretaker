@@ -37,7 +37,9 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _};
 use summ_core::{Digest, Result, SummError};
-use summ_storage::{Blob, BlobBackend, BlobSource, BlobStore, ByteStream, DigestAlgorithm, Upload, UploadId};
+use summ_storage::{
+    Blob, BlobBackend, BlobSource, BlobStore, ByteStream, DigestAlgorithm, Upload, UploadId,
+};
 use tokio::io::AsyncReadExt as _;
 
 /// What the backend is configured with.
@@ -77,7 +79,10 @@ pub struct IotaDbBlobBackend {
 
 impl fmt::Debug for IotaDbBlobBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IotaDbBlobBackend").field("base", &self.base).field("key", &self.key).finish_non_exhaustive()
+        f.debug_struct("IotaDbBlobBackend")
+            .field("base", &self.base)
+            .field("key", &self.key)
+            .finish_non_exhaustive()
     }
 }
 
@@ -89,13 +94,26 @@ fn check_url(raw: &str) -> std::result::Result<String, String> {
     match url.scheme() {
         "https" => {}
         "http" if loopback => {}
-        _ => return Err(format!("blob backend url {raw:?}: https is required (http only on a loopback address)")),
+        _ => {
+            return Err(format!(
+                "blob backend url {raw:?}: https is required (http only on a loopback address)"
+            ));
+        }
     }
-    if host.is_empty() || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
-        return Err(format!("blob backend url {raw:?}: a host, and no userinfo, query or fragment"));
+    if host.is_empty()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(format!(
+            "blob backend url {raw:?}: a host, and no userinfo, query or fragment"
+        ));
     }
     if !(url.path() == "/" || url.path().is_empty()) {
-        return Err(format!("blob backend url {raw:?}: a path prefix is not supported"));
+        return Err(format!(
+            "blob backend url {raw:?}: a path prefix is not supported"
+        ));
     }
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
@@ -105,12 +123,17 @@ fn read_key(path: &Path) -> std::result::Result<String, String> {
     use std::io::Read as _;
     use std::os::unix::fs::MetadataExt as _;
     let shown = path.display();
-    let meta = std::fs::symlink_metadata(path).map_err(|e| format!("blob backend key file {shown}: {e}"))?;
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("blob backend key file {shown}: {e}"))?;
     if !meta.file_type().is_file() {
-        return Err(format!("blob backend key file {shown}: must be a regular file (not a symlink)"));
+        return Err(format!(
+            "blob backend key file {shown}: must be a regular file (not a symlink)"
+        ));
     }
     if meta.mode() & 0o077 != 0 {
-        return Err(format!("blob backend key file {shown}: must not be readable by group or other (chmod 600)"));
+        return Err(format!(
+            "blob backend key file {shown}: must not be readable by group or other (chmod 600)"
+        ));
     }
     let mut text = String::new();
     std::fs::File::open(path)
@@ -118,7 +141,9 @@ fn read_key(path: &Path) -> std::result::Result<String, String> {
         .map_err(|e| format!("blob backend key file {shown}: {e}"))?;
     let key = text.strip_suffix('\n').unwrap_or(&text);
     if !(8..=1024).contains(&key.len()) || !key.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
-        return Err(format!("blob backend key file {shown}: must be 8 to 1024 printable characters, no whitespace"));
+        return Err(format!(
+            "blob backend key file {shown}: must be 8 to 1024 printable characters, no whitespace"
+        ));
     }
     Ok(key.to_owned())
 }
@@ -139,8 +164,14 @@ impl IotaDbBlobBackend {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("blob backend http client: {e}"))?;
-        let staging = BlobStore::open(&config.staging_dir).map_err(|e| format!("blob backend staging directory: {e}"))?;
-        Ok(Self { staging, client, base, key: Secret(key) })
+        let staging = BlobStore::open(&config.staging_dir)
+            .map_err(|e| format!("blob backend staging directory: {e}"))?;
+        Ok(Self {
+            staging,
+            client,
+            base,
+            key: Secret(key),
+        })
     }
 
     fn url(&self, name: &str) -> String {
@@ -152,10 +183,21 @@ impl IotaDbBlobBackend {
     }
 }
 
+/// Lower-case hex of `bytes`, written into one buffer.
+fn hex_lower(bytes: &[u8]) -> String {
+    use fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
 /// `oci/blobs/sha256-<hex>`; `None` for a digest this backend does not store (sha512).
 fn blob_name(digest: &Digest) -> Option<String> {
     match digest {
-        Digest::Sha256(raw) => Some(format!("oci/blobs/sha256-{}", raw.iter().map(|b| format!("{b:02x}")).collect::<String>())),
+        Digest::Sha256(raw) => Some(format!("oci/blobs/sha256-{}", hex_lower(raw))),
         Digest::Sha512(_) => None,
     }
 }
@@ -175,7 +217,9 @@ async fn describe(what: &str, resp: reqwest::Response) -> String {
         tracing::warn!(%status, operation = what, "the iotaDB blob face refused the registry's key: every blob operation will fail until the key file is fixed");
     }
     let body = resp.bytes().await.unwrap_or_default();
-    let code = serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v.get("error").and_then(|c| c.as_str().map(str::to_owned)));
+    let code = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|c| c.as_str().map(str::to_owned)));
     match code {
         Some(code) => format!("{status} ({code})"),
         None => status.to_string(),
@@ -185,7 +229,9 @@ async fn describe(what: &str, resp: reqwest::Response) -> String {
 #[async_trait]
 impl BlobBackend for IotaDbBlobBackend {
     async fn stat(&self, digest: &Digest) -> Result<Option<u64>> {
-        let Some(name) = blob_name(digest) else { return Ok(None) };
+        let Some(name) = blob_name(digest) else {
+            return Ok(None);
+        };
         let resp = self
             .client
             .head(self.url(&name))
@@ -213,11 +259,18 @@ impl BlobBackend for IotaDbBlobBackend {
     async fn open_blob(&self, digest: &Digest) -> Result<Blob> {
         let size = self.stat(digest).await?.ok_or(SummError::NotFound)?;
         let name = blob_name(digest).ok_or(SummError::NotFound)?;
-        Ok(Blob::from_source(Arc::new(RemoteBlob { client: self.client.clone(), url: self.url(&name), auth: self.auth(), size })))
+        Ok(Blob::from_source(Arc::new(RemoteBlob {
+            client: self.client.clone(),
+            url: self.url(&name),
+            auth: self.auth(),
+            size,
+        })))
     }
 
     async fn delete_blob(&self, digest: &Digest) -> Result<bool> {
-        let Some(name) = blob_name(digest) else { return Ok(false) };
+        let Some(name) = blob_name(digest) else {
+            return Ok(false);
+        };
         let resp = self
             .client
             .delete(self.url(&name))
@@ -237,7 +290,13 @@ impl BlobBackend for IotaDbBlobBackend {
         BlobBackend::create_upload(&self.staging, id, algorithm).await
     }
 
-    async fn resume_upload(&self, id: &UploadId, algorithm: DigestAlgorithm, offset: u64, hasher_state: Option<&[u8]>) -> Result<Upload> {
+    async fn resume_upload(
+        &self,
+        id: &UploadId,
+        algorithm: DigestAlgorithm,
+        offset: u64,
+        hasher_state: Option<&[u8]>,
+    ) -> Result<Upload> {
         BlobBackend::resume_upload(&self.staging, id, algorithm, offset, hasher_state).await
     }
 
@@ -248,7 +307,9 @@ impl BlobBackend for IotaDbBlobBackend {
     async fn commit_upload(&self, upload: Upload, expected: &Digest) -> Result<u64> {
         let Some(hex) = hex_of(expected) else {
             // like a digest mismatch: nothing is created and the upload (its staged bytes) survives
-            return Err(SummError::InvalidDigest("this blob backend stores sha256 blobs only".to_owned()));
+            return Err(SummError::InvalidDigest(
+                "this blob backend stores sha256 blobs only".to_owned(),
+            ));
         };
         let name = blob_name(expected).expect("sha256");
         // verified here first: a wrong digest never leaves the machine (and the staged file is dropped by the seal)
@@ -269,7 +330,9 @@ impl BlobBackend for IotaDbBlobBackend {
 impl IotaDbBlobBackend {
     /// One streaming `PUT` of the staged file, `Content-Length` and `X-Content-Sha256` set, the file read in `SEND_CHUNK` pieces.
     async fn put(&self, name: &str, hex: &str, path: &Path, size: u64) -> Result<()> {
-        let file = tokio::fs::File::open(path).await.map_err(|e| storage("opening the staged upload", e))?;
+        let file = tokio::fs::File::open(path)
+            .await
+            .map_err(|e| storage("opening the staged upload", e))?;
         let stream = futures_util::stream::unfold(Some(file), |state| async move {
             let mut file = state?;
             let mut buf = vec![0u8; SEND_CHUNK];
@@ -322,7 +385,12 @@ impl BlobSource for RemoteBlob {
         if len == 0 {
             return Box::pin(futures_util::stream::empty());
         }
-        let (client, url, auth, size) = (self.client.clone(), self.url.clone(), self.auth.clone(), self.size);
+        let (client, url, auth, size) = (
+            self.client.clone(),
+            self.url.clone(),
+            self.auth.clone(),
+            self.size,
+        );
         let whole = start == 0 && len == size;
         let first = futures_util::stream::once(async move {
             let mut request = client.get(url).header("authorization", auth);
@@ -331,14 +399,25 @@ impl BlobSource for RemoteBlob {
             }
             let resp = request.send().await.map_err(std::io::Error::other)?;
             let status = resp.status().as_u16();
-            let ok = if whole { status == 200 || status == 206 } else { status == 206 };
+            let ok = if whole {
+                status == 200 || status == 206
+            } else {
+                status == 206
+            };
             if !ok {
                 let shown = describe("GET", resp).await;
-                return Err(std::io::Error::other(format!("iotadb blob face: GET answered {shown}")));
+                return Err(std::io::Error::other(format!(
+                    "iotadb blob face: GET answered {shown}"
+                )));
             }
             Ok(resp.bytes_stream().map_err(std::io::Error::other))
         });
-        Box::pin(Exact { inner: Box::pin(first.try_flatten()), expect: len, seen: 0, done: false })
+        Box::pin(Exact {
+            inner: Box::pin(first.try_flatten()),
+            expect: len,
+            seen: 0,
+            done: false,
+        })
     }
 }
 
@@ -363,7 +442,9 @@ impl Stream for Exact {
                 self.seen += chunk.len() as u64;
                 if self.seen > self.expect {
                     self.done = true;
-                    return Poll::Ready(Some(Err(std::io::Error::other("iotadb blob face: the body is longer than the range"))));
+                    return Poll::Ready(Some(Err(std::io::Error::other(
+                        "iotadb blob face: the body is longer than the range",
+                    ))));
                 }
                 Poll::Ready(Some(Ok(chunk)))
             }
@@ -378,7 +459,10 @@ impl Stream for Exact {
                 } else {
                     Poll::Ready(Some(Err(std::io::Error::new(
                         std::io::ErrorKind::UnexpectedEof,
-                        format!("iotadb blob face: the body ended after {} of {} bytes", self.seen, self.expect),
+                        format!(
+                            "iotadb blob face: the body ended after {} of {} bytes",
+                            self.seen, self.expect
+                        ),
                     ))))
                 }
             }
@@ -393,25 +477,66 @@ mod tests {
     #[test]
     fn names_are_sha256_only_and_urls_are_https_or_loopback() {
         let d = Digest::Sha256([0xab; 32]);
-        assert_eq!(blob_name(&d).unwrap(), format!("oci/blobs/sha256-{}", "ab".repeat(32)));
+        assert_eq!(
+            blob_name(&d).unwrap(),
+            format!("oci/blobs/sha256-{}", "ab".repeat(32))
+        );
         assert!(blob_name(&Digest::Sha512([1; 64])).is_none());
-        assert_eq!(check_url("http://127.0.0.1:9000").unwrap(), "http://127.0.0.1:9000");
-        assert_eq!(check_url("https://blobs.example/").unwrap(), "https://blobs.example");
-        for bad in ["http://blobs.example", "ftp://x", "https://u:p@x.example", "https://x.example/p", "https://x.example/?q=1", "not a url"] {
+        assert_eq!(
+            check_url("http://127.0.0.1:9000").unwrap(),
+            "http://127.0.0.1:9000"
+        );
+        assert_eq!(
+            check_url("https://blobs.example/").unwrap(),
+            "https://blobs.example"
+        );
+        for bad in [
+            "http://blobs.example",
+            "ftp://x",
+            "https://u:p@x.example",
+            "https://x.example/p",
+            "https://x.example/?q=1",
+            "not a url",
+        ] {
             assert!(check_url(bad).is_err(), "{bad}");
         }
     }
 
     #[tokio::test]
     async fn a_body_that_ends_short_or_runs_long_is_an_error_never_wrong_bytes() {
-        let chunks = |parts: Vec<&'static [u8]>| -> ByteStream { Box::pin(futures_util::stream::iter(parts.into_iter().map(|p| Ok(Bytes::from_static(p))))) };
+        let chunks = |parts: Vec<&'static [u8]>| -> ByteStream {
+            Box::pin(futures_util::stream::iter(
+                parts.into_iter().map(|p| Ok(Bytes::from_static(p))),
+            ))
+        };
         let collect = |s: Exact| async move { s.collect::<Vec<_>>().await };
-        let ok = collect(Exact { inner: chunks(vec![b"abc", b"de"]), expect: 5, seen: 0, done: false }).await;
+        let ok = collect(Exact {
+            inner: chunks(vec![b"abc", b"de"]),
+            expect: 5,
+            seen: 0,
+            done: false,
+        })
+        .await;
         assert!(ok.iter().all(std::result::Result::is_ok) && ok.len() == 2);
-        let short = collect(Exact { inner: chunks(vec![b"abc"]), expect: 5, seen: 0, done: false }).await;
+        let short = collect(Exact {
+            inner: chunks(vec![b"abc"]),
+            expect: 5,
+            seen: 0,
+            done: false,
+        })
+        .await;
         assert_eq!(short.len(), 2);
-        assert!(short[1].as_ref().unwrap_err().kind() == std::io::ErrorKind::UnexpectedEof);
-        let long = collect(Exact { inner: chunks(vec![b"abc", b"defg"]), expect: 5, seen: 0, done: false }).await;
+        assert_eq!(
+            short[1].as_ref().unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+        let long = collect(Exact {
+            inner: chunks(vec![b"abc", b"defg"]),
+            expect: 5,
+            seen: 0,
+            done: false,
+        })
+        .await;
         assert!(long.last().unwrap().is_err());
     }
 }

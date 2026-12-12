@@ -50,9 +50,9 @@ pub mod spec;
 /// Tag listing with pagination.
 pub mod tags;
 
-mod wire;
 #[cfg(test)]
 mod test_logs;
+mod wire;
 
 /// What a secret prints as in a `Debug` rendering.
 pub(crate) const REDACTED: &str = "[REDACTED]";

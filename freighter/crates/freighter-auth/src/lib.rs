@@ -127,7 +127,10 @@ pub trait AuthProvider {
         Err(AuthError::Unimplemented)
     }
 
-    fn token_from_headers<'h>(&self, headers: &'h HeaderMap) -> Result<Option<&'h str>, StatusCode> {
+    fn token_from_headers<'h>(
+        &self,
+        headers: &'h HeaderMap,
+    ) -> Result<Option<&'h str>, StatusCode> {
         default_token_from_headers(headers)
     }
 
@@ -140,10 +143,18 @@ pub trait AuthProvider {
         match (resource, verb) {
             (Resource::Crate(name), Verb::Push) => self.publish(token, name).await,
             (Resource::Crate(name), Verb::Delete) => self.auth_yank(token, name).await,
-            (Resource::Repository(name), Verb::Push) => self.publish(token, &repository_key(name)).await,
-            (Resource::Repository(name), Verb::Delete) => self.auth_yank(token, &repository_key(name)).await,
-            (Resource::Crate(name), Verb::Pull | Verb::List) => self.auth_crate_download(token, name).await,
-            (Resource::Repository(_) | Resource::Catalog, Verb::Pull | Verb::List) => self.auth_crate_download(token, "").await,
+            (Resource::Repository(name), Verb::Push) => {
+                self.publish(token, &repository_key(name)).await
+            }
+            (Resource::Repository(name), Verb::Delete) => {
+                self.auth_yank(token, &repository_key(name)).await
+            }
+            (Resource::Crate(name), Verb::Pull | Verb::List) => {
+                self.auth_crate_download(token, name).await
+            }
+            (Resource::Repository(_) | Resource::Catalog, Verb::Pull | Verb::List) => {
+                self.auth_crate_download(token, "").await
+            }
             (Resource::Catalog, Verb::Push | Verb::Delete) => Err(AuthError::Forbidden),
         }
     }

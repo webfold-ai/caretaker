@@ -320,7 +320,10 @@ impl SealedUpload {
         match tokio::fs::remove_file(&self.path).await {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(SummError::Storage(format!("discarding {}: {e}", self.path.display()))),
+            Err(e) => Err(SummError::Storage(format!(
+                "discarding {}: {e}",
+                self.path.display()
+            ))),
         }
     }
 }
@@ -336,6 +339,10 @@ impl BlobStore {
                 "digest mismatch: client declared {expected}, content hashes to {actual}"
             )));
         }
-        Ok(SealedUpload { path, size, digest: actual })
+        Ok(SealedUpload {
+            path,
+            size,
+            digest: actual,
+        })
     }
 }

@@ -155,7 +155,10 @@ pub type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>;
 impl Blob {
     pub(crate) fn new(file: File, size: u64, chunk_size: usize) -> Self {
         Self {
-            kind: BlobKind::File { file: Arc::new(file), chunk_size },
+            kind: BlobKind::File {
+                file: Arc::new(file),
+                chunk_size,
+            },
             size,
         }
     }
@@ -163,7 +166,10 @@ impl Blob {
     /// A blob read from `source`.
     pub fn from_source(source: Arc<dyn BlobSource>) -> Self {
         let size = source.size();
-        Self { kind: BlobKind::Source(source), size }
+        Self {
+            kind: BlobKind::Source(source),
+            size,
+        }
     }
 
     pub fn size(&self) -> u64 {
@@ -206,7 +212,10 @@ impl Blob {
                 chunk_size,
                 inflight: None,
             }),
-            BlobKind::Source(source) => StreamKind::Source { stream: source.read(offset, len), remaining: len },
+            BlobKind::Source(source) => StreamKind::Source {
+                stream: source.read(offset, len),
+                remaining: len,
+            },
         };
         BlobStream { inner }
     }
@@ -294,6 +303,7 @@ impl FileStream {
         (self.end_offset - self.next_offset) + queued
     }
 
+    #[allow(dead_code)] // kept as lifted; unused since BlobStream wraps a BlobSource (UPSTREAM.md, IotaDbBlobBackend delta)
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

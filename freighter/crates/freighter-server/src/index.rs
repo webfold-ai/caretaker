@@ -1,13 +1,13 @@
 use crate::ServiceState;
 use axum::extract::{Path, State};
 use axum::http::header::WWW_AUTHENTICATE;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
-use freighter_auth::{AuthError, Refusal};
 use axum::routing::get;
 use axum::{Json, Router};
 use axum_extra::extract::JsonLines;
 use freighter_api_types::index::response::{CrateVersion, RegistryConfig};
+use freighter_auth::{AuthError, Refusal};
 use std::collections::HashSet;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -58,7 +58,10 @@ async fn get_sparse_meta(
     };
 
     if state.config.auth_required {
-        let token = state.auth.token_from_headers(&headers)?.ok_or(AuthError::TokenRefused(Refusal::Absent))?;
+        let token = state
+            .auth
+            .token_from_headers(&headers)?
+            .ok_or(AuthError::TokenRefused(Refusal::Absent))?;
         state.auth.auth_index_fetch(token, crate_name).await?;
     }
 
@@ -66,8 +69,13 @@ async fn get_sparse_meta(
     // Fixes already-published crates
     ensure_correct_metadata(&mut crate_versions.entries);
 
-    let mut res = JsonLines::new(tokio_stream::iter(crate_versions.entries).map(Ok::<_, Infallible>)).into_response();
-    if let Some(last_mod) = crate_versions.last_modified.and_then(|d| d.to_rfc2822().try_into().ok()) {
+    let mut res =
+        JsonLines::new(tokio_stream::iter(crate_versions.entries).map(Ok::<_, Infallible>))
+            .into_response();
+    if let Some(last_mod) = crate_versions
+        .last_modified
+        .and_then(|d| d.to_rfc2822().try_into().ok())
+    {
         res.headers_mut().insert(header::LAST_MODIFIED, last_mod);
     }
 
@@ -76,14 +84,24 @@ async fn get_sparse_meta(
 
 fn ensure_correct_metadata(entries: &mut [CrateVersion]) {
     for e in entries {
-        let valid_features: HashSet<_> = e.features.keys().chain(e.features2.keys()).cloned().collect();
+        let valid_features: HashSet<_> = e
+            .features
+            .keys()
+            .chain(e.features2.keys())
+            .cloned()
+            .collect();
         let mut missing_features = Vec::new();
         for feature_actions in e.features.values_mut().chain(e.features2.values_mut()) {
             // ensure there are no features that refer to non-existent dependencies - cargo checks for this.
             // (this may happen because dev deps are not in the index)
             feature_actions.retain(|action| {
                 if !valid_features.contains(action) {
-                    let action = action.strip_prefix("dep:").unwrap_or(action).split(['?','/']).next().unwrap();
+                    let action = action
+                        .strip_prefix("dep:")
+                        .unwrap_or(action)
+                        .split(['?', '/'])
+                        .next()
+                        .unwrap();
                     if !e.deps.iter().any(|d| d.name == action) {
                         if !valid_features.contains(action) {
                             missing_features.push(action.to_string());

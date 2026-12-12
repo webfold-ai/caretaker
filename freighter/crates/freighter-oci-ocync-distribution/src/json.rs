@@ -239,7 +239,10 @@ pub(crate) async fn read_start(
 pub(crate) async fn manifest_body(mut response: reqwest::Response) -> Result<Vec<u8>, Error> {
     match read_capped(&mut response, MAX_MANIFEST).await? {
         Some(body) => Ok(body),
-        None => Err(Error::AnswerTooLarge { url: shown_url(&response), max: MAX_MANIFEST }),
+        None => Err(Error::AnswerTooLarge {
+            url: shown_url(&response),
+            max: MAX_MANIFEST,
+        }),
     }
 }
 

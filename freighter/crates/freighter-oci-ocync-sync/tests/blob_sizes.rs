@@ -119,7 +119,10 @@ async fn run(layer: Layer<'_>, stage: BlobStage) -> Outcome {
         Layer::Endless(port) => {
             Mock::given(method("GET"))
                 .and(path(format!("/v2/src/blobs/{layer_digest}")))
-                .respond_with(ResponseTemplate::new(307).insert_header("location", format!("http://127.0.0.1:{port}/blob")))
+                .respond_with(
+                    ResponseTemplate::new(307)
+                        .insert_header("location", format!("http://127.0.0.1:{port}/blob")),
+                )
                 .mount(&source)
                 .await;
         }
@@ -129,7 +132,8 @@ async fn run(layer: Layer<'_>, stage: BlobStage) -> Outcome {
     mount_blob_not_found(&target, "dst", &layer_digest).await;
     mount_blob_push(&target, "dst").await;
     mount_manifest_push(&target, "dst", "v1").await;
-    let mapping = mapping_with_distinct_repos(&source, &target, "src", "dst", vec![TagPair::same("v1")]);
+    let mapping =
+        mapping_with_distinct_repos(&source, &target, "src", "dst", vec![TagPair::same("v1")]);
     let report = run_engine(vec![mapping], fast_retry(), 4, empty_cache(), stage, None).await;
     let received = target.received_requests().await.unwrap_or_default();
     let blob_puts = received
@@ -137,8 +141,16 @@ async fn run(layer: Layer<'_>, stage: BlobStage) -> Outcome {
         .filter(|r| r.method.as_str() == "PUT" && r.url.path().contains("/blobs/uploads/"))
         .map(|r| r.url.query().unwrap_or("").to_owned())
         .collect();
-    let manifest_puts = received.iter().filter(|r| r.method.as_str() == "PUT" && r.url.path().contains("/manifests/")).count();
-    Outcome { report, blob_puts, manifest_puts, layer: layer_digest }
+    let manifest_puts = received
+        .iter()
+        .filter(|r| r.method.as_str() == "PUT" && r.url.path().contains("/manifests/"))
+        .count();
+    Outcome {
+        report,
+        blob_puts,
+        manifest_puts,
+        layer: layer_digest,
+    }
 }
 
 /// Every file under `dir`, recursively, as its file name.
@@ -160,7 +172,10 @@ fn files_under(dir: &Path) -> Vec<String> {
 
 fn layer_pushed(outcome: &Outcome) -> bool {
     let hex = outcome.layer.to_string();
-    outcome.blob_puts.iter().any(|q| q.contains(hex.trim_start_matches("sha256:")))
+    outcome
+        .blob_puts
+        .iter()
+        .any(|q| q.contains(hex.trim_start_matches("sha256:")))
 }
 
 fn staged_layer(dir: &Path, outcome: &Outcome) -> bool {
@@ -177,17 +192,47 @@ fn exact_layer() -> Vec<u8> {
 #[tokio::test]
 async fn a_blob_of_exactly_the_declared_size_is_synced_on_both_paths() {
     let data = exact_layer();
-    let direct = run(Layer::Bytes { data: &data, declared: DECLARED }, BlobStage::disabled()).await;
-    assert_eq!(direct.report.stats.images_synced, 1, "direct: {:?}", direct.report.images);
+    let direct = run(
+        Layer::Bytes {
+            data: &data,
+            declared: DECLARED,
+        },
+        BlobStage::disabled(),
+    )
+    .await;
+    assert_eq!(
+        direct.report.stats.images_synced, 1,
+        "direct: {:?}",
+        direct.report.images
+    );
     assert_eq!(direct.manifest_puts, 1);
-    assert!(layer_pushed(&direct), "the layer reached the destination: {:?}", direct.blob_puts);
+    assert!(
+        layer_pushed(&direct),
+        "the layer reached the destination: {:?}",
+        direct.blob_puts
+    );
 
     let dir = tempfile::tempdir().unwrap();
-    let staged = run(Layer::Bytes { data: &data, declared: DECLARED }, BlobStage::new(dir.path().to_path_buf())).await;
-    assert_eq!(staged.report.stats.images_synced, 1, "staging: {:?}", staged.report.images);
+    let staged = run(
+        Layer::Bytes {
+            data: &data,
+            declared: DECLARED,
+        },
+        BlobStage::new(dir.path().to_path_buf()),
+    )
+    .await;
+    assert_eq!(
+        staged.report.stats.images_synced, 1,
+        "staging: {:?}",
+        staged.report.images
+    );
     assert_eq!(staged.manifest_puts, 1);
     assert!(layer_pushed(&staged));
-    assert!(staged_layer(dir.path(), &staged), "the inspector sees a staged layer: {:?}", files_under(dir.path()));
+    assert!(
+        staged_layer(dir.path(), &staged),
+        "the inspector sees a staged layer: {:?}",
+        files_under(dir.path())
+    );
 }
 
 /// DIRECT path, overlong: the source offers 512 MiB for a layer declared as 1000 bytes. The push is abandoned at the first chunk past the declared size.
@@ -196,10 +241,21 @@ async fn direct_path_an_overlong_blob_is_refused_and_the_source_is_not_read_to_t
     let (port, most) = endless_source();
     let out = run(Layer::Endless(port), BlobStage::disabled()).await;
     let written = most.load(Ordering::SeqCst);
-    println!("[direct, overlong] images_failed={} source wrote {written} of {} bytes offered; manifest PUTs {}", out.report.stats.images_failed, OFFERED_CHUNKS * CHUNK, out.manifest_puts);
+    println!(
+        "[direct, overlong] images_failed={} source wrote {written} of {} bytes offered; manifest PUTs {}",
+        out.report.stats.images_failed,
+        OFFERED_CHUNKS * CHUNK,
+        out.manifest_puts
+    );
     assert_eq!(out.report.stats.images_failed, 1, "{:?}", out.report.images);
-    assert_eq!(out.manifest_puts, 0, "the manifest is not pushed after a blob failed");
-    assert!(written < DECLARED as usize + BOUND, "the source wrote {written} bytes: the read did not stop at the declared size");
+    assert_eq!(
+        out.manifest_puts, 0,
+        "the manifest is not pushed after a blob failed"
+    );
+    assert!(
+        written < DECLARED as usize + BOUND,
+        "the source wrote {written} bytes: the read did not stop at the declared size"
+    );
 }
 
 /// STAGING path, overlong: refused at the first chunk past the declared size, before anything is committed to the stage or pushed.
@@ -207,13 +263,29 @@ async fn direct_path_an_overlong_blob_is_refused_and_the_source_is_not_read_to_t
 async fn staging_path_an_overlong_blob_is_refused_and_nothing_is_staged_or_pushed() {
     let (port, most) = endless_source();
     let dir = tempfile::tempdir().unwrap();
-    let out = run(Layer::Endless(port), BlobStage::new(dir.path().to_path_buf())).await;
+    let out = run(
+        Layer::Endless(port),
+        BlobStage::new(dir.path().to_path_buf()),
+    )
+    .await;
     let written = most.load(Ordering::SeqCst);
-    println!("[staging, overlong] images_failed={} source wrote {written} of {} bytes offered; staged files {:?}", out.report.stats.images_failed, OFFERED_CHUNKS * CHUNK, files_under(dir.path()));
+    println!(
+        "[staging, overlong] images_failed={} source wrote {written} of {} bytes offered; staged files {:?}",
+        out.report.stats.images_failed,
+        OFFERED_CHUNKS * CHUNK,
+        files_under(dir.path())
+    );
     assert_eq!(out.report.stats.images_failed, 1, "{:?}", out.report.images);
     assert_eq!(out.manifest_puts, 0);
-    assert!(written < DECLARED as usize + BOUND, "the source wrote {written} bytes: the read did not stop at the declared size");
-    assert!(!layer_pushed(&out), "the layer was pushed: {:?}", out.blob_puts);
+    assert!(
+        written < DECLARED as usize + BOUND,
+        "the source wrote {written} bytes: the read did not stop at the declared size"
+    );
+    assert!(
+        !layer_pushed(&out),
+        "the layer was pushed: {:?}",
+        out.blob_puts
+    );
 }
 
 /// STAGING path, short: the source sends fewer bytes than the descriptor declares (the digest is right for what it sent). The blob is refused at the end of the
@@ -222,10 +294,30 @@ async fn staging_path_an_overlong_blob_is_refused_and_nothing_is_staged_or_pushe
 async fn staging_path_a_short_blob_is_refused_and_nothing_is_staged_or_pushed() {
     let data = exact_layer();
     let dir = tempfile::tempdir().unwrap();
-    let out = run(Layer::Bytes { data: &data, declared: DECLARED + 500 }, BlobStage::new(dir.path().to_path_buf())).await;
-    println!("[staging, short] images_failed={} staged files {:?} blob PUTs {:?}", out.report.stats.images_failed, files_under(dir.path()), out.blob_puts);
+    let out = run(
+        Layer::Bytes {
+            data: &data,
+            declared: DECLARED + 500,
+        },
+        BlobStage::new(dir.path().to_path_buf()),
+    )
+    .await;
+    println!(
+        "[staging, short] images_failed={} staged files {:?} blob PUTs {:?}",
+        out.report.stats.images_failed,
+        files_under(dir.path()),
+        out.blob_puts
+    );
     assert_eq!(out.report.stats.images_failed, 1, "{:?}", out.report.images);
     assert_eq!(out.manifest_puts, 0);
-    assert!(!staged_layer(dir.path(), &out), "a short blob was committed to the stage: {:?}", files_under(dir.path()));
-    assert!(!layer_pushed(&out), "a short blob was pushed: {:?}", out.blob_puts);
+    assert!(
+        !staged_layer(dir.path(), &out),
+        "a short blob was committed to the stage: {:?}",
+        files_under(dir.path())
+    );
+    assert!(
+        !layer_pushed(&out),
+        "a short blob was pushed: {:?}",
+        out.blob_puts
+    );
 }

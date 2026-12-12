@@ -42,9 +42,9 @@ use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use futures_util::StreamExt;
 use summ_core::{Digest, ManifestRecord, Platform, RepoId, SummError, TagEventKind, Timestamp};
+use summ_meta::MetaEngine;
 #[cfg(feature = "redb")]
 use summ_meta::RedbEngine;
-use summ_meta::MetaEngine;
 #[cfg(feature = "rocksdb")]
 use summ_meta::RocksEngine;
 use summ_registry::error::RegistryError;
@@ -343,12 +343,19 @@ impl Backend {
     /// retrofit: a populated store with no version marker cannot be told apart
     /// from one written before versioning existed.
     pub fn open(data_dir: &Path, engine: Engine, options: RegistryOptions) -> Result<Self, String> {
-        let blobs: Arc<dyn BlobBackend> = Arc::new(BlobStore::open(data_dir).map_err(|e| format!("opening blob store: {e}"))?);
+        let blobs: Arc<dyn BlobBackend> =
+            Arc::new(BlobStore::open(data_dir).map_err(|e| format!("opening blob store: {e}"))?);
         Self::open_with_blobs(data_dir, engine, options, blobs)
     }
 
     /// [`Backend::open`] with the blob backend chosen by the caller: the metadata engine still lives under `data_dir`, the blob bytes
     /// live wherever `blobs` puts them. `open` is this with the local filesystem store rooted at `data_dir`.
+    // With neither metadata engine compiled in (both are opt-in features here, an addition to upstream) the match
+    // below is empty and its inputs are unused; that build exists only so the workspace compiles without them.
+    #[cfg_attr(
+        not(any(feature = "rocksdb", feature = "redb")),
+        allow(unused_variables, unreachable_code)
+    )]
     pub fn open_with_blobs(
         data_dir: &Path,
         engine: Engine,

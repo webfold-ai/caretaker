@@ -30,7 +30,9 @@ use ocync_distribution::digest::Digest;
 use ocync_distribution::error::Error as DistError;
 use ocync_distribution::spec::{PlatformFilter, RepositoryName, Tag};
 use ocync_sync::cache::TransferStateCache;
-use ocync_sync::engine::{RegistryAlias, ResolvedArtifacts, ResolvedMapping, SyncEngine, TagPair, TargetEntry};
+use ocync_sync::engine::{
+    RegistryAlias, ResolvedArtifacts, ResolvedMapping, SyncEngine, TagPair, TargetEntry,
+};
 use ocync_sync::filter::{FilterConfig, SortOrder};
 use ocync_sync::progress::{ProgressReporter, RunProgress};
 use ocync_sync::retry::RetryConfig;
@@ -170,7 +172,10 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { max_concurrent: default_concurrency(), timeout_secs: default_timeout() }
+        Self {
+            max_concurrent: default_concurrency(),
+            timeout_secs: default_timeout(),
+        }
     }
 }
 
@@ -250,12 +255,18 @@ fn is_name_component(part: &str) -> bool {
 pub fn check_digest(digest: &str) -> Result<Digest, ConfigError> {
     let hex = digest.strip_prefix("sha256:");
     let Some(hex) = hex else {
-        return refuse(format!("digest {digest:?}: must be sha256:<64 lowercase hex>"));
+        return refuse(format!(
+            "digest {digest:?}: must be sha256:<64 lowercase hex>"
+        ));
     };
     if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return refuse(format!("digest {digest:?}: must be sha256:<64 lowercase hex>"));
+        return refuse(format!(
+            "digest {digest:?}: must be sha256:<64 lowercase hex>"
+        ));
     }
-    digest.parse::<Digest>().map_err(|e| ConfigError(format!("digest {digest:?}: {e}")))
+    digest
+        .parse::<Digest>()
+        .map_err(|e| ConfigError(format!("digest {digest:?}: {e}")))
 }
 
 /// A tag: `[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}`.
@@ -266,33 +277,64 @@ pub fn check_tag(tag: &str) -> Result<Tag, ConfigError> {
 fn check_alias(alias: &str) -> Result<(), ConfigError> {
     let ok = !alias.is_empty()
         && alias.len() <= 32
-        && alias.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && alias.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
-    if ok { Ok(()) } else { refuse(format!("source name {alias:?}: must match [a-z0-9][a-z0-9_-]{{0,31}}")) }
+        && alias
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
+    if ok {
+        Ok(())
+    } else {
+        refuse(format!(
+            "source name {alias:?}: must match [a-z0-9][a-z0-9_-]{{0,31}}"
+        ))
+    }
 }
 
 fn check_username(user: &str) -> Result<(), ConfigError> {
     let ok = !user.is_empty()
         && user.len() <= 128
-        && user.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b'+' | b'-'));
-    if ok { Ok(()) } else { refuse("username: must be 1 to 128 of [A-Za-z0-9._@+-]") }
+        && user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'@' | b'+' | b'-'));
+    if ok {
+        Ok(())
+    } else {
+        refuse("username: must be 1 to 128 of [A-Za-z0-9._@+-]")
+    }
 }
 
 /// A registry base URL: https, or http on loopback only; no userinfo, query, fragment or path.
 pub fn check_registry_url(raw: &str) -> Result<url::Url, ConfigError> {
-    let url = url::Url::parse(raw).map_err(|e| ConfigError(format!("registry url {raw:?}: {e}")))?;
+    let url =
+        url::Url::parse(raw).map_err(|e| ConfigError(format!("registry url {raw:?}: {e}")))?;
     let host = url.host_str().unwrap_or("");
     let loopback = matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1");
     match url.scheme() {
         "https" => {}
         "http" if loopback => {}
-        _ => return refuse(format!("registry url {raw:?}: https is required (http only on a loopback address)")),
+        _ => {
+            return refuse(format!(
+                "registry url {raw:?}: https is required (http only on a loopback address)"
+            ));
+        }
     }
-    if host.is_empty() || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() {
-        return refuse(format!("registry url {raw:?}: no userinfo, query or fragment, and a host"));
+    if host.is_empty()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return refuse(format!(
+            "registry url {raw:?}: no userinfo, query or fragment, and a host"
+        ));
     }
     if !(url.path() == "/" || url.path().is_empty()) {
-        return refuse(format!("registry url {raw:?}: a registry at a path prefix is not supported"));
+        return refuse(format!(
+            "registry url {raw:?}: a registry at a path prefix is not supported"
+        ));
     }
     Ok(url)
 }
@@ -348,14 +390,20 @@ fn read_secret(path: &str, stdin_used: &mut bool) -> Result<Secret, ConfigError>
             .map_err(|e| ConfigError(format!("reading a credential from standard input: {e}")))?;
     } else {
         use std::os::unix::fs::MetadataExt as _;
-        let meta = std::fs::symlink_metadata(path).map_err(|e| ConfigError(format!("credential file {path:?}: {e}")))?;
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|e| ConfigError(format!("credential file {path:?}: {e}")))?;
         if !meta.file_type().is_file() {
-            return refuse(format!("credential file {path:?}: must be a regular file (not a symlink)"));
+            return refuse(format!(
+                "credential file {path:?}: must be a regular file (not a symlink)"
+            ));
         }
         if meta.mode() & 0o077 != 0 {
-            return refuse(format!("credential file {path:?}: must not be readable by group or other (chmod 600)"));
+            return refuse(format!(
+                "credential file {path:?}: must not be readable by group or other (chmod 600)"
+            ));
         }
-        let file = std::fs::File::open(path).map_err(|e| ConfigError(format!("credential file {path:?}: {e}")))?;
+        let file = std::fs::File::open(path)
+            .map_err(|e| ConfigError(format!("credential file {path:?}: {e}")))?;
         file.take(8192)
             .read_to_string(&mut text)
             .map_err(|e| ConfigError(format!("credential file {path:?}: {e}")))?;
@@ -371,7 +419,9 @@ fn printable(s: &str) -> bool {
 fn destination_token(secret: &Secret) -> Result<String, ConfigError> {
     let s = secret.0.as_str();
     if !(8..=1024).contains(&s.len()) || !printable(s) {
-        return refuse("destination credential: must be 8 to 1024 printable characters, no whitespace");
+        return refuse(
+            "destination credential: must be 8 to 1024 printable characters, no whitespace",
+        );
     }
     Ok(s.to_owned())
 }
@@ -382,18 +432,24 @@ fn source_pair(secret: &Secret) -> Result<(String, String), ConfigError> {
     };
     check_username(user)?;
     if !(1..=1024).contains(&pass.len()) || !printable(pass) {
-        return refuse("source credential: the password must be 1 to 1024 printable characters, no whitespace");
+        return refuse(
+            "source credential: the password must be 1 to 1024 printable characters, no whitespace",
+        );
     }
     Ok((user.to_owned(), pass.to_owned()))
 }
 
 /// Check every value of a parsed config, and read its credentials. No network request is made. At most one credential may come
 /// from standard input.
+#[allow(clippy::too_many_lines)] // one check per configuration rule, in order
 pub fn validate(config: SyncConfig) -> Result<Validated, ConfigError> {
     let mut stdin_used = false;
     let destination_url = check_registry_url(&config.destination.url)?;
     check_username(&config.destination.username)?;
-    let destination_credential = destination_token(&read_secret(&config.destination.credential_file, &mut stdin_used)?)?;
+    let destination_credential = destination_token(&read_secret(
+        &config.destination.credential_file,
+        &mut stdin_used,
+    )?)?;
 
     let mut sources = BTreeMap::new();
     for (alias, source) in &config.sources {
@@ -403,7 +459,14 @@ pub fn validate(config: SyncConfig) -> Result<Validated, ConfigError> {
             Some(path) => Some(source_pair(&read_secret(path, &mut stdin_used)?)?),
             None => None,
         };
-        sources.insert(alias.clone(), ValidSource { url, credential, auth: source.auth });
+        sources.insert(
+            alias.clone(),
+            ValidSource {
+                url,
+                credential,
+                auth: source.auth,
+            },
+        );
     }
 
     if config.mappings.is_empty() {
@@ -425,7 +488,8 @@ pub fn validate(config: SyncConfig) -> Result<Validated, ConfigError> {
         check_repo_name(&m.repo)?;
         check_repo_name(&m.target)?;
         let repo = RepositoryName::new(m.repo.clone()).map_err(|e| ConfigError(e.to_string()))?;
-        let target = RepositoryName::new(m.target.clone()).map_err(|e| ConfigError(e.to_string()))?;
+        let target =
+            RepositoryName::new(m.target.clone()).map_err(|e| ConfigError(e.to_string()))?;
         if m.pins.is_empty() && m.tags.is_empty() && m.filter.is_none() {
             return refuse(format!("mapping {}: needs pins, tags or a filter", m.repo));
         }
@@ -445,7 +509,10 @@ pub fn validate(config: SyncConfig) -> Result<Validated, ConfigError> {
             };
             let tag = check_tag(&tag_text)?;
             if !seen_tags.insert(tag.as_str().to_owned()) {
-                return refuse(format!("mapping {}: the destination tag {tag_text:?} is used twice", m.repo));
+                return refuse(format!(
+                    "mapping {}: the destination tag {tag_text:?} is used twice",
+                    m.repo
+                ));
             }
             pins.push((digest, tag));
         }
@@ -453,7 +520,10 @@ pub fn validate(config: SyncConfig) -> Result<Validated, ConfigError> {
         for t in &m.tags {
             let tag = check_tag(t)?;
             if !seen_tags.insert(tag.as_str().to_owned()) {
-                return refuse(format!("mapping {}: the destination tag {t:?} is used twice", m.repo));
+                return refuse(format!(
+                    "mapping {}: the destination tag {t:?} is used twice",
+                    m.repo
+                ));
             }
             tags.push(tag);
         }
@@ -464,9 +534,20 @@ pub fn validate(config: SyncConfig) -> Result<Validated, ConfigError> {
         let platforms = m
             .platforms
             .iter()
-            .map(|p| p.parse::<PlatformFilter>().map_err(|e| ConfigError(format!("platform {p:?}: {e}"))))
+            .map(|p| {
+                p.parse::<PlatformFilter>()
+                    .map_err(|e| ConfigError(format!("platform {p:?}: {e}")))
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        mappings.push(ValidMapping { source: m.source.clone(), repo, target, pins, tags, filter, platforms });
+        mappings.push(ValidMapping {
+            source: m.source.clone(),
+            repo,
+            target,
+            pins,
+            tags,
+            filter,
+            platforms,
+        });
     }
 
     Ok(Validated {
@@ -491,8 +572,13 @@ fn build_filter(f: &Filter) -> Result<FilterConfig, ConfigError> {
         return refuse("filter.latest needs filter.sort");
     }
     for pattern in f.glob.iter().chain(&f.include).chain(&f.exclude) {
-        if pattern.is_empty() || pattern.len() > 128 || !pattern.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
-            return refuse(format!("filter pattern {pattern:?}: must be 1 to 128 printable characters"));
+        if pattern.is_empty()
+            || pattern.len() > 128
+            || !pattern.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        {
+            return refuse(format!(
+                "filter pattern {pattern:?}: must be 1 to 128 printable characters"
+            ));
         }
     }
     Ok(FilterConfig {
@@ -529,7 +615,10 @@ impl BasicDirect {
 
 impl fmt::Debug for BasicDirect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BasicDirect").field("registry", &self.registry).field("credential", &"<redacted>").finish()
+        f.debug_struct("BasicDirect")
+            .field("registry", &self.registry)
+            .field("credential", &"<redacted>")
+            .finish_non_exhaustive()
     }
 }
 
@@ -542,7 +631,10 @@ impl AuthProvider for BasicDirect {
         Presents::Credentials
     }
 
-    fn get_token(&self, _scopes: &[Scope]) -> Pin<Box<dyn Future<Output = Result<Token, DistError>> + Send + '_>> {
+    fn get_token(
+        &self,
+        _scopes: &[Scope],
+    ) -> Pin<Box<dyn Future<Output = Result<Token, DistError>> + Send + '_>> {
         Box::pin(async move {
             if self.refused.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(DistError::AuthFailed {
@@ -556,7 +648,8 @@ impl AuthProvider for BasicDirect {
 
     fn refuse(&self, _refused: Token) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
-            self.refused.store(true, std::sync::atomic::Ordering::Release);
+            self.refused
+                .store(true, std::sync::atomic::Ordering::Release);
         })
     }
 }
@@ -565,15 +658,26 @@ fn client_for(url: &url::Url, auth: SourceAuthKind<'_>) -> Result<Arc<RegistryCl
     let builder = RegistryClientBuilder::new(url.clone());
     let authority = url.host_str().unwrap_or("registry").to_owned();
     let builder = match auth {
-        SourceAuthKind::Anonymous => builder.auth(Auth::anonymous(url, ocync_distribution::http_client())),
+        SourceAuthKind::Anonymous => {
+            builder.auth(Auth::anonymous(url, ocync_distribution::http_client()))
+        }
         SourceAuthKind::TokenExchange(user, pass) => builder.auth(Auth::basic(
             url,
             ocync_distribution::http_client(),
-            Credentials::Basic { username: user.to_owned(), password: pass.to_owned() },
+            Credentials::Basic {
+                username: user.to_owned(),
+                password: pass.to_owned(),
+            },
         )),
-        SourceAuthKind::BasicDirect(user, pass) => builder.auth(BasicDirect::new(&authority, user, pass)),
+        SourceAuthKind::BasicDirect(user, pass) => {
+            builder.auth(BasicDirect::new(&authority, user, pass))
+        }
     };
-    Ok(Arc::new(builder.build().map_err(|e| SyncError::Setup(e.to_string()))?))
+    Ok(Arc::new(
+        builder
+            .build()
+            .map_err(|e| SyncError::Setup(e.to_string()))?,
+    ))
 }
 
 enum SourceAuthKind<'a> {
@@ -677,6 +781,7 @@ impl ProgressReporter for LogProgress {
 
 /// Run a validated config to completion. The returned future is not `Send` (the engine shares state with `Rc`): drive it on the
 /// current thread (`block_on`, or a `LocalSet`). `shutdown` stops new work and drains in-flight transfers.
+#[allow(clippy::too_many_lines)] // one sync run, step by step; the steps share its counters
 pub async fn run(config: Validated, shutdown: &ShutdownSignal) -> Result<RunResult, SyncError> {
     let destination = client_for(
         &config.destination_url,
@@ -723,25 +828,40 @@ pub async fn run(config: Validated, shutdown: &ShutdownSignal) -> Result<RunResu
                                 }
                             }
                         }
-                        Err(e) => tracing::error!(repo = %m.repo, error = %e, "sync: tag filter refused the mapping"),
+                        Err(e) => {
+                            tracing::error!(repo = %m.repo, error = %e, "sync: tag filter refused the mapping");
+                        }
                     }
                 }
-                Err(e) => tracing::error!(repo = %m.repo, error = %e, "sync: listing the source tags failed"),
+                Err(e) => {
+                    tracing::error!(repo = %m.repo, error = %e, "sync: listing the source tags failed");
+                }
             }
         }
-        let platforms = if m.platforms.is_empty() { None } else { Some(m.platforms.clone()) };
+        let platforms = if m.platforms.is_empty() {
+            None
+        } else {
+            Some(m.platforms.clone())
+        };
         resolved.push(ResolvedMapping {
             source_authority: source_client.registry_authority().clone(),
             source_client,
             source_repo: m.repo.clone(),
             target_repo: m.target.clone(),
-            targets: vec![TargetEntry::new(RegistryAlias::new("freighter"), Arc::clone(&destination), None)],
+            targets: vec![TargetEntry::new(
+                RegistryAlias::new("freighter"),
+                Arc::clone(&destination),
+                None,
+            )],
             tags: pairs,
             platforms,
             head_first: false,
             immutable_glob: None,
             // referrers (signatures, SBOMs) are not mirrored in this phase: the destination has no referrers API
-            artifacts_config: Rc::new(ResolvedArtifacts { enabled: false, ..ResolvedArtifacts::default() }),
+            artifacts_config: Rc::new(ResolvedArtifacts {
+                enabled: false,
+                ..ResolvedArtifacts::default()
+            }),
             candidate_count,
             filter_report: None,
         });
@@ -751,7 +871,13 @@ pub async fn run(config: Validated, shutdown: &ShutdownSignal) -> Result<RunResu
     let cache = Rc::new(RefCell::new(TransferStateCache::new()));
     let progress = LogProgress;
     let timeout = config.timeout;
-    let run = engine.run(resolved, cache, BlobStage::disabled(), &progress, Some(shutdown));
+    let run = engine.run(
+        resolved,
+        cache,
+        BlobStage::disabled(),
+        &progress,
+        Some(shutdown),
+    );
     tokio::pin!(run);
     let report = tokio::select! {
         report = &mut run => report,
@@ -769,7 +895,11 @@ pub async fn run(config: Validated, shutdown: &ShutdownSignal) -> Result<RunResu
             pin_failures.push(format!("{repo}:{tag}"));
         }
     }
-    Ok(RunResult { report, pin_failures, refused_source_tags })
+    Ok(RunResult {
+        report,
+        pin_failures,
+        refused_source_tags,
+    })
 }
 
 /// A one-line summary per image and the totals, for the command's standard output.
@@ -780,8 +910,18 @@ pub fn summary_lines(result: &RunResult) -> Vec<String> {
         let status = match &image.status {
             ImageStatus::Synced => "synced".to_owned(),
             ImageStatus::Skipped { reason } => format!("skipped ({reason})"),
-            ImageStatus::Failed { kind, error, status_code, .. } => {
-                format!("FAILED {kind}: {error}{}", status_code.map(|c| format!(" [http {c}]")).unwrap_or_default())
+            ImageStatus::Failed {
+                kind,
+                error,
+                status_code,
+                ..
+            } => {
+                format!(
+                    "FAILED {kind}: {error}{}",
+                    status_code
+                        .map(|c| format!(" [http {c}]"))
+                        .unwrap_or_default()
+                )
             }
         };
         lines.push(format!(
@@ -822,12 +962,18 @@ mod tests {
 
     #[test]
     fn repository_names_follow_the_oci_grammar() {
-        for good in ["a", "library/alpine", "my-org/my_repo.v2", "a/b/c/d", "a1/b2"] {
+        for good in [
+            "a",
+            "library/alpine",
+            "my-org/my_repo.v2",
+            "a/b/c/d",
+            "a1/b2",
+        ] {
             check_repo_name(good).unwrap_or_else(|e| panic!("{good}: {e}"));
         }
         for bad in [
-            "", "A/b", "a//b", "/a", "a/", "a/../b", "a/./b", "..", ".", "a..b", "a--b", "-a", "a-", "a b", "a%2fb", "a\\b", "a:b",
-            "a/b/", "é", "a/\u{0}",
+            "", "A/b", "a//b", "/a", "a/", "a/../b", "a/./b", "..", ".", "a..b", "a--b", "-a",
+            "a-", "a b", "a%2fb", "a\\b", "a:b", "a/b/", "é", "a/\u{0}",
         ] {
             assert!(check_repo_name(bad).is_err(), "{bad:?} must be refused");
         }
@@ -873,7 +1019,11 @@ mod tests {
             assert!(check_registry_url(bad).is_err(), "url {bad:?}");
         }
         check_username("ci").unwrap();
-        assert!(check_username("a b").is_err() && check_username("").is_err() && check_username("a:b").is_err());
+        assert!(
+            check_username("a b").is_err()
+                && check_username("").is_err()
+                && check_username("a:b").is_err()
+        );
     }
 
     fn write_secret(dir: &std::path::Path, name: &str, body: &str, mode: u32) -> String {
@@ -888,17 +1038,37 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut stdin_used = false;
         let ok = write_secret(dir.path(), "ok", "fr1_abcdef123456\n", 0o600);
-        assert_eq!(destination_token(&read_secret(&ok, &mut stdin_used).unwrap()).unwrap(), "fr1_abcdef123456");
+        assert_eq!(
+            destination_token(&read_secret(&ok, &mut stdin_used).unwrap()).unwrap(),
+            "fr1_abcdef123456"
+        );
         let loose = write_secret(dir.path(), "loose", "fr1_abcdef123456\n", 0o640);
-        assert!(read_secret(&loose, &mut stdin_used).is_err(), "group-readable refused");
+        assert!(
+            read_secret(&loose, &mut stdin_used).is_err(),
+            "group-readable refused"
+        );
         let world = write_secret(dir.path(), "world", "fr1_abcdef123456\n", 0o604);
-        assert!(read_secret(&world, &mut stdin_used).is_err(), "world-readable refused");
+        assert!(
+            read_secret(&world, &mut stdin_used).is_err(),
+            "world-readable refused"
+        );
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&ok, &link).unwrap();
-        assert!(read_secret(&link.to_string_lossy(), &mut stdin_used).is_err(), "a symlink is refused");
-        assert!(read_secret(&dir.path().to_string_lossy(), &mut stdin_used).is_err(), "a directory is refused");
+        assert!(
+            read_secret(&link.to_string_lossy(), &mut stdin_used).is_err(),
+            "a symlink is refused"
+        );
+        assert!(
+            read_secret(&dir.path().to_string_lossy(), &mut stdin_used).is_err(),
+            "a directory is refused"
+        );
         assert!(read_secret("/nonexistent/x", &mut stdin_used).is_err());
-        for (body, why) in [("short\n", "too short"), ("has space inside\n", "whitespace"), ("tab\there123\n", "control"), ("\n", "empty")] {
+        for (body, why) in [
+            ("short\n", "too short"),
+            ("has space inside\n", "whitespace"),
+            ("tab\there123\n", "control"),
+            ("\n", "empty"),
+        ] {
             let path = write_secret(dir.path(), "bad", body, 0o600);
             let secret = read_secret(&path, &mut stdin_used).unwrap();
             assert!(destination_token(&secret).is_err(), "{why}");
@@ -906,8 +1076,14 @@ mod tests {
         assert!(source_pair(&Secret("nocolon".into())).is_err());
         assert!(source_pair(&Secret("us er:pw".into())).is_err());
         assert!(source_pair(&Secret("user:".into())).is_err());
-        assert_eq!(source_pair(&Secret("user:pass".into())).unwrap(), ("user".to_owned(), "pass".to_owned()));
-        assert_eq!(format!("{:?}", Secret("hunter22".into())), "Secret(<redacted>)");
+        assert_eq!(
+            source_pair(&Secret("user:pass".into())).unwrap(),
+            ("user".to_owned(), "pass".to_owned())
+        );
+        assert_eq!(
+            format!("{:?}", Secret("hunter22".into())),
+            "Secret(<redacted>)"
+        );
     }
 
     fn config_with(dir: &std::path::Path, mapping: &str) -> String {
@@ -920,8 +1096,11 @@ mod tests {
     #[test]
     fn a_hostile_value_in_the_config_is_refused_before_any_client_exists() {
         let dir = tempfile::tempdir().unwrap();
-        let good = format!("  - source: hub\n    repo: library/alpine\n    target: mirror/alpine\n    pins:\n      - digest: sha256:{HEX}\n");
-        validate(parse_config(&config_with(dir.path(), &good)).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let good = format!(
+            "  - source: hub\n    repo: library/alpine\n    target: mirror/alpine\n    pins:\n      - digest: sha256:{HEX}\n"
+        );
+        validate(parse_config(&config_with(dir.path(), &good)).unwrap())
+            .unwrap_or_else(|e| panic!("{e}"));
         let hostile = [
             format!("  - source: hub\n    repo: Library/Alpine\n    target: mirror/alpine\n    pins:\n      - digest: sha256:{HEX}\n"),
             format!("  - source: hub\n    repo: library/alpine\n    target: mirror/../etc\n    pins:\n      - digest: sha256:{HEX}\n"),
@@ -947,11 +1126,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cred = write_secret(dir.path(), "dest", "fr1_abcdef123456\n", 0o600);
         let body = "mappings:\n  - source: hub\n    repo: a/b\n    target: c/d\n    tags: [latest]\nsources:\n  hub:\n    url: https://registry-1.docker.io\n";
-        let plain = format!("destination:\n  url: http://registry.example\n  credential_file: {cred}\n{body}");
-        assert!(parse_config(&plain).and_then(validate).is_err(), "http to a non-loopback host is refused");
+        let plain = format!(
+            "destination:\n  url: http://registry.example\n  credential_file: {cred}\n{body}"
+        );
+        assert!(
+            parse_config(&plain).and_then(validate).is_err(),
+            "http to a non-loopback host is refused"
+        );
         let loose = write_secret(dir.path(), "loose", "fr1_abcdef123456\n", 0o644);
-        let loose_cfg = format!("destination:\n  url: http://127.0.0.1:3000\n  credential_file: {loose}\n{body}");
-        assert!(parse_config(&loose_cfg).and_then(validate).is_err(), "a world-readable credential file is refused");
+        let loose_cfg = format!(
+            "destination:\n  url: http://127.0.0.1:3000\n  credential_file: {loose}\n{body}"
+        );
+        assert!(
+            parse_config(&loose_cfg).and_then(validate).is_err(),
+            "a world-readable credential file is refused"
+        );
         assert!(parse_config(&format!("destination:\n  url: http://127.0.0.1:3000\n  credential_file: {cred}\n  token: inline\n{body}")).is_err());
     }
 }

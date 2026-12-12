@@ -1,15 +1,18 @@
-#![expect(clippy::result_large_err, reason="axum routes can return a Response in an Err")]
+#![expect(
+    clippy::result_large_err,
+    reason = "axum routes can return a Response in an Err"
+)]
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
-use axum::middleware::{from_fn, Next};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, header};
+use axum::middleware::{Next, from_fn};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use freighter_api_types::index::IndexProvider;
 use freighter_api_types::index::request::ListQuery;
 use freighter_api_types::index::response::ListAll;
-use freighter_api_types::index::IndexProvider;
 use freighter_api_types::storage::StorageProvider;
 use freighter_auth::{AuthError, AuthProvider, Refusal};
 use metrics::{counter, histogram};
@@ -137,7 +140,9 @@ pub fn router(
     storage_client: Box<dyn StorageProvider + Send + Sync + 'static>,
     auth_client: Box<dyn AuthProvider + Send + Sync + 'static>,
 ) -> Router {
-    router_with(config, index_client, storage_client, auth_client, |_| Router::new())
+    router_with(config, index_client, storage_client, auth_client, |_| {
+        Router::new()
+    })
 }
 
 /// [`router`] plus extra routes built from the shared service state (the OCI surface uses it; the Cargo-only server passes none).
@@ -216,8 +221,13 @@ async fn metrics_layer(request: Request<Body>, next: Next) -> Response {
 
 async fn x_powered_by(request: Request<Body>, next: Next) -> Response {
     let mut response = next.run(request).await;
-    response.headers_mut().insert("x-powered-by", HeaderValue::from_static(concat!("freighter/", env!("CARGO_PKG_VERSION"))));
-    response.headers_mut().insert(header::SERVER, HeaderValue::from_static("axum/0.8"));
+    response.headers_mut().insert(
+        "x-powered-by",
+        HeaderValue::from_static(concat!("freighter/", env!("CARGO_PKG_VERSION"))),
+    );
+    response
+        .headers_mut()
+        .insert(header::SERVER, HeaderValue::from_static("axum/0.8"));
     response
 }
 
@@ -250,7 +260,10 @@ async fn list(
     Query(query): Query<ListQuery>,
 ) -> axum::response::Result<Json<ListAll>> {
     if state.config.auth_required {
-        let token = state.auth.token_from_headers(&headers)?.ok_or(AuthError::TokenRefused(Refusal::Absent))?;
+        let token = state
+            .auth
+            .token_from_headers(&headers)?
+            .ok_or(AuthError::TokenRefused(Refusal::Absent))?;
         state.auth.auth_view_full_index(token).await?;
     }
 
@@ -269,11 +282,11 @@ async fn healthcheck(State(state): State<Arc<ServiceState>>) -> axum::response::
                 tracing::error!("{label} healthcheck: {e}");
             }
             Err(format!("{label} failed"))
-        },
+        }
         Err(_) => {
             tracing::warn!("{label} healthcheck timed out after {check_time:?}");
             Err(format!("{label} timed out"))
-        },
+        }
     };
 
     try_join! {
@@ -315,37 +328,61 @@ pub fn check_oci_startup(
     oci_compiled_in: bool,
     auth_accepts_any_header: bool,
 ) -> Result<(), &'static str> {
-    if !oci.enabled && (oci.blob_backend != BlobBackendKind::Fs || oci.iotadb_blob_url.is_some() || oci.iotadb_blob_key_file.is_some()) {
-        return Err("service.oci.blob_backend or iotadb_blob_* is set but service.oci.enabled is false: a storage choice that is not applied is never ignored");
+    if !oci.enabled
+        && (oci.blob_backend != BlobBackendKind::Fs
+            || oci.iotadb_blob_url.is_some()
+            || oci.iotadb_blob_key_file.is_some())
+    {
+        return Err(
+            "service.oci.blob_backend or iotadb_blob_* is set but service.oci.enabled is false: a storage choice that is not applied is never ignored",
+        );
     }
     if !oci.enabled {
         if oci.proxy_file.is_some() || oci.admission_file.is_some() {
-            return Err("service.oci.proxy_file and service.oci.admission_file need service.oci.enabled: a policy that is not enforced is refused, not ignored");
+            return Err(
+                "service.oci.proxy_file and service.oci.admission_file need service.oci.enabled: a policy that is not enforced is refused, not ignored",
+            );
         }
         if oci.model_signing_key_file.is_some() {
-            return Err("service.oci.model_signing_key_file need service.oci.enabled: a policy that is not enforced is refused, not ignored");
+            return Err(
+                "service.oci.model_signing_key_file need service.oci.enabled: a policy that is not enforced is refused, not ignored",
+            );
         }
         return Ok(());
     }
     if !oci_compiled_in {
-        return Err("service.oci.enabled is true but this binary was built without the `oci` feature");
+        return Err(
+            "service.oci.enabled is true but this binary was built without the `oci` feature",
+        );
     }
     if !auth_required {
-        return Err("service.oci.enabled requires service.auth_required: the OCI surface is never served unauthenticated");
+        return Err(
+            "service.oci.enabled requires service.auth_required: the OCI surface is never served unauthenticated",
+        );
     }
     if auth_accepts_any_header {
-        return Err("service.oci.enabled is refused with the `yes` authentication backend: it accepts any Authorization header, so auth_required would protect nothing");
+        return Err(
+            "service.oci.enabled is refused with the `yes` authentication backend: it accepts any Authorization header, so auth_required would protect nothing",
+        );
     }
     if oci.data_dir.is_none() {
         return Err("service.oci.data_dir is required when service.oci.enabled is true");
     }
-    match (oci.blob_backend, &oci.iotadb_blob_url, &oci.iotadb_blob_key_file) {
+    match (
+        oci.blob_backend,
+        &oci.iotadb_blob_url,
+        &oci.iotadb_blob_key_file,
+    ) {
         (BlobBackendKind::Fs, None, None) | (BlobBackendKind::Iotadb, Some(_), Some(_)) => {}
         (BlobBackendKind::Fs, _, _) => {
-            return Err("service.oci.iotadb_blob_url or iotadb_blob_key_file is set but service.oci.blob_backend is not `iotadb`");
+            return Err(
+                "service.oci.iotadb_blob_url or iotadb_blob_key_file is set but service.oci.blob_backend is not `iotadb`",
+            );
         }
         (BlobBackendKind::Iotadb, _, _) => {
-            return Err("service.oci.blob_backend: iotadb needs both service.oci.iotadb_blob_url and service.oci.iotadb_blob_key_file");
+            return Err(
+                "service.oci.blob_backend: iotadb needs both service.oci.iotadb_blob_url and service.oci.iotadb_blob_key_file",
+            );
         }
     }
     Ok(())
@@ -356,36 +393,83 @@ mod oci_startup_tests {
     use super::*;
 
     fn on() -> OciConfig {
-        OciConfig { enabled: true, data_dir: Some("/var/lib/x/oci".into()), ..OciConfig::default() }
+        OciConfig {
+            enabled: true,
+            data_dir: Some("/var/lib/x/oci".into()),
+            ..OciConfig::default()
+        }
     }
 
     #[test]
     fn off_is_always_fine() {
-        assert_eq!(check_oci_startup(&OciConfig::default(), false, false, true), Ok(()));
+        assert_eq!(
+            check_oci_startup(&OciConfig::default(), false, false, true),
+            Ok(())
+        );
     }
 
     #[test]
     fn on_needs_the_feature_authentication_a_real_backend_and_a_directory() {
         assert_eq!(check_oci_startup(&on(), true, true, false), Ok(()));
-        assert!(check_oci_startup(&on(), true, false, false).unwrap_err().contains("without the `oci` feature"));
-        assert!(check_oci_startup(&on(), false, true, false).unwrap_err().contains("auth_required"));
-        assert!(check_oci_startup(&on(), true, true, true).unwrap_err().contains("`yes` authentication backend"));
-        let no_dir = OciConfig { enabled: true, data_dir: None, ..OciConfig::default() };
-        assert!(check_oci_startup(&no_dir, true, true, false).unwrap_err().contains("data_dir"));
+        assert!(
+            check_oci_startup(&on(), true, false, false)
+                .unwrap_err()
+                .contains("without the `oci` feature")
+        );
+        assert!(
+            check_oci_startup(&on(), false, true, false)
+                .unwrap_err()
+                .contains("auth_required")
+        );
+        assert!(
+            check_oci_startup(&on(), true, true, true)
+                .unwrap_err()
+                .contains("`yes` authentication backend")
+        );
+        let no_dir = OciConfig {
+            enabled: true,
+            data_dir: None,
+            ..OciConfig::default()
+        };
+        assert!(
+            check_oci_startup(&no_dir, true, true, false)
+                .unwrap_err()
+                .contains("data_dir")
+        );
     }
 
     #[test]
     fn a_policy_file_without_the_surface_is_refused_not_ignored() {
         for cfg in [
-            OciConfig { proxy_file: Some("/etc/p.yaml".into()), ..OciConfig::default() },
-            OciConfig { admission_file: Some("/etc/a.yaml".into()), ..OciConfig::default() },
-            OciConfig { model_signing_key_file: Some("w.key".into()), ..OciConfig::default() },
+            OciConfig {
+                proxy_file: Some("/etc/p.yaml".into()),
+                ..OciConfig::default()
+            },
+            OciConfig {
+                admission_file: Some("/etc/a.yaml".into()),
+                ..OciConfig::default()
+            },
+            OciConfig {
+                model_signing_key_file: Some("w.key".into()),
+                ..OciConfig::default()
+            },
         ] {
-            assert!(check_oci_startup(&cfg, true, true, false).unwrap_err().contains("need service.oci.enabled"));
+            assert!(
+                check_oci_startup(&cfg, true, true, false)
+                    .unwrap_err()
+                    .contains("need service.oci.enabled")
+            );
         }
-        let with_files = OciConfig { proxy_file: Some("/etc/p.yaml".into()), admission_file: Some("/etc/a.yaml".into()), ..on() };
+        let with_files = OciConfig {
+            proxy_file: Some("/etc/p.yaml".into()),
+            admission_file: Some("/etc/a.yaml".into()),
+            ..on()
+        };
         assert_eq!(check_oci_startup(&with_files, true, true, false), Ok(()));
-        let with_key = OciConfig { model_signing_key_file: Some("w.key".into()), ..on() };
+        let with_key = OciConfig {
+            model_signing_key_file: Some("w.key".into()),
+            ..on()
+        };
         assert_eq!(check_oci_startup(&with_key, true, true, false), Ok(()));
     }
 }
@@ -409,25 +493,56 @@ mod oci_blob_backend_config_tests {
     fn the_backend_is_fs_by_default_and_iotadb_needs_its_address_and_key_file() {
         assert_eq!(OciConfig::default().blob_backend, BlobBackendKind::Fs);
         assert_eq!(check_oci_startup(&iotadb(), true, true, false), Ok(()));
-        let no_key = OciConfig { iotadb_blob_key_file: None, ..iotadb() };
-        assert!(check_oci_startup(&no_key, true, true, false).unwrap_err().contains("needs both"));
-        let no_url = OciConfig { iotadb_blob_url: None, ..iotadb() };
-        assert!(check_oci_startup(&no_url, true, true, false).unwrap_err().contains("needs both"));
+        let no_key = OciConfig {
+            iotadb_blob_key_file: None,
+            ..iotadb()
+        };
+        assert!(
+            check_oci_startup(&no_key, true, true, false)
+                .unwrap_err()
+                .contains("needs both")
+        );
+        let no_url = OciConfig {
+            iotadb_blob_url: None,
+            ..iotadb()
+        };
+        assert!(
+            check_oci_startup(&no_url, true, true, false)
+                .unwrap_err()
+                .contains("needs both")
+        );
         // the iotadb keys with the default (fs) backend are refused, not ignored
-        let stray = OciConfig { blob_backend: BlobBackendKind::Fs, ..iotadb() };
-        assert!(check_oci_startup(&stray, true, true, false).unwrap_err().contains("is not `iotadb`"));
+        let stray = OciConfig {
+            blob_backend: BlobBackendKind::Fs,
+            ..iotadb()
+        };
+        assert!(
+            check_oci_startup(&stray, true, true, false)
+                .unwrap_err()
+                .contains("is not `iotadb`")
+        );
     }
 
     #[test]
     fn a_storage_choice_without_enabled_is_refused_and_the_yaml_keys_parse() {
-        let off = OciConfig { enabled: false, ..iotadb() };
-        assert!(check_oci_startup(&off, true, true, false).unwrap_err().contains("enabled is false"));
+        let off = OciConfig {
+            enabled: false,
+            ..iotadb()
+        };
+        assert!(
+            check_oci_startup(&off, true, true, false)
+                .unwrap_err()
+                .contains("enabled is false")
+        );
         let parsed: OciConfig = serde_yaml::from_str(
             "enabled: true\ndata_dir: /d\nblob_backend: iotadb\niotadb_blob_url: http://127.0.0.1:9\niotadb_blob_key_file: /k\n",
         )
         .unwrap();
         assert_eq!(parsed.blob_backend, BlobBackendKind::Iotadb);
-        assert!(serde_yaml::from_str::<OciConfig>("blob_backend: s3\n").is_err(), "an unknown backend is a parse error");
+        assert!(
+            serde_yaml::from_str::<OciConfig>("blob_backend: s3\n").is_err(),
+            "an unknown backend is a parse error"
+        );
         let default: OciConfig = serde_yaml::from_str("enabled: true\ndata_dir: /d\n").unwrap();
         assert_eq!(default.blob_backend, BlobBackendKind::Fs);
     }

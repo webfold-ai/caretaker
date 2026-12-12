@@ -27,14 +27,25 @@ fn files_under(rel: &str, out: &mut Vec<String>) {
 
 /// Every build recipe and sample config in this repository (not the lock files).
 fn shipped() -> Vec<String> {
-    let mut all = vec!["docker/Dockerfile".to_owned(), "docker/config.yaml".to_owned(), "nix/package.nix".to_owned()];
+    let mut all = vec![
+        "docker/Dockerfile".to_owned(),
+        "docker/config.yaml".to_owned(),
+        "nix/package.nix".to_owned(),
+    ];
     files_under("configs", &mut all);
     all
 }
 
 #[test]
 fn no_shipped_recipe_or_config_selects_the_cloudflare_backend() {
-    let forbidden = ["cloudflare-auth-backend", "cf-backend", "cloudflareaccess", "auth_team_base_url", "auth_publish_access_ids", "CF_Authorization"];
+    let forbidden = [
+        "cloudflare-auth-backend",
+        "cf-backend",
+        "cloudflareaccess",
+        "auth_team_base_url",
+        "auth_publish_access_ids",
+        "CF_Authorization",
+    ];
     for file in shipped() {
         let text = read(&file);
         for word in forbidden {
@@ -52,17 +63,33 @@ fn the_packages_we_build_select_our_backend() {
 #[test]
 fn cloudflare_is_never_a_default_feature() {
     let manifest = read("crates/freighter/Cargo.toml");
-    let defaults: Vec<&str> = manifest.lines().filter(|l| l.trim_start().starts_with("default")).collect();
-    assert!(defaults.iter().all(|l| !l.contains("cloudflare")), "{defaults:?}");
-    assert!(manifest.contains("Upstream carry-over"), "the feature must be marked as carry-over");
+    let defaults: Vec<&str> = manifest
+        .lines()
+        .filter(|l| l.trim_start().starts_with("default"))
+        .collect();
+    assert!(
+        defaults.iter().all(|l| !l.contains("cloudflare")),
+        "{defaults:?}"
+    );
+    assert!(
+        manifest.contains("Upstream carry-over"),
+        "the feature must be marked as carry-over"
+    );
 }
 
 #[test]
 fn the_plan_and_policy_name_cloudflare_only_as_upstream_carry_over() {
     for doc in ["docs/REGISTRY-PLAN.md", "docs/OCI-POLICY.md"] {
-        for line in read(doc).lines().filter(|l| l.to_lowercase().replace("cloudflare/freighter", "").contains("cloudflare")) {
+        for line in read(doc).lines().filter(|l| {
+            l.to_lowercase()
+                .replace("cloudflare/freighter", "")
+                .contains("cloudflare")
+        }) {
             let lower = line.to_lowercase();
-            assert!(lower.contains("upstream") && lower.contains("unused"), "{doc}: {line}");
+            assert!(
+                lower.contains("upstream") && lower.contains("unused"),
+                "{doc}: {line}"
+            );
         }
     }
 }

@@ -44,3 +44,13 @@ default = []
 # Engine features pass through to summ-meta. The RocksDB engine (C++ dependency) is off by default.
 redb = ["summ-meta/redb"]
 rocksdb = ["summ-meta/rocksdb"]
+
+# Lifted upstream code is kept as lifted (UPSTREAM.md). As a caretaker workspace member it is linted by
+# `cargo clippy --workspace --all-targets -- -D warnings` on toolchain 1.99; these style lints fire on the
+# upstream source only, so they are allowed here instead of rewriting it.
+[lints.clippy]
+collapsible_if = "allow"
+result_large_err = "allow"
+
+[lints.rust]
+unfulfilled_lint_expectations = "allow"

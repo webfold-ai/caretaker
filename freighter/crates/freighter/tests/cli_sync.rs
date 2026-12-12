@@ -5,8 +5,15 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 
 fn run(args: &[&str]) -> (i32, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_freighter")).args(args).output().expect("the binary runs");
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let out = Command::new(env!("CARGO_BIN_EXE_freighter"))
+        .args(args)
+        .output()
+        .expect("the binary runs");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     (out.status.code().unwrap_or(-1), text)
 }
 
@@ -43,15 +50,28 @@ fn sync_check_accepts_a_good_config_and_makes_no_request() {
 fn sync_refuses_a_loose_credential_file_a_plain_http_destination_and_an_inline_credential_flag() {
     let dir = tempfile::tempdir().unwrap();
     let loose = write(dir.path(), "loose", "fr1_abcdef123456\n", 0o644);
-    let (code, text) = run(&["sync", "--config", &config(dir.path(), &loose, "http://127.0.0.1:1"), "--check"]);
+    let (code, text) = run(&[
+        "sync",
+        "--config",
+        &config(dir.path(), &loose, "http://127.0.0.1:1"),
+        "--check",
+    ]);
     assert_eq!(code, 3, "{text}");
     let cred = write(dir.path(), "cred", "fr1_abcdef123456\n", 0o600);
-    let (code, text) = run(&["sync", "--config", &config(dir.path(), &cred, "http://registry.example.test"), "--check"]);
+    let (code, text) = run(&[
+        "sync",
+        "--config",
+        &config(dir.path(), &cred, "http://registry.example.test"),
+        "--check",
+    ]);
     assert_eq!(code, 3, "{text}");
     let cfg = config(dir.path(), &cred, "http://127.0.0.1:1");
     let (code, text) = run(&["sync", "--config", &cfg, "--token", "fr1_abcdef123456"]);
     assert_eq!(code, 2, "there is no credential flag: {text}");
-    assert!(!text.contains("fr1_abcdef123456") || text.contains("unexpected argument"), "{text}");
+    assert!(
+        !text.contains("fr1_abcdef123456") || text.contains("unexpected argument"),
+        "{text}"
+    );
 }
 
 #[test]

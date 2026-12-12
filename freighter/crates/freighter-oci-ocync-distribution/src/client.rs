@@ -26,7 +26,12 @@ const USER_AGENT_VALUE: &str = concat!("ocync/", env!("CARGO_PKG_VERSION"));
 pub(crate) fn non_public_host(host: &url::Host<&str>) -> bool {
     fn v4(ip: std::net::Ipv4Addr) -> bool {
         let o = ip.octets();
-        ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || (o[0] == 100 && (64..128).contains(&o[1]))
+        ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || ip.is_broadcast()
+            || (o[0] == 100 && (64..128).contains(&o[1]))
     }
     match host {
         url::Host::Domain(d) => {
@@ -34,12 +39,15 @@ pub(crate) fn non_public_host(host: &url::Host<&str>) -> bool {
             d == "localhost" || d.ends_with(".localhost")
         }
         url::Host::Ipv4(ip) => v4(*ip),
-        url::Host::Ipv6(ip) => {
-            ip.to_ipv4_mapped().map_or_else(
-                || ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80,
-                v4,
-            )
-        }
+        url::Host::Ipv6(ip) => ip.to_ipv4_mapped().map_or_else(
+            || {
+                ip.is_loopback()
+                    || ip.is_unspecified()
+                    || (ip.segments()[0] & 0xfe00) == 0xfc00
+                    || (ip.segments()[0] & 0xffc0) == 0xfe80
+            },
+            v4,
+        ),
     }
 }
 
@@ -268,7 +276,9 @@ impl RegistryClientBuilder {
         // client at the machine's own network. A registry that is itself non-public (a test or internal registry) may redirect within it.
         let registry_is_non_public = self.url.host().is_some_and(|h| non_public_host(&h));
         let base_builder = || {
-            let mut builder = reqwest::Client::builder().user_agent(USER_AGENT_VALUE).redirect(redirect_policy(registry_is_non_public));
+            let mut builder = reqwest::Client::builder()
+                .user_agent(USER_AGENT_VALUE)
+                .redirect(redirect_policy(registry_is_non_public));
             for (host, addr) in &self.dns_overrides {
                 builder = builder.resolve(host, *addr);
             }
@@ -1164,13 +1174,38 @@ mod redirect_tests {
     #[test]
     fn redirect_targets_on_this_machine_or_a_private_network_are_non_public() {
         for host in [
-            "localhost", "LOCALHOST", "sub.localhost", "127.0.0.1", "127.9.9.9", "[::1]", "10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1",
-            "169.254.169.254", "100.64.0.1", "100.127.255.255", "0.0.0.0", "[::]", "[fe80::1]", "[fd00:ec2::254]", "[fc00::1]", "[::ffff:127.0.0.1]",
+            "localhost",
+            "LOCALHOST",
+            "sub.localhost",
+            "127.0.0.1",
+            "127.9.9.9",
+            "[::1]",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "100.127.255.255",
+            "0.0.0.0",
+            "[::]",
+            "[fe80::1]",
+            "[fd00:ec2::254]",
+            "[fc00::1]",
+            "[::ffff:127.0.0.1]",
             "[::ffff:10.1.2.3]",
         ] {
             assert!(non_public(host), "{host} must be non-public");
         }
-        for host in ["registry-1.docker.io", "ghcr.io", "8.8.8.8", "172.32.0.1", "100.128.0.1", "[2606:4700::1111]", "localhost.example.com"] {
+        for host in [
+            "registry-1.docker.io",
+            "ghcr.io",
+            "8.8.8.8",
+            "172.32.0.1",
+            "100.128.0.1",
+            "[2606:4700::1111]",
+            "localhost.example.com",
+        ] {
             assert!(!non_public(host), "{host} must be public");
         }
     }
@@ -1186,10 +1221,27 @@ mod redirect_policy_tests {
     /// private address: when it is not, a redirect to a loopback address is refused and B never sees a request.
     async fn run(registry_is_non_public: bool) -> (Result<u16, String>, usize) {
         let (a, b) = (MockServer::start().await, MockServer::start().await);
-        Mock::given(any()).respond_with(ResponseTemplate::new(200)).mount(&b).await;
-        Mock::given(any()).respond_with(ResponseTemplate::new(302).insert_header("location", format!("{}/secret", b.uri()).as_str())).mount(&a).await;
-        let client = reqwest::Client::builder().redirect(redirect_policy(registry_is_non_public)).build().unwrap();
-        let outcome = client.get(format!("{}/start", a.uri())).send().await.map(|r| r.status().as_u16()).map_err(|e| e.to_string());
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&b)
+            .await;
+        Mock::given(any())
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("{}/secret", b.uri()).as_str()),
+            )
+            .mount(&a)
+            .await;
+        let client = reqwest::Client::builder()
+            .redirect(redirect_policy(registry_is_non_public))
+            .build()
+            .unwrap();
+        let outcome = client
+            .get(format!("{}/start", a.uri()))
+            .send()
+            .await
+            .map(|r| r.status().as_u16())
+            .map_err(|e| e.to_string());
         (outcome, b.received_requests().await.unwrap().len())
     }
 
@@ -1197,7 +1249,10 @@ mod redirect_policy_tests {
     async fn a_public_registry_may_not_redirect_the_client_to_a_loopback_address() {
         crate::install_crypto_provider();
         let (outcome, hits) = run(false).await;
-        assert!(outcome.is_err(), "the redirect to loopback must be refused: {outcome:?}");
+        assert!(
+            outcome.is_err(),
+            "the redirect to loopback must be refused: {outcome:?}"
+        );
         assert_eq!(hits, 0, "the loopback target was never contacted");
         // a registry that is itself non-public may redirect within its network
         let (outcome, hits) = run(true).await;
@@ -1209,14 +1264,28 @@ mod redirect_policy_tests {
         let server = MockServer::start().await;
         for i in 0..hops {
             Mock::given(wiremock::matchers::path(format!("/hop/{i}")))
-                .respond_with(ResponseTemplate::new(302).insert_header("location", format!("{}/hop/{}", server.uri(), i + 1).as_str()))
+                .respond_with(ResponseTemplate::new(302).insert_header(
+                    "location",
+                    format!("{}/hop/{}", server.uri(), i + 1).as_str(),
+                ))
                 .mount(&server)
                 .await;
         }
-        Mock::given(wiremock::matchers::path(format!("/hop/{hops}"))).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+        Mock::given(wiremock::matchers::path(format!("/hop/{hops}")))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
         // the registry is itself on loopback, so the denylist does not interfere: only the hop limit is under test
-        let client = reqwest::Client::builder().redirect(redirect_policy(true)).build().unwrap();
-        client.get(format!("{}/hop/0", server.uri())).send().await.map(|r| r.status().as_u16()).map_err(|e| e.to_string())
+        let client = reqwest::Client::builder()
+            .redirect(redirect_policy(true))
+            .build()
+            .unwrap();
+        client
+            .get(format!("{}/hop/0", server.uri()))
+            .send()
+            .await
+            .map(|r| r.status().as_u16())
+            .map_err(|e| e.to_string())
     }
 
     /// The redirect hop limit (Freighter addition, `previous().len() >= 10`): a short chain is followed, an 11-hop chain is refused with a named error, and
@@ -1228,9 +1297,13 @@ mod redirect_policy_tests {
         assert_eq!(chain(9).await, Ok(200), "9 redirects are followed");
         for hops in [10, 11, 25] {
             let outcome = chain(hops).await;
-            let message = outcome.clone().expect_err(&format!("a chain of {hops} redirects must be refused"));
-            assert!(message.contains("too many redirects") || message.contains("redirect"), "a named error at {hops} hops: {message}");
+            let message = outcome
+                .clone()
+                .expect_err(&format!("a chain of {hops} redirects must be refused"));
+            assert!(
+                message.contains("too many redirects") || message.contains("redirect"),
+                "a named error at {hops} hops: {message}"
+            );
         }
     }
-
 }

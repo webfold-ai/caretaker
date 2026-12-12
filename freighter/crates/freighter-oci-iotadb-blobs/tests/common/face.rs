@@ -5,14 +5,15 @@
 //! `Content-Length` that is not a size, `Range` answered `206`/`416`/`200` as the contract says, DELETE removing the NAME only. Faults are
 //! switched on per test: a GET cut mid-body, a PUT answered with a chosen status, a redirect, the listener taken away.
 #![allow(dead_code)]
+#![allow(clippy::format_collect, clippy::too_many_lines)] // a test mock: pedantic style lints, not behaviour
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{header, HeaderMap, Method, Request, Response, StatusCode};
-use axum::Router;
+use axum::http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use futures_util::StreamExt as _;
 use sha2::{Digest as _, Sha256};
 
@@ -58,14 +59,18 @@ fn json(status: StatusCode, code: &str) -> Response<Body> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(format!(r#"{{"error":"{code}","message":"mock"}}"#)))
+        .body(Body::from(format!(
+            r#"{{"error":"{code}","message":"mock"}}"#
+        )))
         .unwrap()
 }
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b':' | b'-'))
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b':' | b'-'))
         && !name.contains("..")
         && !name.starts_with('/')
         && !name.ends_with('/')
@@ -75,7 +80,10 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn sha_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn head_of(blob: &[u8]) -> axum::http::response::Builder {
@@ -88,11 +96,15 @@ fn head_of(blob: &[u8]) -> axum::http::response::Builder {
 
 /// `bytes=a-b` | `a-` | `-n` against `size`: `Ok(Some((start, end_inclusive)))`, `Ok(None)` for an unusable header (serve it all), `Err(())` for 416.
 fn parse_range(value: &str, size: usize) -> Result<Option<(usize, usize)>, ()> {
-    let Some(spec) = value.strip_prefix("bytes=") else { return Ok(None) };
+    let Some(spec) = value.strip_prefix("bytes=") else {
+        return Ok(None);
+    };
     if spec.contains(',') {
         return Ok(None);
     }
-    let Some((a, b)) = spec.split_once('-') else { return Ok(None) };
+    let Some((a, b)) = spec.split_once('-') else {
+        return Ok(None);
+    };
     let (start, end) = match (a.is_empty(), b.is_empty()) {
         (true, true) => return Ok(None),
         (true, false) => {
@@ -121,7 +133,12 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
     let headers: HeaderMap = req.headers().clone();
-    let get = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let get = |n: &str| {
+        headers
+            .get(n)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
     face.state.lock().unwrap().log.push(Logged {
         method: method.to_string(),
         path: path.clone(),
@@ -132,7 +149,11 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
         range: get("range"),
     });
     if let Some(to) = face.state.lock().unwrap().redirect_to.clone() {
-        return Response::builder().status(StatusCode::TEMPORARY_REDIRECT).header(header::LOCATION, to).body(Body::empty()).unwrap();
+        return Response::builder()
+            .status(StatusCode::TEMPORARY_REDIRECT)
+            .header(header::LOCATION, to)
+            .body(Body::empty())
+            .unwrap();
     }
     // authentication runs on the head, before the path is looked at and before any body byte is read
     let auth = get("authorization");
@@ -142,21 +163,31 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
             return json(StatusCode::FORBIDDEN, "forbidden");
         }
         let mut r = json(StatusCode::UNAUTHORIZED, "unauthorized");
-        r.headers_mut().insert(header::WWW_AUTHENTICATE, "Bearer".parse().unwrap());
+        r.headers_mut()
+            .insert(header::WWW_AUTHENTICATE, "Bearer".parse().unwrap());
         return r;
     }
-    let Some(name) = path.strip_prefix("/blob/") else { return json(StatusCode::NOT_FOUND, "not_found") };
+    let Some(name) = path.strip_prefix("/blob/") else {
+        return json(StatusCode::NOT_FOUND, "not_found");
+    };
     if !valid_name(name) {
         return json(StatusCode::BAD_REQUEST, "invalid_name");
     }
     match method {
         Method::PUT => {
-            let Some(digest) = get("x-content-sha256") else { return json(StatusCode::from_u16(428).unwrap(), "digest_required") };
+            let Some(digest) = get("x-content-sha256") else {
+                return json(StatusCode::from_u16(428).unwrap(), "digest_required");
+            };
             let digest = digest.strip_prefix("sha256:").unwrap_or(&digest).to_owned();
-            if digest.len() != 64 || !digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
                 return json(StatusCode::BAD_REQUEST, "bad_digest");
             }
-            let Some(declared) = get("content-length").and_then(|v| v.trim().parse::<usize>().ok()) else {
+            let Some(declared) = get("content-length").and_then(|v| v.trim().parse::<usize>().ok())
+            else {
                 return json(StatusCode::LENGTH_REQUIRED, "length_required");
             };
             // the body is hashed as it arrives; it is kept only when the test wants the blob stored
@@ -166,7 +197,9 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
             let mut total = 0usize;
             let mut stream = req.into_body().into_data_stream();
             while let Some(chunk) = stream.next().await {
-                let Ok(chunk) = chunk else { return json(StatusCode::BAD_REQUEST, "bad_request") };
+                let Ok(chunk) = chunk else {
+                    return json(StatusCode::BAD_REQUEST, "bad_request");
+                };
                 hasher.update(&chunk);
                 total += chunk.len();
                 if keep {
@@ -179,26 +212,43 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
             if let Some(status) = face.state.lock().unwrap().put_status {
                 return json(StatusCode::from_u16(status).unwrap(), "io");
             }
-            let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            let actual: String = hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
             if actual != digest {
                 return json(StatusCode::UNPROCESSABLE_ENTITY, "digest_mismatch");
             }
             if keep {
-                face.state.lock().unwrap().blobs.insert(name.to_owned(), body);
+                face.state
+                    .lock()
+                    .unwrap()
+                    .blobs
+                    .insert(name.to_owned(), body);
             }
             Response::builder()
                 .status(StatusCode::CREATED)
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::ETAG, format!("\"{digest}\""))
-                .body(Body::from(format!(r#"{{"size":{total},"sha256":"{digest}","chunks":1}}"#)))
+                .body(Body::from(format!(
+                    r#"{{"size":{total},"sha256":"{digest}","chunks":1}}"#
+                )))
                 .unwrap()
         }
         Method::HEAD => {
             let s = face.state.lock().unwrap();
             match s.blobs.get(name) {
-                Some(blob) => head_of(blob).status(StatusCode::OK).body(Body::empty()).unwrap(),
+                Some(blob) => head_of(blob)
+                    .status(StatusCode::OK)
+                    .body(Body::empty())
+                    .unwrap(),
                 // a HEAD error has no body, and its Content-Length is the length of the JSON error it would have had
-                None => Response::builder().status(StatusCode::NOT_FOUND).header(header::CONTENT_LENGTH, 46).body(Body::empty()).unwrap(),
+                None => Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .header(header::CONTENT_LENGTH, 46)
+                    .body(Body::empty())
+                    .unwrap(),
             }
         }
         Method::GET => {
@@ -212,16 +262,28 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
             let range = get("range").map(|r| parse_range(&r, blob.len()));
             let (status, part, content_range) = match range {
                 None | Some(Ok(None)) => (StatusCode::OK, blob.clone(), None),
-                Some(Ok(Some((s, e)))) => (StatusCode::PARTIAL_CONTENT, blob[s..=e].to_vec(), Some(format!("bytes {s}-{e}/{}", blob.len()))),
+                Some(Ok(Some((s, e)))) => (
+                    StatusCode::PARTIAL_CONTENT,
+                    blob[s..=e].to_vec(),
+                    Some(format!("bytes {s}-{e}/{}", blob.len())),
+                ),
                 Some(Err(())) => {
                     let mut r = json(StatusCode::RANGE_NOT_SATISFIABLE, "range_not_satisfiable");
-                    r.headers_mut().insert(header::CONTENT_RANGE, format!("bytes */{}", blob.len()).parse().unwrap());
+                    r.headers_mut().insert(
+                        header::CONTENT_RANGE,
+                        format!("bytes */{}", blob.len()).parse().unwrap(),
+                    );
                     return r;
                 }
             };
-            let mut builder = head_of(&blob).status(status).header(header::CONTENT_LENGTH, part.len());
+            let mut builder = head_of(&blob)
+                .status(status)
+                .header(header::CONTENT_LENGTH, part.len());
             // head_of set a Content-Length of the whole blob; the part's replaces it
-            builder.headers_mut().unwrap().insert(header::CONTENT_LENGTH, part.len().into());
+            builder
+                .headers_mut()
+                .unwrap()
+                .insert(header::CONTENT_LENGTH, part.len().into());
             if let Some(cr) = content_range {
                 builder = builder.header(header::CONTENT_RANGE, cr);
             }
@@ -239,7 +301,10 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
             match s.blobs.remove(name) {
                 Some(b) => {
                     s.retained += b.len();
-                    Response::builder().status(StatusCode::NO_CONTENT).body(Body::empty()).unwrap()
+                    Response::builder()
+                        .status(StatusCode::NO_CONTENT)
+                        .body(Body::empty())
+                        .unwrap()
                 }
                 None => json(StatusCode::NOT_FOUND, "not_found"),
             }
@@ -250,7 +315,10 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
 
 /// A body that delivers `first` and then fails, so the connection is cut mid-body against its `Content-Length`.
 fn futures_stream(first: Bytes) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> {
-    futures_util::stream::iter(vec![Ok(first), Err(std::io::Error::other("the face cut the connection"))])
+    futures_util::stream::iter(vec![
+        Ok(first),
+        Err(std::io::Error::other("the face cut the connection")),
+    ])
 }
 
 /// A running face.
@@ -265,7 +333,9 @@ pub async fn start() -> Running {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
-        axum::serve(listener, app.into_make_service()).await.unwrap();
+        axum::serve(listener, app.into_make_service())
+            .await
+            .unwrap();
     });
     Running { face, url }
 }

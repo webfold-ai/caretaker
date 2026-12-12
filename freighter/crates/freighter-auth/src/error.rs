@@ -48,7 +48,9 @@ impl Refusal {
 
 #[derive(Error, Debug)]
 pub enum AuthError {
-    #[error("The credentials were missing, or were insufficient to perform the operation requested")]
+    #[error(
+        "The credentials were missing, or were insufficient to perform the operation requested"
+    )]
     Unauthorized,
     #[error("The client is not allowed to perform the operation requested")]
     Forbidden,

@@ -25,8 +25,10 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
-use freighter_oci_sync::{check_digest, check_registry_url, check_repo_name, ConfigError, SourceAuth};
-use futures_util::{StreamExt as _, TryStreamExt as _};
+use freighter_oci_sync::{
+    ConfigError, SourceAuth, check_digest, check_registry_url, check_repo_name,
+};
+use futures_util::StreamExt as _;
 use ocync_distribution::client::RegistryClient;
 use ocync_distribution::digest::Digest as UpstreamDigest;
 use ocync_distribution::spec::RepositoryName as UpstreamRepo;
@@ -35,8 +37,9 @@ use summ_core::Digest;
 use summ_server::range::ByteRange;
 use summ_server::reference::Reference;
 use summ_server::seam::{
-    BlobRead, HistoryCursor, ManifestInfo, ManifestPut, ManifestStat, OpsError, OpsResult, Page, PullCountDay, PullCountScope, PurgeReport,
-    Referrers, Registry, RepoDetail, RepoPage, TagEventInfo, TagInfo, UploadBody,
+    BlobRead, HistoryCursor, ManifestInfo, ManifestPut, ManifestStat, OpsError, OpsResult, Page,
+    PullCountDay, PullCountScope, PurgeReport, Referrers, Registry, RepoDetail, RepoPage,
+    TagEventInfo, TagInfo, UploadBody,
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -97,7 +100,9 @@ impl Pattern {
         match self {
             Pattern::All => true,
             Pattern::Exact(name) => name == repo,
-            Pattern::Below(prefix) => repo.strip_prefix(prefix.as_str()).is_some_and(|rest| rest.starts_with('/') && rest.len() > 1),
+            Pattern::Below(prefix) => repo
+                .strip_prefix(prefix.as_str())
+                .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1),
         }
     }
 }
@@ -121,9 +126,20 @@ pub enum Verdict {
 fn check_rule_name(name: &str) -> Result<(), ConfigError> {
     let ok = !name.is_empty()
         && name.len() <= 64
-        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'));
-    if ok { Ok(()) } else { Err(ConfigError(format!("rule name {name:?}: must match [a-z0-9][a-z0-9._-]{{0,63}}"))) }
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        });
+    if ok {
+        Ok(())
+    } else {
+        Err(ConfigError(format!(
+            "rule name {name:?}: must match [a-z0-9][a-z0-9._-]{{0,63}}"
+        )))
+    }
 }
 
 impl Policy {
@@ -132,16 +148,23 @@ impl Policy {
     /// # Errors
     /// A message naming the offending value; the registry refuses to start with a policy it cannot read (fail closed).
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
-        let file: PolicyFile = serde_yaml::from_str(text).map_err(|e| ConfigError(format!("admission policy: {e}")))?;
+        let file: PolicyFile = serde_yaml::from_str(text)
+            .map_err(|e| ConfigError(format!("admission policy: {e}")))?;
         let mut rules = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for rule in file.rules {
             check_rule_name(&rule.name)?;
             if !seen.insert(rule.name.clone()) {
-                return Err(ConfigError(format!("admission policy: rule name {:?} is used twice", rule.name)));
+                return Err(ConfigError(format!(
+                    "admission policy: rule name {:?} is used twice",
+                    rule.name
+                )));
             }
             if rule.repos.is_empty() {
-                return Err(ConfigError(format!("admission policy: rule {:?} has no repos", rule.name)));
+                return Err(ConfigError(format!(
+                    "admission policy: rule {:?} has no repos",
+                    rule.name
+                )));
             }
             let mut patterns = Vec::new();
             for p in &rule.repos {
@@ -160,29 +183,49 @@ impl Policy {
                 check_digest(d)?;
                 digests.push(d.clone());
             }
-            rules.push(Rule { name: rule.name, patterns, digests });
+            rules.push(Rule {
+                name: rule.name,
+                patterns,
+                digests,
+            });
         }
-        Ok(Self { default: file.default, rules })
+        Ok(Self {
+            default: file.default,
+            rules,
+        })
     }
 
     /// Repository-level decision: may anything be pulled from `repo` (tags, blobs, referrers)? Denied only if no rule matches the repository
     /// and the default is deny.
     #[must_use]
     pub fn check_repo(&self, repo: &str) -> Verdict {
-        if let Some(rule) = self.rules.iter().find(|r| r.patterns.iter().any(|p| p.matches(repo))) {
+        if let Some(rule) = self
+            .rules
+            .iter()
+            .find(|r| r.patterns.iter().any(|p| p.matches(repo)))
+        {
             return Verdict::Allow(rule.name.clone());
         }
         match self.default {
             DefaultAction::Allow => Verdict::Allow("default".to_owned()),
-            DefaultAction::Deny => Verdict::Deny(format!("admission: repository \"{repo}\" is not in the allow-list (no rule matches it)")),
+            DefaultAction::Deny => Verdict::Deny(format!(
+                "admission: repository \"{repo}\" is not in the allow-list (no rule matches it)"
+            )),
         }
     }
 
     /// Manifest-level decision: may the manifest `digest` of `repo` be pulled?
     #[must_use]
     pub fn check_manifest(&self, repo: &str, digest: &str) -> Verdict {
-        let matching: Vec<&Rule> = self.rules.iter().filter(|r| r.patterns.iter().any(|p| p.matches(repo))).collect();
-        if let Some(rule) = matching.iter().find(|r| r.digests.is_empty() || r.digests.iter().any(|d| d == digest)) {
+        let matching: Vec<&Rule> = self
+            .rules
+            .iter()
+            .filter(|r| r.patterns.iter().any(|p| p.matches(repo)))
+            .collect();
+        if let Some(rule) = matching
+            .iter()
+            .find(|r| r.digests.is_empty() || r.digests.iter().any(|d| d == digest))
+        {
             return Verdict::Allow(rule.name.clone());
         }
         if let Some(rule) = matching.first() {
@@ -193,7 +236,9 @@ impl Policy {
         }
         match self.default {
             DefaultAction::Allow => Verdict::Allow("default".to_owned()),
-            DefaultAction::Deny => Verdict::Deny(format!("admission: repository \"{repo}\" is not in the allow-list (no rule matches it)")),
+            DefaultAction::Deny => Verdict::Deny(format!(
+                "admission: repository \"{repo}\" is not in the allow-list (no rule matches it)"
+            )),
         }
     }
 }
@@ -242,7 +287,11 @@ fn default_blob_deadline_secs() -> u64 {
 
 impl Default for LimitsFile {
     fn default() -> Self {
-        Self { max_blob_bytes: default_max_blob_bytes(), idle_timeout_secs: default_idle_timeout_secs(), blob_deadline_secs: default_blob_deadline_secs() }
+        Self {
+            max_blob_bytes: default_max_blob_bytes(),
+            idle_timeout_secs: default_idle_timeout_secs(),
+            blob_deadline_secs: default_blob_deadline_secs(),
+        }
     }
 }
 
@@ -260,9 +309,16 @@ impl LimitsFile {
             return Err(ConfigError("proxy config: limits.max_blob_bytes, idle_timeout_secs and blob_deadline_secs must be greater than zero".into()));
         }
         if self.idle_timeout_secs > self.blob_deadline_secs {
-            return Err(ConfigError("proxy config: limits.idle_timeout_secs must not exceed limits.blob_deadline_secs".into()));
+            return Err(ConfigError(
+                "proxy config: limits.idle_timeout_secs must not exceed limits.blob_deadline_secs"
+                    .into(),
+            ));
         }
-        Ok(Limits { max_blob_bytes: self.max_blob_bytes, idle: Duration::from_secs(self.idle_timeout_secs), deadline: Duration::from_secs(self.blob_deadline_secs) })
+        Ok(Limits {
+            max_blob_bytes: self.max_blob_bytes,
+            idle: Duration::from_secs(self.idle_timeout_secs),
+            deadline: Duration::from_secs(self.blob_deadline_secs),
+        })
     }
 }
 
@@ -284,7 +340,8 @@ pub struct UpstreamFile {
     pub library_namespace: bool,
 }
 
-struct Upstream {
+/// One configured upstream registry (opaque outside this crate).
+pub struct Upstream {
     prefix: String,
     client: Arc<RegistryClient>,
     library_namespace: bool,
@@ -302,22 +359,32 @@ impl GuardConfig {
     ///
     /// # Errors
     /// A message naming the problem: the registry refuses to start rather than run without a policy it was told to enforce.
-    pub fn load(proxy_file: Option<&std::path::Path>, admission_file: Option<&std::path::Path>) -> Result<Self, ConfigError> {
+    pub fn load(
+        proxy_file: Option<&std::path::Path>,
+        admission_file: Option<&std::path::Path>,
+    ) -> Result<Self, ConfigError> {
         let policy = match admission_file {
             Some(path) => {
-                let text = std::fs::read_to_string(path).map_err(|e| ConfigError(format!("admission policy {}: {e}", path.display())))?;
+                let text = std::fs::read_to_string(path).map_err(|e| {
+                    ConfigError(format!("admission policy {}: {e}", path.display()))
+                })?;
                 Some(Policy::parse(&text)?)
             }
             None => None,
         };
         let (upstreams, limits) = match proxy_file {
             Some(path) => {
-                let text = std::fs::read_to_string(path).map_err(|e| ConfigError(format!("proxy config {}: {e}", path.display())))?;
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| ConfigError(format!("proxy config {}: {e}", path.display())))?;
                 Self::parse_proxy(&text)?
             }
             None => (Vec::new(), LimitsFile::default().validate()?),
         };
-        Ok(Self { policy, upstreams, limits })
+        Ok(Self {
+            policy,
+            upstreams,
+            limits,
+        })
     }
 
     /// Parse the proxy configuration text (credential files are read here).
@@ -333,9 +400,12 @@ impl GuardConfig {
     /// # Errors
     /// A message naming the problem.
     pub fn parse_proxy(text: &str) -> Result<(Vec<Upstream>, Limits), ConfigError> {
-        let file: ProxyFile = serde_yaml::from_str(text).map_err(|e| ConfigError(format!("proxy config: {e}")))?;
+        let file: ProxyFile =
+            serde_yaml::from_str(text).map_err(|e| ConfigError(format!("proxy config: {e}")))?;
         if file.upstreams.is_empty() {
-            return Err(ConfigError("proxy config: at least one upstream is required".into()));
+            return Err(ConfigError(
+                "proxy config: at least one upstream is required".into(),
+            ));
         }
         let limits = file.limits.validate()?;
         let mut out: Vec<Upstream> = Vec::new();
@@ -344,7 +414,9 @@ impl GuardConfig {
             for other in &out {
                 let (a, b) = (other.prefix.as_str(), up.prefix.as_str());
                 if a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/")) {
-                    return Err(ConfigError(format!("proxy config: prefixes {a:?} and {b:?} overlap")));
+                    return Err(ConfigError(format!(
+                        "proxy config: prefixes {a:?} and {b:?} overlap"
+                    )));
                 }
             }
             let url = check_registry_url(&up.url)?;
@@ -352,9 +424,17 @@ impl GuardConfig {
                 Some(path) => Some(freighter_oci_sync::read_credential_pair(path)?),
                 None => None,
             };
-            let client = freighter_oci_sync::registry_client(&url, credential.as_ref().map(|(u, p)| (u.as_str(), p.as_str())), up.auth)
-                .map_err(|e| ConfigError(e.to_string()))?;
-            out.push(Upstream { prefix: up.prefix, client, library_namespace: up.library_namespace });
+            let client = freighter_oci_sync::registry_client(
+                &url,
+                credential.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
+                up.auth,
+            )
+            .map_err(|e| ConfigError(e.to_string()))?;
+            out.push(Upstream {
+                prefix: up.prefix,
+                client,
+                library_namespace: up.library_namespace,
+            });
         }
         Ok((out, limits))
     }
@@ -375,7 +455,11 @@ impl GuardConfig {
 /// Wrap `inner` with the configured admission policy and proxy cache. With nothing configured it returns `inner` itself.
 /// # Errors
 /// A message if an upstream is configured and no `cache` registry was given.
-pub fn guard(inner: Arc<dyn Registry>, cache: Option<Arc<dyn Registry>>, config: GuardConfig) -> Result<Arc<dyn Registry>, String> {
+pub fn guard(
+    inner: Arc<dyn Registry>,
+    cache: Option<Arc<dyn Registry>>,
+    config: GuardConfig,
+) -> Result<Arc<dyn Registry>, String> {
     if !config.is_active() {
         return Ok(inner);
     }
@@ -383,9 +467,18 @@ pub fn guard(inner: Arc<dyn Registry>, cache: Option<Arc<dyn Registry>>, config:
         return Err("a proxy cache is configured but no cache store was opened".to_owned());
     }
     if !config.upstreams.is_empty() && config.policy.is_none() {
-        tracing::warn!("proxy cache is configured with NO admission policy (service.oci.admission_file): every authenticated client can pull any repository under the proxy prefixes through to the upstreams");
+        tracing::warn!(
+            "proxy cache is configured with NO admission policy (service.oci.admission_file): every authenticated client can pull any repository under the proxy prefixes through to the upstreams"
+        );
     }
-    Ok(Arc::new(Guard { inner, cache, policy: config.policy, upstreams: config.upstreams, limits: config.limits, flights: Mutex::new(HashMap::new()) }))
+    Ok(Arc::new(Guard {
+        inner,
+        cache,
+        policy: config.policy,
+        upstreams: config.upstreams,
+        limits: config.limits,
+        flights: Mutex::new(HashMap::new()),
+    }))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -411,7 +504,9 @@ fn denied(reason: String) -> OpsError {
 /// An upstream that misbehaved, as the client of the cache sees it: a `502` that names the reason. `reason` is one of this file's fixed texts, never
 /// an upstream's own words, an address or a credential (those go to the log).
 fn upstream(reason: &str) -> OpsError {
-    OpsError::Upstream { reason: reason.to_owned() }
+    OpsError::Upstream {
+        reason: reason.to_owned(),
+    }
 }
 
 impl Guard {
@@ -423,7 +518,11 @@ impl Guard {
     }
 
     fn admit_manifest(&self, name: &str, digest: &Digest) -> OpsResult<()> {
-        match self.policy.as_ref().map(|p| p.check_manifest(name, &digest.to_string())) {
+        match self
+            .policy
+            .as_ref()
+            .map(|p| p.check_manifest(name, &digest.to_string()))
+        {
             Some(Verdict::Deny(reason)) => Err(denied(reason)),
             _ => Ok(()),
         }
@@ -443,42 +542,70 @@ impl Guard {
             if rest.is_empty() {
                 return None;
             }
-            let repo = if up.library_namespace && !rest.contains('/') { format!("library/{rest}") } else { rest.to_owned() };
+            let repo = if up.library_namespace && !rest.contains('/') {
+                format!("library/{rest}")
+            } else {
+                rest.to_owned()
+            };
             Some((up, repo))
         })
     }
 
     fn read_only(&self, name: &str) -> OpsResult<()> {
         if self.upstream_for(name).is_some() {
-            return Err(denied(format!("proxy: repository \"{name}\" is a read-only pull-through cache; it cannot be written")));
+            return Err(denied(format!(
+                "proxy: repository \"{name}\" is a read-only pull-through cache; it cannot be written"
+            )));
         }
         Ok(())
     }
 
-    async fn flight(&self, key: String) -> Arc<tokio::sync::Mutex<()>> {
+    fn flight(&self, key: String) -> Arc<tokio::sync::Mutex<()>> {
         let mut flights = self.flights.lock().expect("flights lock");
         Arc::clone(flights.entry(key).or_default())
     }
 
     /// Fetch a manifest from the upstream into the store. `Ok(())` when it is stored. The pull has its own size cap (the lifted client reads at most 4 MiB);
     /// here it also has a deadline.
-    async fn fetch_manifest(&self, up: &Upstream, upstream_repo: &str, name: &str, reference: &Reference) -> OpsResult<()> {
-        let repo = UpstreamRepo::new(upstream_repo.to_owned()).map_err(|e| OpsError::Internal(format!("upstream repository name: {e}")))?;
-        let pulled = match tokio::time::timeout(self.limits.deadline, up.client.manifest_pull(&repo, &reference.to_string())).await {
+    async fn fetch_manifest(
+        &self,
+        up: &Upstream,
+        upstream_repo: &str,
+        name: &str,
+        reference: &Reference,
+    ) -> OpsResult<()> {
+        let repo = UpstreamRepo::new(upstream_repo.to_owned())
+            .map_err(|e| OpsError::Internal(format!("upstream repository name: {e}")))?;
+        let pulled = match tokio::time::timeout(
+            self.limits.deadline,
+            up.client.manifest_pull(&repo, &reference.to_string()),
+        )
+        .await
+        {
             Err(_) => {
                 tracing::error!(repo = %name, reference = %reference, "proxy cache: the upstream did not deliver the manifest within limits.blob_deadline_secs");
-                return Err(upstream("the upstream did not deliver the manifest in time"));
+                return Err(upstream(
+                    "the upstream did not deliver the manifest in time",
+                ));
             }
             Ok(Err(e)) if e.is_not_found() => return Err(OpsError::ManifestUnknown),
             Ok(Err(e)) => {
                 tracing::error!(repo = %name, reference = %reference, error = %e, "proxy cache: the upstream manifest pull failed");
-                return Err(upstream("the upstream refused or failed the manifest request"));
+                return Err(upstream(
+                    "the upstream refused or failed the manifest request",
+                ));
             }
             Ok(Ok(pulled)) => pulled,
         };
         tracing::info!(repo = %name, reference = %reference, digest = %pulled.digest, "proxy cache miss: manifest fetched from the upstream");
         self.store(name)
-            .put_manifest(name, reference, pulled.media_type.as_str(), &[], Bytes::from(pulled.raw_bytes))
+            .put_manifest(
+                name,
+                reference,
+                pulled.media_type.as_str(),
+                &[],
+                Bytes::from(pulled.raw_bytes),
+            )
             .await
             .map(|_| ())
     }
@@ -491,10 +618,19 @@ impl Guard {
     ///   fetch is cut at `limits.max_blob_bytes` (a descriptor above it is refused before the upstream is asked);
     /// - silence: the upstream must answer, and send each next chunk, within `limits.idle_timeout_secs`;
     /// - time: the whole fetch within `limits.blob_deadline_secs`.
-    async fn fetch_blob(&self, up: &Upstream, upstream_repo: &str, name: &str, digest: &Digest) -> OpsResult<()> {
-        let repo = UpstreamRepo::new(upstream_repo.to_owned()).map_err(|e| OpsError::Internal(format!("upstream repository name: {e}")))?;
-        let wire: UpstreamDigest =
-            digest.to_string().parse().map_err(|e| OpsError::Internal(format!("digest {digest}: {e}")))?;
+    async fn fetch_blob(
+        &self,
+        up: &Upstream,
+        upstream_repo: &str,
+        name: &str,
+        digest: &Digest,
+    ) -> OpsResult<()> {
+        let repo = UpstreamRepo::new(upstream_repo.to_owned())
+            .map_err(|e| OpsError::Internal(format!("upstream repository name: {e}")))?;
+        let wire: UpstreamDigest = digest
+            .to_string()
+            .parse()
+            .map_err(|e| OpsError::Internal(format!("digest {digest}: {e}")))?;
         let limits = self.limits;
         // The size the cached manifest declares for this blob, when one names it here (`stat_blob` answers from the descriptors).
         let declared = self.store(name).stat_blob(name, digest).await.ok();
@@ -503,7 +639,9 @@ impl Guard {
             return Err(upstream("the blob is larger than limits.max_blob_bytes"));
         }
         let deadline = Instant::now() + limits.deadline;
-        let stream = match tokio::time::timeout(limits.idle, up.client.blob_pull(&repo, &wire)).await {
+        let stream = match tokio::time::timeout(limits.idle, up.client.blob_pull(&repo, &wire))
+            .await
+        {
             Err(_) => {
                 tracing::error!(repo = %name, %digest, "proxy cache: the upstream did not answer the blob request within limits.idle_timeout_secs");
                 return Err(upstream("the upstream did not answer in time"));
@@ -524,7 +662,8 @@ impl Guard {
             async move {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    *slot.lock().expect("failure slot") = Some("the upstream blob did not arrive within limits.blob_deadline_secs");
+                    *slot.lock().expect("failure slot") =
+                        Some("the upstream blob did not arrive within limits.blob_deadline_secs");
                     return Some((Err(std::io::Error::other("deadline")), body));
                 }
                 let wait = limits.idle.min(remaining);
@@ -532,7 +671,8 @@ impl Guard {
                     Ok(Some(Ok(chunk))) => Some((Ok(chunk), body)),
                     Ok(Some(Err(e))) => {
                         tracing::error!(error = %e, "proxy cache: the upstream blob stream failed");
-                        *slot.lock().expect("failure slot") = Some("the upstream blob stream failed");
+                        *slot.lock().expect("failure slot") =
+                            Some("the upstream blob stream failed");
                         Some((Err(std::io::Error::other("upstream stream")), body))
                     }
                     Ok(None) => None,
@@ -548,7 +688,18 @@ impl Guard {
             }
         });
         let body = Body::from_stream(guarded);
-        let stored = self.store(name).put_blob(name, digest, UploadBody { body, declared, limit: Some(limits.max_blob_bytes) }).await;
+        let stored = self
+            .store(name)
+            .put_blob(
+                name,
+                digest,
+                UploadBody {
+                    body,
+                    declared,
+                    limit: Some(limits.max_blob_bytes),
+                },
+            )
+            .await;
         match stored {
             Ok(()) => Ok(()),
             Err(e) => {
@@ -556,10 +707,18 @@ impl Guard {
                 tracing::error!(repo = %name, %digest, error = ?e, reason = ?named, "proxy cache: the blob fetch failed; nothing was stored");
                 Err(match (named, e) {
                     (Some(reason), _) => upstream(reason),
-                    (None, OpsError::BodyTooLarge { .. }) => upstream("the upstream blob is larger than limits.max_blob_bytes"),
-                    (None, OpsError::SizeMismatch { .. }) => upstream("the upstream blob does not carry the size its descriptor declares"),
-                    (None, OpsError::BodyIncomplete(_)) => upstream("the upstream blob ended early"),
-                    (None, OpsError::DigestMismatch) => upstream("the upstream blob does not hash to the digest requested"),
+                    (None, OpsError::BodyTooLarge { .. }) => {
+                        upstream("the upstream blob is larger than limits.max_blob_bytes")
+                    }
+                    (None, OpsError::SizeMismatch { .. }) => upstream(
+                        "the upstream blob does not carry the size its descriptor declares",
+                    ),
+                    (None, OpsError::BodyIncomplete(_)) => {
+                        upstream("the upstream blob ended early")
+                    }
+                    (None, OpsError::DigestMismatch) => {
+                        upstream("the upstream blob does not hash to the digest requested")
+                    }
                     (None, other) => other,
                 })
             }
@@ -594,36 +753,45 @@ impl Registry for Guard {
     async fn stat_manifest(&self, name: &str, reference: &Reference) -> OpsResult<ManifestStat> {
         self.admit_repo(name)?;
         let found = match self.store(name).stat_manifest(name, reference).await {
-            Err(OpsError::ManifestUnknown | OpsError::RepoUnknown) if self.upstream_for(name).is_some() => None,
+            Err(OpsError::ManifestUnknown | OpsError::RepoUnknown)
+                if self.upstream_for(name).is_some() =>
+            {
+                None
+            }
             other => Some(other?),
         };
-        let stat = match found {
-            Some(stat) => stat,
-            None => {
-                let (up, repo) = self.upstream_for(name).expect("checked above");
-                let flight = self.flight(format!("m:{name}:{reference}")).await;
-                let _held = flight.lock().await;
-                match self.store(name).stat_manifest(name, reference).await {
-                    Ok(stat) => stat,
-                    Err(OpsError::ManifestUnknown | OpsError::RepoUnknown) => {
-                        self.fetch_manifest(up, &repo, name, reference).await?;
-                        self.store(name).stat_manifest(name, reference).await?
-                    }
-                    Err(e) => return Err(e),
+        let stat = if let Some(stat) = found {
+            stat
+        } else {
+            let (up, repo) = self.upstream_for(name).expect("checked above");
+            let flight = self.flight(format!("m:{name}:{reference}"));
+            let _held = flight.lock().await;
+            match self.store(name).stat_manifest(name, reference).await {
+                Ok(stat) => stat,
+                Err(OpsError::ManifestUnknown | OpsError::RepoUnknown) => {
+                    self.fetch_manifest(up, &repo, name, reference).await?;
+                    self.store(name).stat_manifest(name, reference).await?
                 }
+                Err(e) => return Err(e),
             }
         };
         self.admit_manifest(name, &stat.digest)?;
         Ok(stat)
     }
 
-    async fn get_manifest(&self, name: &str, reference: &Reference) -> OpsResult<(ManifestStat, Bytes)> {
+    async fn get_manifest(
+        &self,
+        name: &str,
+        reference: &Reference,
+    ) -> OpsResult<(ManifestStat, Bytes)> {
         self.admit_repo(name)?;
         let first = self.store(name).get_manifest(name, reference).await;
         let got = match first {
-            Err(OpsError::ManifestUnknown | OpsError::RepoUnknown) if self.upstream_for(name).is_some() => {
+            Err(OpsError::ManifestUnknown | OpsError::RepoUnknown)
+                if self.upstream_for(name).is_some() =>
+            {
                 let (up, repo) = self.upstream_for(name).expect("checked above");
-                let flight = self.flight(format!("m:{name}:{reference}")).await;
+                let flight = self.flight(format!("m:{name}:{reference}"));
                 let _held = flight.lock().await;
                 match self.store(name).get_manifest(name, reference).await {
                     Ok(got) => got,
@@ -640,9 +808,18 @@ impl Registry for Guard {
         Ok(got)
     }
 
-    async fn put_manifest(&self, name: &str, reference: &Reference, content_type: &str, tags: &[String], body: Bytes) -> OpsResult<ManifestPut> {
+    async fn put_manifest(
+        &self,
+        name: &str,
+        reference: &Reference,
+        content_type: &str,
+        tags: &[String],
+        body: Bytes,
+    ) -> OpsResult<ManifestPut> {
         self.read_only(name)?;
-        self.store(name).put_manifest(name, reference, content_type, tags, body).await
+        self.store(name)
+            .put_manifest(name, reference, content_type, tags, body)
+            .await
     }
 
     async fn delete_manifest(&self, name: &str, reference: &Reference) -> OpsResult<()> {
@@ -653,9 +830,11 @@ impl Registry for Guard {
     async fn stat_blob(&self, name: &str, digest: &Digest) -> OpsResult<u64> {
         self.admit_repo(name)?;
         match self.store(name).stat_blob(name, digest).await {
-            Err(OpsError::BlobUnknown | OpsError::RepoUnknown) if self.upstream_for(name).is_some() => {
+            Err(OpsError::BlobUnknown | OpsError::RepoUnknown)
+                if self.upstream_for(name).is_some() =>
+            {
                 let (up, repo) = self.upstream_for(name).expect("checked above");
-                let flight = self.flight(format!("b:{name}:{digest}")).await;
+                let flight = self.flight(format!("b:{name}:{digest}"));
                 let _held = flight.lock().await;
                 match self.store(name).stat_blob(name, digest).await {
                     Ok(size) => Ok(size),
@@ -670,16 +849,23 @@ impl Registry for Guard {
         }
     }
 
-    async fn get_blob(&self, name: &str, digest: &Digest, window: Option<ByteRange>) -> OpsResult<BlobRead> {
+    async fn get_blob(
+        &self,
+        name: &str,
+        digest: &Digest,
+        window: Option<ByteRange>,
+    ) -> OpsResult<BlobRead> {
         self.admit_repo(name)?;
-        match self.store(name).get_blob(name, digest, window.clone()).await {
-            Err(OpsError::BlobUnknown | OpsError::RepoUnknown) if self.upstream_for(name).is_some() => {
+        match self.store(name).get_blob(name, digest, window).await {
+            Err(OpsError::BlobUnknown | OpsError::RepoUnknown)
+                if self.upstream_for(name).is_some() =>
+            {
                 let (up, repo) = self.upstream_for(name).expect("checked above");
-                let flight = self.flight(format!("b:{name}:{digest}")).await;
+                let flight = self.flight(format!("b:{name}:{digest}"));
                 let _held = flight.lock().await;
                 // `stat_blob` answers from the cached manifest's descriptors, so it can say "present" for a blob whose bytes are not here
                 // yet: the decision to fetch is the read itself, retried under the flight lock in case another request just filled it.
-                match self.store(name).get_blob(name, digest, window.clone()).await {
+                match self.store(name).get_blob(name, digest, window).await {
                     Err(OpsError::BlobUnknown | OpsError::RepoUnknown) => {
                         self.fetch_blob(up, &repo, name, digest).await?;
                         self.store(name).get_blob(name, digest, window).await
@@ -714,14 +900,31 @@ impl Registry for Guard {
         self.store(name).upload_offset(name, id).await
     }
 
-    async fn append_upload(&self, name: &str, id: &str, expected_offset: u64, body: UploadBody) -> OpsResult<u64> {
+    async fn append_upload(
+        &self,
+        name: &str,
+        id: &str,
+        expected_offset: u64,
+        body: UploadBody,
+    ) -> OpsResult<u64> {
         self.read_only(name)?;
-        self.store(name).append_upload(name, id, expected_offset, body).await
+        self.store(name)
+            .append_upload(name, id, expected_offset, body)
+            .await
     }
 
-    async fn finish_upload(&self, name: &str, id: &str, expected_offset: u64, body: UploadBody, digest: &Digest) -> OpsResult<()> {
+    async fn finish_upload(
+        &self,
+        name: &str,
+        id: &str,
+        expected_offset: u64,
+        body: UploadBody,
+        digest: &Digest,
+    ) -> OpsResult<()> {
         self.read_only(name)?;
-        self.store(name).finish_upload(name, id, expected_offset, body, digest).await
+        self.store(name)
+            .finish_upload(name, id, expected_offset, body, digest)
+            .await
     }
 
     async fn cancel_upload(&self, name: &str, id: &str) -> OpsResult<()> {
@@ -742,10 +945,17 @@ impl Registry for Guard {
         limit: usize,
     ) -> OpsResult<Referrers> {
         self.admit_repo(name)?;
-        self.store(name).referrers(name, subject, artifact_type, last, limit).await
+        self.store(name)
+            .referrers(name, subject, artifact_type, last, limit)
+            .await
     }
 
-    async fn repository_summaries(&self, query: &str, last: Option<&str>, limit: usize) -> OpsResult<RepoPage> {
+    async fn repository_summaries(
+        &self,
+        query: &str,
+        last: Option<&str>,
+        limit: usize,
+    ) -> OpsResult<RepoPage> {
         self.inner.repository_summaries(query, last, limit).await
     }
 
@@ -753,11 +963,21 @@ impl Registry for Guard {
         self.store(name).repository_detail(name).await
     }
 
-    async fn tag_details(&self, name: &str, last: Option<&str>, limit: usize) -> OpsResult<Page<TagInfo>> {
+    async fn tag_details(
+        &self,
+        name: &str,
+        last: Option<&str>,
+        limit: usize,
+    ) -> OpsResult<Page<TagInfo>> {
         self.store(name).tag_details(name, last, limit).await
     }
 
-    async fn manifest_details(&self, name: &str, last: Option<&Digest>, limit: usize) -> OpsResult<Page<ManifestInfo>> {
+    async fn manifest_details(
+        &self,
+        name: &str,
+        last: Option<&Digest>,
+        limit: usize,
+    ) -> OpsResult<Page<ManifestInfo>> {
         self.store(name).manifest_details(name, last, limit).await
     }
 
@@ -773,11 +993,21 @@ impl Registry for Guard {
         last: Option<&str>,
         limit: usize,
     ) -> OpsResult<(Vec<TagEventInfo>, Option<HistoryCursor>)> {
-        self.store(name).tag_history(name, reference, before, last, limit).await
+        self.store(name)
+            .tag_history(name, reference, before, last, limit)
+            .await
     }
 
-    async fn pull_counts(&self, name: &str, scope: &PullCountScope, from_day: u16, days: u16) -> OpsResult<Vec<PullCountDay>> {
-        self.store(name).pull_counts(name, scope, from_day, days).await
+    async fn pull_counts(
+        &self,
+        name: &str,
+        scope: &PullCountScope,
+        from_day: u16,
+        days: u16,
+    ) -> OpsResult<Vec<PullCountDay>> {
+        self.store(name)
+            .pull_counts(name, scope, from_day, days)
+            .await
     }
 }
 
@@ -785,11 +1015,38 @@ impl Registry for Guard {
 #[must_use]
 pub fn describe(config: &GuardConfig) -> BTreeMap<&'static str, String> {
     let mut m = BTreeMap::new();
-    m.insert("admission", config.policy.as_ref().map_or_else(|| "off".to_owned(), |p| format!("on, {} rule(s), default {:?}", p.rules.len(), p.default)));
-    m.insert("proxy", if config.upstreams.is_empty() { "off".to_owned() } else { format!("on, {} upstream(s): {}", config.upstreams.len(), config.upstreams.iter().map(|u| u.prefix.as_str()).collect::<Vec<_>>().join(", ")) });
+    m.insert(
+        "admission",
+        config.policy.as_ref().map_or_else(
+            || "off".to_owned(),
+            |p| format!("on, {} rule(s), default {:?}", p.rules.len(), p.default),
+        ),
+    );
+    m.insert(
+        "proxy",
+        if config.upstreams.is_empty() {
+            "off".to_owned()
+        } else {
+            format!(
+                "on, {} upstream(s): {}",
+                config.upstreams.len(),
+                config
+                    .upstreams
+                    .iter()
+                    .map(|u| u.prefix.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        },
+    );
     m.insert(
         "limits",
-        format!("max_blob_bytes={} idle_timeout={}s blob_deadline={}s", config.limits.max_blob_bytes, config.limits.idle.as_secs(), config.limits.deadline.as_secs()),
+        format!(
+            "max_blob_bytes={} idle_timeout={}s blob_deadline={}s",
+            config.limits.max_blob_bytes,
+            config.limits.idle.as_secs(),
+            config.limits.deadline.as_secs()
+        ),
     );
     m
 }
@@ -813,27 +1070,51 @@ mod tests {
         let p = policy();
         assert!(matches!(p.check_repo("mirror/alpine"), Verdict::Allow(r) if r == "base"));
         assert!(matches!(p.check_repo("mirror/a/b/c"), Verdict::Allow(_)));
-        assert!(matches!(p.check_repo("proxy/hub/library/alpine"), Verdict::Allow(_)));
-        for denied in ["mirror", "mirrors/x", "other/app", "proxy/hub/library/alpine2", "apps/webx", ""] {
-            assert!(matches!(p.check_repo(denied), Verdict::Deny(_)), "{denied:?}");
+        assert!(matches!(
+            p.check_repo("proxy/hub/library/alpine"),
+            Verdict::Allow(_)
+        ));
+        for denied in [
+            "mirror",
+            "mirrors/x",
+            "other/app",
+            "proxy/hub/library/alpine2",
+            "apps/webx",
+            "",
+        ] {
+            assert!(
+                matches!(p.check_repo(denied), Verdict::Deny(_)),
+                "{denied:?}"
+            );
         }
         // a pinned rule allows the repository but only that digest
         assert!(matches!(p.check_repo("apps/web"), Verdict::Allow(_)));
-        assert!(matches!(p.check_manifest("apps/web", &format!("sha256:{HEX_A}")), Verdict::Allow(r) if r == "pinned"));
+        assert!(
+            matches!(p.check_manifest("apps/web", &format!("sha256:{HEX_A}")), Verdict::Allow(r) if r == "pinned")
+        );
         match p.check_manifest("apps/web", &format!("sha256:{HEX_B}")) {
-            Verdict::Deny(reason) => assert!(reason.contains("rule \"pinned\"") && reason.contains(HEX_B), "{reason}"),
-            other => panic!("{other:?}"),
+            Verdict::Deny(reason) => assert!(
+                reason.contains("rule \"pinned\"") && reason.contains(HEX_B),
+                "{reason}"
+            ),
+            other @ Verdict::Allow(_) => panic!("{other:?}"),
         }
         // an unpinned rule allows every digest of its repositories
-        assert!(matches!(p.check_manifest("mirror/alpine", &format!("sha256:{HEX_B}")), Verdict::Allow(_)));
+        assert!(matches!(
+            p.check_manifest("mirror/alpine", &format!("sha256:{HEX_B}")),
+            Verdict::Allow(_)
+        ));
     }
 
     #[test]
     fn the_default_is_deny_and_a_denial_names_the_reason() {
         let p = Policy::parse("rules: []\n").unwrap();
         match p.check_repo("any/repo") {
-            Verdict::Deny(reason) => assert!(reason.contains("not in the allow-list") && reason.contains("any/repo"), "{reason}"),
-            other => panic!("{other:?}"),
+            Verdict::Deny(reason) => assert!(
+                reason.contains("not in the allow-list") && reason.contains("any/repo"),
+                "{reason}"
+            ),
+            other @ Verdict::Allow(_) => panic!("{other:?}"),
         }
         let open = Policy::parse("default: allow\nrules: []\n").unwrap();
         assert!(matches!(open.check_repo("any/repo"), Verdict::Allow(_)));
@@ -863,8 +1144,18 @@ mod tests {
     fn proxy_prefixes_must_not_overlap_and_urls_must_be_https_or_loopback() {
         let two = "upstreams:\n  - prefix: proxy/hub\n    url: https://registry-1.docker.io\n  - prefix: proxy/hub/sub\n    url: https://ghcr.io\n";
         assert!(GuardConfig::parse_upstreams(two).is_err());
-        assert!(GuardConfig::parse_upstreams("upstreams:\n  - prefix: proxy/hub\n    url: http://registry.example\n").is_err());
-        assert!(GuardConfig::parse_upstreams("upstreams:\n  - prefix: Proxy/Hub\n    url: https://registry-1.docker.io\n").is_err());
+        assert!(
+            GuardConfig::parse_upstreams(
+                "upstreams:\n  - prefix: proxy/hub\n    url: http://registry.example\n"
+            )
+            .is_err()
+        );
+        assert!(
+            GuardConfig::parse_upstreams(
+                "upstreams:\n  - prefix: Proxy/Hub\n    url: https://registry-1.docker.io\n"
+            )
+            .is_err()
+        );
         assert!(GuardConfig::parse_upstreams("upstreams: []\n").is_err());
         assert!(GuardConfig::parse_upstreams("upstreams:\n  - prefix: proxy/hub\n    url: https://registry-1.docker.io\n    token: x\n").is_err());
         let ok = GuardConfig::parse_upstreams("upstreams:\n  - prefix: proxy/hub\n    url: https://registry-1.docker.io\n    library_namespace: true\n").unwrap();
@@ -874,10 +1165,23 @@ mod tests {
     #[test]
     fn limits_default_to_a_bounded_fetch_and_a_nonsensical_limit_is_refused() {
         let l = LimitsFile::default().validate().unwrap();
-        assert_eq!((l.max_blob_bytes, l.idle.as_secs(), l.deadline.as_secs()), (16 * 1024 * 1024 * 1024, 60, 3600));
-        let parse = |text: &str| GuardConfig::parse_proxy(&format!("upstreams:\n  - prefix: proxy/hub\n    url: http://127.0.0.1:1\n{text}"));
-        let (_, l) = parse("limits:\n  max_blob_bytes: 1048576\n  idle_timeout_secs: 2\n  blob_deadline_secs: 9\n").unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!((l.max_blob_bytes, l.idle.as_secs(), l.deadline.as_secs()), (1_048_576, 2, 9));
+        assert_eq!(
+            (l.max_blob_bytes, l.idle.as_secs(), l.deadline.as_secs()),
+            (16 * 1024 * 1024 * 1024, 60, 3600)
+        );
+        let parse = |text: &str| {
+            GuardConfig::parse_proxy(&format!(
+                "upstreams:\n  - prefix: proxy/hub\n    url: http://127.0.0.1:1\n{text}"
+            ))
+        };
+        let (_, l) = parse(
+            "limits:\n  max_blob_bytes: 1048576\n  idle_timeout_secs: 2\n  blob_deadline_secs: 9\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            (l.max_blob_bytes, l.idle.as_secs(), l.deadline.as_secs()),
+            (1_048_576, 2, 9)
+        );
         for bad in [
             "limits:\n  max_blob_bytes: 0\n",
             "limits:\n  idle_timeout_secs: 0\n",
@@ -887,5 +1191,4 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
-
 }
