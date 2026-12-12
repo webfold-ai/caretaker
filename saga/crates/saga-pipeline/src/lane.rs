@@ -12,7 +12,7 @@ use crate::build::Trust;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Lane {
-    /// Rootless OCI runtime (`bedrock::bindings::youki`). The default.
+    /// Rootless OCI runtime (youki). The default.
     OciYouki,
     /// Docker CLI/daemon (lore-runner's `executor-oci` today). Shared root daemon: trusted work only.
     OciDocker,
