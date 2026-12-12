@@ -1,0 +1,23 @@
+[package]
+name = "executor-buildkit"
+description = "Source -> OCI image executor: builds a pinned commit with `docker buildx build` (BuildKit), pushes it, and reports the registry digest. Pushed builds ask for SBOM + max-mode provenance attestations."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/webfold-ai/roadrunner"
+publish = false
+
+[lib]
+name = "executor_buildkit"
+
+[dependencies]
+runner-core = { path = "../runner-core" }
+runner-protocol = { path = "../runner-protocol" }
+async-trait = "0.1"
+tokio = { version = "1", features = ["full"] }
+thiserror = "2"
+tracing = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+serde_json = "1"
+tempfile = "3"

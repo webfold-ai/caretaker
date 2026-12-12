@@ -55,7 +55,10 @@ over-ride convention everywhere else.
   `servelet-client`, `servelet-core`, `servelet-router` at `28d87579`, `sangsec` at `ba9a7128`. None of
   that was necessary: `branch = "main"` would have floated on its own, and a tag would have moved with
   `caretaker-pins`.
-- **`freighter/` is the one exception to the member conventions above.** The crates + OCI registry
+- **`roadrunner/` and `saga/` keep their own package fields too** (version 0.1.0, edition 2021, MSRV 1.85,
+  `publish = false`), written out in each manifest; they are Apache-2.0 like caretaker. `saga/` holds only
+  the two crates roadrunner's intake needs; webfold-ai/saga repoints to them later (one home).
+- **`freighter/` is the other exception to the member conventions above.** The crates + OCI registry
   (a fork of cloudflare/freighter, `MIT OR Apache-2.0`) was merged in with its full history and keeps
   its own crate names, binary names, version (2.0.1, released by `freighter-vX.Y.Z` tags), edition
   (2024), licence and clippy lints, written out in each of its manifests instead of inherited from

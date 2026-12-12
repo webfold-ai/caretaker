@@ -1,0 +1,12 @@
+[package]
+name = "log-stream"
+description = "Job log chunking, redaction, and resumable upload -- NOT YET BUILT. Placeholder crate so the workspace shape exists and the gap is named, not hidden. See src/lib.rs."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/webfold-ai/roadrunner"
+publish = false
+
+[lib]
+name = "log_stream"

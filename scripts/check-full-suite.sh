@@ -31,7 +31,9 @@ log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
 echo "== cargo test --workspace (lib + bins + tests/ + doctests)"
-( cd "$root" && "$cargo_bin" test --workspace ) 2>&1 | tee "$log"
+# Colour off: under CARGO_TERM_COLOR=always (ci.yml) the Running/Doc-tests lines start with escape codes
+# and none of the anchored patterns below would match them.
+( cd "$root" && CARGO_TERM_COLOR=never "$cargo_bin" test --workspace ) 2>&1 | tee "$log"
 rc=${PIPESTATUS[0]}
 
 # Every line cargo prints for a target it is about to run, and every summary it prints afterwards.
@@ -42,15 +44,17 @@ lib_unit=$(count '^ *Running unittests src/lib\.rs ')
 bin_unit=$(count '^ *Running unittests src/(bin/|main\.rs)')
 integ=$(count '^ *Running tests/')
 doctest=$(count '^ *Doc-tests ')
-results=$(count '^ *test result:')
+# A summary is "test result: ok." or "test result: FAILED."; a test inside a module named `result` prints
+# "test result::tests::<name> ... ok", which a bare "test result:" would also count.
+results=$(count '^ *test result: (ok|FAILED)\. ')
 
 # `unittests src/<something>.rs` that is neither src/lib.rs nor a bin is a library at a custom path;
 # count it with the libraries rather than losing it.
 other_unit=$(( running - lib_unit - bin_unit - integ ))
 
-passed=$(awk '/^ *test result:/ { for (i = 1; i <= NF; i++) if ($i == "passed;") p += $(i - 1) } END { print p + 0 }' "$log")
-failed=$(awk '/^ *test result:/ { for (i = 1; i <= NF; i++) if ($i == "failed;") f += $(i - 1) } END { print f + 0 }' "$log")
-ignored=$(awk '/^ *test result:/ { for (i = 1; i <= NF; i++) if ($i == "ignored;") g += $(i - 1) } END { print g + 0 }' "$log")
+passed=$(awk '/^ *test result: (ok|FAILED)\. / { for (i = 1; i <= NF; i++) if ($i == "passed;") p += $(i - 1) } END { print p + 0 }' "$log")
+failed=$(awk '/^ *test result: (ok|FAILED)\. / { for (i = 1; i <= NF; i++) if ($i == "failed;") f += $(i - 1) } END { print f + 0 }' "$log")
+ignored=$(awk '/^ *test result: (ok|FAILED)\. / { for (i = 1; i <= NF; i++) if ($i == "ignored;") g += $(i - 1) } END { print g + 0 }' "$log")
 
 echo
 echo "== what ran"

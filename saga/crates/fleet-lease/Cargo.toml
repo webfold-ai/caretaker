@@ -1,0 +1,14 @@
+[package]
+name = "fleet-lease"
+description = "Pure, backend-agnostic lease/handle state machine for fleet runners. Replaces ad-hoc LeaseBook copies in saga runner/jobs/lane and is restart-recoverable through a replay log."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+authors = ["TasCloud Platform Team"]
+repository = "https://github.com/webfold-ai/saga"
+publish = false
+
+[dependencies]
+
+[dev-dependencies]

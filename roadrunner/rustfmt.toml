@@ -1,0 +1,2 @@
+# roadrunner keeps its own formatting (rustfmt defaults). This file stops rustfmt from applying the caretaker root
+# .rustfmt.toml to roadrunner/.

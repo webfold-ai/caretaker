@@ -1,0 +1,21 @@
+{
+  "webfold-ai/iotadb": {
+    "executor": "box-slot",
+    "image": "box-slot",
+    "command": [
+      "cargo-slot",
+      "test",
+      "--locked",
+      "-p",
+      "iotadb",
+      "--test",
+      "doc_index"
+    ],
+    "egress": [],
+    "env": [],
+    "subdir": "",
+    "timeout_secs": 5400,
+    "memory_limit_bytes": 8589934592,
+    "cpu_limit": 4.0
+  }
+}
