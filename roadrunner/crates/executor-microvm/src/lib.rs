@@ -646,7 +646,8 @@ impl Executor for MicrovmExecutor {
         };
         // Only a build run that succeeded may feed the shared cache (an action entry cannot be checked by content).
         if vm.source.is_some() && outcome.is_success() {
-            vm.harvestable.store(true, std::sync::atomic::Ordering::SeqCst);
+            vm.harvestable
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
         Ok(JobResult {
             job_id: job.job_id,
@@ -720,7 +721,8 @@ fn start_harvest_with(
         harvest::record(root, job_id, &h, timeout);
         return Ok(());
     }
-    let (thread_root, thread_job, thread_pending) = (root.to_path_buf(), job_id.to_owned(), pending.clone());
+    let (thread_root, thread_job, thread_pending) =
+        (root.to_path_buf(), job_id.to_owned(), pending.clone());
     let spawned = std::thread::Builder::new()
         .name(format!("harvest-{job_id}"))
         .spawn(move || {
@@ -1137,9 +1139,16 @@ mod owner_home_tests {
         };
         let t = Instant::now();
         start_harvest_with(&run, &root, Duration::from_secs(60), "job-async", dump).unwrap();
-        assert!(t.elapsed() < Duration::from_millis(500), "start_harvest waited {:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "start_harvest waited {:?}",
+            t.elapsed()
+        );
         let rec = root.join("harvest/job-async.json");
-        assert!(!rec.exists(), "the harvest finished before the handoff returned");
+        assert!(
+            !rec.exists(),
+            "the harvest finished before the handoff returned"
+        );
         let deadline = Instant::now() + Duration::from_secs(20);
         while !rec.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
@@ -1147,7 +1156,10 @@ mod owner_home_tests {
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
         assert_eq!(v["outcome"], "completed");
-        assert_eq!(v["io_class"], 3, "the harvest thread must run in the idle I/O class: {v}");
+        assert_eq!(
+            v["io_class"], 3,
+            "the harvest thread must run in the idle I/O class: {v}"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

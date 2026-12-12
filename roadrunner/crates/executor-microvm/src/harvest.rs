@@ -82,7 +82,11 @@ pub struct Harvested {
 
 impl Harvested {
     fn new(outcome: Outcome, report: Option<Report>, start: Instant) -> Self {
-        Self { outcome, report, ms: start.elapsed().as_millis() as u64 }
+        Self {
+            outcome,
+            report,
+            ms: start.elapsed().as_millis() as u64,
+        }
     }
 }
 
@@ -181,7 +185,11 @@ fn real_dir(p: &Path) -> bool {
 /// Run `cmd` to completion, killing it at `limit`: a hung `debugfs` or `mke2fs` must not keep a
 /// harvest thread alive forever (it runs after the job result now, but a killed command is still
 /// the only way out of a blocked read).
-fn run_bounded(mut cmd: Command, what: &str, limit: Duration) -> Result<std::process::Output, Bounded> {
+fn run_bounded(
+    mut cmd: Command,
+    what: &str,
+    limit: Duration,
+) -> Result<std::process::Output, Bounded> {
     if limit.is_zero() {
         return Err(Bounded::TimedOut);
     }
@@ -193,7 +201,10 @@ fn run_bounded(mut cmd: Command, what: &str, limit: Duration) -> Result<std::pro
         .map_err(|e| Bounded::Failed(format!("{what}: {e}")))?;
     let deadline = Instant::now() + limit;
     loop {
-        match child.try_wait().map_err(|e| Bounded::Failed(format!("{what}: {e}")))? {
+        match child
+            .try_wait()
+            .map_err(|e| Bounded::Failed(format!("{what}: {e}")))?
+        {
             Some(_) => {
                 return child
                     .wait_with_output()
@@ -280,7 +291,13 @@ pub fn merge_until(
 
 /// [`merge_until`] with no deadline.
 pub fn merge(upper: &Path, files: &[PathBuf], store: &Path) -> std::io::Result<usize> {
-    merge_until(upper, files, store, Instant::now() + Duration::from_secs(3600)).map(|(n, _)| n)
+    merge_until(
+        upper,
+        files,
+        store,
+        Instant::now() + Duration::from_secs(3600),
+    )
+    .map(|(n, _)| n)
 }
 
 /// Build `<root>/reapi-<digest>.img` from `<root>/store` if it is not there, point `<root>/current`
@@ -289,7 +306,8 @@ pub fn merge(upper: &Path, files: &[PathBuf], store: &Path) -> std::io::Result<u
 /// `mke2fs` (the store is already merged; the next harvest rebuilds the image).
 fn rebuild_image_until(root: &Path, deadline: Instant) -> Result<String, Bounded> {
     let store = root.join("store");
-    let d = manifest_digest(&store).map_err(|e| Bounded::Failed(format!("manifest {}: {e}", store.display())))?;
+    let d = manifest_digest(&store)
+        .map_err(|e| Bounded::Failed(format!("manifest {}: {e}", store.display())))?;
     let name = format!("reapi-{d}.img");
     let img = root.join(&name);
     if !img.is_file() {
@@ -298,7 +316,8 @@ fn rebuild_image_until(root: &Path, deadline: Instant) -> Result<String, Bounded
             return Err(Bounded::TimedOut);
         }
         let part = root.join(format!("{name}.part"));
-        let f = std::fs::File::create(&part).map_err(|e| Bounded::Failed(format!("{}: {e}", part.display())))?;
+        let f = std::fs::File::create(&part)
+            .map_err(|e| Bounded::Failed(format!("{}: {e}", part.display())))?;
         f.set_len(IMAGE_SIZE)
             .map_err(|e| Bounded::Failed(format!("truncate {}: {e}", part.display())))?;
         drop(f);
@@ -450,7 +469,14 @@ pub fn harvest_dir_until(upper: &Path, root: &Path, deadline: Instant) -> Harves
     match rebuild_image_until(root, deadline) {
         Ok(digest_after) => Harvested::new(
             Outcome::Completed,
-            Some(Report { blobs, actions, new_files, dropped, digest_before, digest_after }),
+            Some(Report {
+                blobs,
+                actions,
+                new_files,
+                dropped,
+                digest_before,
+                digest_after,
+            }),
             start,
         ),
         Err(Bounded::TimedOut) => Harvested::new(
@@ -491,7 +517,13 @@ pub fn debugfs_dump(work_img: &Path, stage: &Path) -> Command {
 
 /// [`harvest_with`] for a real work image.
 pub fn harvest(work_img: &Path, root: &Path, stage: &Path, timeout: Duration) -> Harvested {
-    harvest_with(work_img, root, stage, timeout, debugfs_dump(work_img, stage))
+    harvest_with(
+        work_img,
+        root,
+        stage,
+        timeout,
+        debugfs_dump(work_img, stage),
+    )
 }
 
 /// Dump `/.reapi/upper` from `work_img` with `dump`, then merge and rebuild, all within `timeout`.
@@ -506,7 +538,11 @@ pub fn harvest_with(
     let deadline = start + timeout;
     let _ = std::fs::remove_dir_all(stage);
     if let Err(e) = std::fs::create_dir_all(stage) {
-        return Harvested::new(Outcome::Failed(format!("stage {}: {e}", stage.display())), None, start);
+        return Harvested::new(
+            Outcome::Failed(format!("stage {}: {e}", stage.display())),
+            None,
+            start,
+        );
     }
     let out = match run_bounded(dump, "debugfs", timeout) {
         Ok(o) => o,
@@ -520,7 +556,10 @@ pub fn harvest_with(
                 "no /.reapi/upper in {} (debugfs exit {}: {})",
                 work_img.display(),
                 out.status,
-                String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("")
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .last()
+                    .unwrap_or("")
             )),
             None,
             start,
@@ -554,7 +593,15 @@ pub fn set_idle_io_priority() -> std::io::Result<()> {
     const IOPRIO_WHO_PROCESS: libc::c_long = 1;
     const IOPRIO_CLASS_IDLE: libc::c_long = 3;
     // SAFETY: ioprio_set(2) with plain integer arguments; it only changes this thread's class.
-    if unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, IOPRIO_CLASS_IDLE << 13) } == -1 {
+    if unsafe {
+        libc::syscall(
+            libc::SYS_ioprio_set,
+            IOPRIO_WHO_PROCESS,
+            0,
+            IOPRIO_CLASS_IDLE << 13,
+        )
+    } == -1
+    {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
@@ -632,7 +679,9 @@ pub fn record(root: &Path, job_id: &str, h: &Harvested, timeout: Duration) {
     }
     let dir = root.join("harvest");
     let path = dir.join(format!("{job_id}.json"));
-    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, format!("{rec}\n"))) {
+    if let Err(e) =
+        std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, format!("{rec}\n")))
+    {
         tracing::error!(target: "executor_microvm::harvest", job_id, error = %e, path = %path.display(), "cache harvest outcome could not be recorded");
     }
 }
@@ -642,7 +691,11 @@ pub fn record_skipped(root: &Path, job_id: &str, timeout: Duration) {
     record(
         root,
         job_id,
-        &Harvested { outcome: Outcome::Skipped, report: None, ms: 0 },
+        &Harvested {
+            outcome: Outcome::Skipped,
+            report: None,
+            ms: 0,
+        },
         timeout,
     );
 }
@@ -652,7 +705,11 @@ pub fn record_failed(root: &Path, job_id: &str, error: &str, timeout: Duration) 
     record(
         root,
         job_id,
-        &Harvested { outcome: Outcome::Failed(error.to_owned()), report: None, ms: 0 },
+        &Harvested {
+            outcome: Outcome::Failed(error.to_owned()),
+            report: None,
+            ms: 0,
+        },
         timeout,
     );
 }
@@ -833,9 +890,20 @@ mod tests {
         let mut dump = Command::new("sleep");
         dump.arg("30");
         let t = Instant::now();
-        let h = run_job(&work, &root, &stage, Duration::from_millis(300), "job-timed-out", dump);
+        let h = run_job(
+            &work,
+            &root,
+            &stage,
+            Duration::from_millis(300),
+            "job-timed-out",
+            dump,
+        );
         assert_eq!(h.outcome, Outcome::TimedOut);
-        assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            t.elapsed()
+        );
         let rec: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(root.join("harvest/job-timed-out.json")).unwrap(),
         )
@@ -853,7 +921,11 @@ mod tests {
         let src = d.join("upper-src");
         put_blob(&src, b"hello");
         std::fs::create_dir_all(src.join("actions")).unwrap();
-        std::fs::write(src.join("actions").join(format!("{}.json", "e".repeat(64))), b"{}").unwrap();
+        std::fs::write(
+            src.join("actions").join(format!("{}.json", "e".repeat(64))),
+            b"{}",
+        )
+        .unwrap();
         let (root, stage) = (d.join("root"), d.join("stage"));
         std::fs::create_dir_all(root.join("store")).unwrap();
         let work = d.join("work.img");
@@ -864,7 +936,14 @@ mod tests {
             stage = stage.display(),
             src = src.display()
         ));
-        let h = run_job(&work, &root, &stage, Duration::from_secs(120), "job-done", dump);
+        let h = run_job(
+            &work,
+            &root,
+            &stage,
+            Duration::from_secs(120),
+            "job-done",
+            dump,
+        );
         assert_eq!(h.outcome, Outcome::Completed, "{:?}", h.outcome);
         let rec: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(root.join("harvest/job-done.json")).unwrap(),
@@ -876,7 +955,10 @@ mod tests {
         // `current` points at the image named by the new digest: the runner alone moved it.
         assert_eq!(
             std::fs::read_link(root.join("current")).unwrap(),
-            PathBuf::from(format!("reapi-{}.img", rec["digest_after"].as_str().unwrap()))
+            PathBuf::from(format!(
+                "reapi-{}.img",
+                rec["digest_after"].as_str().unwrap()
+            ))
         );
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -893,7 +975,10 @@ mod tests {
             "a second harvest entered while one held the store lock"
         );
         drop(guard);
-        assert!(try_lock(&root).unwrap().is_some(), "the lock was not released");
+        assert!(
+            try_lock(&root).unwrap().is_some(),
+            "the lock was not released"
+        );
         // A second harvest that cannot get the lock in its budget times out instead of hanging.
         let _held = lock_until(&root, Instant::now() + Duration::from_secs(5)).unwrap();
         let t = Instant::now();
