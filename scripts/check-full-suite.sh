@@ -31,7 +31,9 @@ log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 
 echo "== cargo test --workspace (lib + bins + tests/ + doctests)"
-( cd "$root" && "$cargo_bin" test --workspace ) 2>&1 | tee "$log"
+# Colour off: under CARGO_TERM_COLOR=always (ci.yml) the Running/Doc-tests lines start with escape codes
+# and none of the anchored patterns below would match them.
+( cd "$root" && CARGO_TERM_COLOR=never "$cargo_bin" test --workspace ) 2>&1 | tee "$log"
 rc=${PIPESTATUS[0]}
 
 # Every line cargo prints for a target it is about to run, and every summary it prints afterwards.

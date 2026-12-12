@@ -997,8 +997,10 @@ mod owner_home_tests {
 
     #[tokio::test]
     async fn prepare_refuses_the_owner_volume_without_the_flag_and_allows_a_non_owner_path() {
-        let mut cfg = MicrovmConfig::default();
-        cfg.caretaker_addr = None;
+        let mut cfg = MicrovmConfig {
+            caretaker_addr: None,
+            ..MicrovmConfig::default()
+        };
         cfg.home_img = Some("/usr/local/lib/m1-fc/homes/owner.img".into());
         let ex = MicrovmExecutor::new(cfg.clone());
         let lease = runner_core::testing::test_lease("microvm");

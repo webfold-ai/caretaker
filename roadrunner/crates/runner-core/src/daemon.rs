@@ -335,7 +335,7 @@ mod tests {
         assert!(daemon.poll_and_dispatch(&mut in_flight).await.unwrap());
 
         // Wait for the spawned task to actually finish before draining.
-        while in_flight.len() > 0 {
+        while !in_flight.is_empty() {
             let drained = daemon.drain_completed(&mut in_flight).await;
             if drained == 0 {
                 tokio::task::yield_now().await;
@@ -362,7 +362,7 @@ mod tests {
 
         let mut in_flight = JoinSet::new();
         daemon.poll_and_dispatch(&mut in_flight).await.unwrap();
-        while in_flight.len() > 0 {
+        while !in_flight.is_empty() {
             if daemon.drain_completed(&mut in_flight).await == 0 {
                 tokio::task::yield_now().await;
             }
