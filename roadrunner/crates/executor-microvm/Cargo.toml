@@ -1,0 +1,24 @@
+[package]
+name = "executor-microvm"
+description = "Firecracker microVM executor: boots (cold or from a warm snapshot) a guest image per job, runs the command through the guest agent over vsock, tears the VM down. Host/guest contract: deploy/proxmox/MICROVM-CONTRACT.md."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "executor_microvm"
+
+[dependencies]
+runner-core = { workspace = true }
+runner-protocol = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+serde_json = { workspace = true }
+libc = "0.2"
+sha2 = "0.10"

@@ -1,0 +1,24 @@
+[package]
+name = "executor-oci"
+description = "The rootless-container executor for ordinary CI command/test/lint jobs -- no Docker socket mounted into the job, no egress by default for untrusted work. Adapts rustwide's (MIT/Apache-2.0) cmd::Sandbox pattern for command execution inside a container. See src/lib.rs for the exact attribution and what was and wasn't kept."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "executor_oci"
+
+[dependencies]
+egress-proxy = { workspace = true }
+runner-core = { workspace = true }
+runner-protocol = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+tempfile = "3"
+

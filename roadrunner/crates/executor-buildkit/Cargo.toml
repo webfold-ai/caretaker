@@ -1,0 +1,23 @@
+[package]
+name = "executor-buildkit"
+description = "Source -> OCI image executor: builds a pinned commit with `docker buildx build` (BuildKit), pushes it, and reports the registry digest. Pushed builds ask for SBOM + max-mode provenance attestations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "executor_buildkit"
+
+[dependencies]
+runner-core = { workspace = true }
+runner-protocol = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+serde_json = { workspace = true }
+tempfile = "3"

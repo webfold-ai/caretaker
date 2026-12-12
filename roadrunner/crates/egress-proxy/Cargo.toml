@@ -1,0 +1,18 @@
+[package]
+name = "egress-proxy"
+description = "A deny-by-default CONNECT proxy that enforces a job's NetworkPolicy::Allowlist (host:port list). No credentials pass through it: tunnels are opaque TCP and no header is read beyond the request line. Every decision is logged through a ConnectionLog."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "egress_proxy"
+
+[dependencies]
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }

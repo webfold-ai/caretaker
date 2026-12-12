@@ -1,0 +1,34 @@
+[package]
+name = "lore-runner"
+description = "The persistent runner daemon binary: boots identity, probes host capabilities, polls the lease control plane, dispatches leased jobs to an executor, reports lifecycle back."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "lore-runner"
+path = "src/main.rs"
+
+[[bin]]
+name = "lore-submit"
+path = "src/bin/lore-submit.rs"
+
+[dependencies]
+runner-core = { workspace = true }
+runner-protocol = { workspace = true }
+executor-oci = { workspace = true }
+executor-box-slot = { workspace = true }
+executor-buildkit = { workspace = true }
+executor-microvm = { workspace = true }
+lease-client-iotadb = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+chrono = { workspace = true }
