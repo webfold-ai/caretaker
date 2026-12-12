@@ -22,6 +22,7 @@ pub const ENV_KEY_FILE: &str = "CARETAKER_RUNNER_SIGNING_KEY_FILE";
 /// Optional: the file holding the iotadb key (scope `iotadb:access`) for an iotadb that requires authentication.
 pub const ENV_IOTADB_KEY_FILE: &str = "IOTADB_KEY_FILE";
 pub const ENV_IMAGE: &str = "CARETAKER_RUNNER_IMAGE";
+pub const ENV_EXECUTOR: &str = "CARETAKER_RUNNER_EXECUTOR";
 pub const ENV_REPO_URL: &str = "CARETAKER_RUNNER_REPO_URL";
 pub const ENV_QUEUE: &str = "CARETAKER_RUNNER_QUEUE";
 pub const ENV_REGISTRY: &str = "CARETAKER_RUNNER_REGISTRY";
@@ -105,6 +106,12 @@ impl RemoteRunner {
         let key_file = need(ENV_KEY_FILE)?;
         let image = need(ENV_IMAGE)?;
         let repo_url = need(ENV_REPO_URL)?;
+        let executor = match get(ENV_EXECUTOR).filter(|v| !v.is_empty()) {
+            None => crate::RemoteExecutor::Oci,
+            Some(v) => crate::RemoteExecutor::parse(&v).ok_or_else(|| {
+                RunnerError::Config(format!("{ENV_EXECUTOR} must be `oci` or `microvm` (or unset)"))
+            })?,
+        };
         let queue = get(ENV_QUEUE)
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| DEFAULT_QUEUE.to_owned());
@@ -114,7 +121,7 @@ impl RemoteRunner {
             None => None,
         };
         let port = Arc::new(IotadbPort::with_iotadb_key(addr, queue, key, iotadb_key));
-        let mut runner = Self::new(port, image, repo_url);
+        let mut runner = Self::new(port, image, repo_url).with_executor(executor);
         if let Some(name) = get(ENV_REGISTRY).filter(|v| !v.is_empty()) {
             let index = need(ENV_REGISTRY_INDEX)?;
             let mut registry = crate::Registry::new(&name, &index)?;
@@ -200,6 +207,49 @@ mod tests {
         assert!(RemoteRunner::from_vars(vars(&[(ENV_SWITCH, "")]))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn the_executor_is_parsed_and_an_unknown_one_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("k");
+        std::fs::write(&key, "k\n").unwrap();
+        let base = |executor: Option<&str>| {
+            let mut pairs = vec![
+                (ENV_SWITCH, "roadrunner"),
+                (ENV_ADDR, "127.0.0.1:1"),
+                (ENV_IMAGE, "m1-8g"),
+                (ENV_REPO_URL, "https://github.com/webfold-ai/caretaker"),
+                (ENV_KEY_FILE, key.to_str().unwrap()),
+            ];
+            if let Some(e) = executor {
+                pairs.push((ENV_EXECUTOR, e));
+            }
+            vars(&pairs)
+        };
+        use crate::RemoteExecutor;
+        assert_eq!(
+            RemoteRunner::from_vars(base(None)).unwrap().unwrap().executor(),
+            RemoteExecutor::Oci,
+            "unset means oci"
+        );
+        assert_eq!(
+            RemoteRunner::from_vars(base(Some("oci")))
+                .unwrap()
+                .unwrap()
+                .executor(),
+            RemoteExecutor::Oci
+        );
+        assert_eq!(
+            RemoteRunner::from_vars(base(Some("microvm")))
+                .unwrap()
+                .unwrap()
+                .executor(),
+            RemoteExecutor::Microvm
+        );
+        let e = RemoteRunner::from_vars(base(Some("firecracker"))).unwrap_err();
+        assert!(matches!(e, RunnerError::Config(_)), "{e}");
+        assert!(e.to_string().contains(ENV_EXECUTOR), "{e}");
     }
 
     #[test]

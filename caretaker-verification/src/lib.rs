@@ -461,10 +461,8 @@ impl Driver for CargoArgsDriver {
     }
 }
 
-fn is_remote_cargo(args: &str) -> bool {
-    args.split_whitespace()
-        .next()
-        .is_some_and(|s| caretaker_runner::REMOTE_SUBCOMMANDS.contains(&s))
+fn is_remote_cargo(executor: caretaker_runner::RemoteExecutor, args: &str) -> bool {
+    executor.supports_cargo(args)
 }
 
 /// Runs one cargo profile command on a roadrunner runner, at the subject's head commit. A runner
@@ -775,7 +773,12 @@ impl Verifier {
         let mut out = Vec::new();
         for cmd in &profile.commands {
             let driver: Box<dyn Driver> = match cmd {
-                ProfileCommand::Cargo(args) if self.remote.is_some() && is_remote_cargo(args) => {
+                ProfileCommand::Cargo(args)
+                    if self
+                        .remote
+                        .as_ref()
+                        .is_some_and(|r| is_remote_cargo(r.executor(), args)) =>
+                {
                     Box::new(RemoteCargoDriver::new(args.clone(), self.remote.clone()))
                 }
                 ProfileCommand::Cargo(args) if args.starts_with("fmt ") => Box::new(CargoFmtDriver),
@@ -1062,10 +1065,17 @@ mod tests {
 
         #[test]
         fn only_runner_safe_cargo_commands_route_remote() {
-            assert!(is_remote_cargo("fmt --all -- --check"));
-            assert!(is_remote_cargo("clippy --workspace"));
-            assert!(!is_remote_cargo("package --allow-dirty"));
-            assert!(!is_remote_cargo(""));
+            use caretaker_runner::RemoteExecutor;
+            assert!(is_remote_cargo(RemoteExecutor::Oci, "fmt --all -- --check"));
+            assert!(is_remote_cargo(RemoteExecutor::Oci, "clippy --workspace"));
+            assert!(!is_remote_cargo(RemoteExecutor::Oci, "build"));
+            assert!(is_remote_cargo(RemoteExecutor::Microvm, "check --locked"));
+            assert!(is_remote_cargo(RemoteExecutor::Microvm, "test --workspace"));
+            assert!(is_remote_cargo(RemoteExecutor::Microvm, "build --release"));
+            assert!(!is_remote_cargo(RemoteExecutor::Microvm, "fmt --all"));
+            assert!(!is_remote_cargo(RemoteExecutor::Microvm, "clippy --workspace"));
+            assert!(!is_remote_cargo(RemoteExecutor::Oci, "package --allow-dirty"));
+            assert!(!is_remote_cargo(RemoteExecutor::Oci, ""));
         }
 
         #[tokio::test]
