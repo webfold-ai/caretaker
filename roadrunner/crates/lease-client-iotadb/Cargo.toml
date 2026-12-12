@@ -1,0 +1,27 @@
+[package]
+name = "lease-client-iotadb"
+description = "A runner_core::LeaseClient backed by iotadb's real Temporal-equivalent workflow engine (src/workflow, exposed over src/resp.rs's WF* commands) -- one CI job is one Workflow scheduling one Activity; the engine's own poll_activity_task/respond_activity_task_completed are the atomic claim arbiter, so there is no client-side lease TTL/renewal to get right. No redis crate: this crate hand-rolls the (small, well-specified) RESP2 wire encoding directly, matching iotadb's own test suite."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "lease_client_iotadb"
+
+[dependencies]
+runner-core = { workspace = true }
+runner-protocol = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+serde = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+# Test-only: a real iotadb RESP server for the round-trip tests. Not linked into consumers.
+iotadb = { git = "https://github.com/webfold-ai/iotadb", rev = "6849fad7520d45ee343c3a1663978ed2018e0a0e" }
+tokio = { workspace = true, features = ["test-util"] }
