@@ -17,6 +17,9 @@
 //!   for it: run it alongside the repo's existing `cargo fmt`/`clippy`/
 //!   `test` steps (which still print full compiler output on failure)
 //!   to get a caretaker-native, digest-backed evidence record on top.
+//! - `model-check` — the everystate model-check gate over caretaker's own state
+//!   machines: emits the TLA+ spec from the same model the diagrams render, checks it with
+//!   everystate (one check per child process), writes a receipt; non-zero exit on any violation.
 //! - `bump` — conventional-commit semver bump: plan, or apply (Cargo.toml, lockfile, changelog, tag).
 //! - `drift` — fleet drift audit with a baseline ratchet.
 //! - `plan` — dependency-update plan for a checkout (crates.io, or an offline `--versions-file`).
@@ -27,6 +30,7 @@
 //!   `remediate_cmd.rs`.
 
 mod ml_cmd;
+mod model_check_cmd;
 mod qa_cmd;
 mod remediate_cmd;
 
@@ -128,6 +132,26 @@ enum Cmd {
     /// pre-registered drift threshold (0.25), the profile's recorded history and the 2 % default.
     /// Findings are caretaker review findings.
     WebfoldMl(ml_cmd::WebfoldMlArgs),
+    /// The everystate model-check gate over caretaker's own state machines (Orca item 129).
+    ///
+    /// Emits the TLA+ module and TLC config for every machine in
+    /// `caretaker_verification::model_diagram` (verify-gate evidence lifecycle, merge-candidate
+    /// lifecycle, the shared remediation lifecycle) from the same model the Mermaid/dot diagrams
+    /// render — ONE source of truth — then checks it with the everystate model checker (one
+    /// check per child process) and writes a receipt naming what was checked and the verdict.
+    /// A violation or a check error is a non-zero exit, never a prose warning. `--spec` checks
+    /// an external module instead (mutation testing, third-party specs).
+    ModelCheck(model_check_cmd::ModelCheckArgs),
+    /// Hidden child of `model-check`: run ONE everystate check in this process (everystate
+    /// allows one check per process) and exit with its exit code.
+    #[command(hide = true, name = "__model-check-run")]
+    ModelCheckRun {
+        /// The TLA+ module to check.
+        spec: std::path::PathBuf,
+        /// Explicit config when the module's `<Name>.cfg` is not beside it.
+        #[arg(long = "config")]
+        config: Option<std::path::PathBuf>,
+    },
     /// Run a verification profile against a local checkout — standalone,
     /// no daemon required. Exits non-zero if any step fails.
     Verify {
@@ -359,6 +383,8 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Cmd::ModelCheck(a) => model_check_cmd::run(a),
+        Cmd::ModelCheckRun { spec, config } => model_check_cmd::run_child(&spec, config.as_deref()),
         Cmd::Verify {
             workdir,
             profile,

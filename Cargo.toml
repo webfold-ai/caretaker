@@ -120,6 +120,15 @@ jsonwebtoken = "9"
 duct = "0.13"
 wait-timeout = "0.2"
 
+# everystate: the TLA+ model checker behind `caretakerctl model_check` (MIT, mattzcarey/everystate).
+# crates.io semver, never a commit pin. Its lib API allows ONE check per process (the string table
+# order is inherited by the next check), so every check runs in its own child process — see
+# caretaker-verification/src/model_diagram/check.rs.
+everystate = "0.4.9"
+# hegeltest: Hypothesis-style property testing (MIT, hegeldev/hegel). Dev-dependency only; the lib
+# is named `hegel`, so tests `use hegel::…`.
+hegeltest = "0.54"
+
 clap = { version = "4", features = ["derive", "string", "unicode", "env"] }
 
 # Cargo reads patches from the consuming root. Select the checked Webfold

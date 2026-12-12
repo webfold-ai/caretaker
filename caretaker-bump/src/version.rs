@@ -188,3 +188,90 @@ mod tests {
         assert_eq!(BumpKind::None.merge(BumpKind::None), BumpKind::None);
     }
 }
+
+/// Hegel property tests over semver monotonicity (Orca item 129): no sequence of bumps ever
+/// decreases a version, higher bump kinds dominate, and merges never lose impact.
+#[cfg(test)]
+mod hegel_properties {
+    use hegel::generators as gs;
+    use hegel::prelude::*;
+
+    use super::{BumpKind, SemVer};
+
+    fn draw_version(tc: &TestCase) -> SemVer {
+        SemVer {
+            major: tc.draw(gs::integers::<u64>().max_value(4)),
+            minor: tc.draw(gs::integers::<u64>().max_value(8)),
+            patch: tc.draw(gs::integers::<u64>().max_value(8)),
+        }
+    }
+
+    fn draw_kind(tc: &TestCase) -> BumpKind {
+        tc.draw(gs::sampled_from(&[
+            BumpKind::None,
+            BumpKind::Patch,
+            BumpKind::Minor,
+            BumpKind::Major,
+        ]))
+    }
+
+    /// Law: applying any drawn sequence of bumps never decreases the version — a `None` bump is
+    /// the one no-op (it leaves the version exactly where it was), every other kind increases it.
+    #[hegel::test]
+    fn bumps_never_decrease_the_version(tc: TestCase) {
+        let mut current = draw_version(&tc);
+        let steps = tc.draw(gs::integers::<usize>().max_value(6));
+        for _ in 0..=steps {
+            let kind = draw_kind(&tc);
+            let next = current.bump(kind);
+            if kind == BumpKind::None {
+                assert_eq!(next, current, "a None bump changed the version");
+            } else {
+                assert!(
+                    next > current,
+                    "bumping {current} by {kind:?} produced {next}, which is not greater"
+                );
+            }
+            current = next;
+        }
+    }
+
+    /// Law: for any drawn version, the bump kinds are strictly ordered in effect.
+    #[hegel::test]
+    fn higher_bump_kinds_dominate(tc: TestCase) {
+        let version = draw_version(&tc);
+        let patch = version.bump(BumpKind::Patch);
+        let minor = version.bump(BumpKind::Minor);
+        let major = version.bump(BumpKind::Major);
+        assert!(patch > version);
+        assert!(
+            minor > patch,
+            "{version}: minor bump {minor} not above patch bump {patch}"
+        );
+        assert!(
+            major > minor,
+            "{version}: major bump {major} not above minor bump {minor}"
+        );
+    }
+
+    /// Law: merging two bump kinds keeps at least the higher one's impact, in either order.
+    #[hegel::test]
+    fn merge_keeps_the_higher_impact(tc: TestCase) {
+        let first = draw_kind(&tc);
+        let second = draw_kind(&tc);
+        let rank = |kind: BumpKind| match kind {
+            BumpKind::None => 0,
+            BumpKind::Patch => 1,
+            BumpKind::Minor => 2,
+            BumpKind::Major => 3,
+        };
+        let higher = rank(first).max(rank(second));
+        let left = first.merge(second);
+        let right = second.merge(first);
+        assert_eq!(left, right, "merge is not commutative: {first:?} with {second:?}");
+        assert!(
+            rank(left) >= higher,
+            "merge lost impact: {first:?} with {second:?} gave {left:?}"
+        );
+    }
+}

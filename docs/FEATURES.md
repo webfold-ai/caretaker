@@ -25,7 +25,7 @@ change will take effect anywhere.
 | `caretaker-pins` | `caretaker-datasource` | moves every stale `git` dependency pin to what its remote offers, aligns duplicates, refreshes the lock (`check`, `apply`, `sync`) | `fleet-update.sh` stage 1–2 (daily CronJob) |
 | `caretaker-toolchain` | `caretaker-datasource` | makes every compiler pin agree (`rust-toolchain.toml`, Dockerfile, `flake.nix`, workflows) and raises MSRV to what the graph needs | `fleet-update.sh` stage 3 |
 | `caretakers-bump` | `caretaker-bump` | conventional commits → semver bump + `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` + tag (`plan`, `apply`, `tag`) | `fleet-update.sh` stage 4; `semver.yml` gate; `release-on-main.yml` in the crates |
-| `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain`, the `webfold-ml` model/dataset gate, and the remediation libraries `bump`, `drift`, `plan`, `merge` (each with `--dry-run`; see below) | a person, `caretakerctl verify` in CI profiles, and the `webfold-ml` gate on a PR |
+| `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain`, the `webfold-ml` model/dataset gate, the `model-check` everystate gate (see below), and the remediation libraries `bump`, `drift`, `plan`, `merge` (each with `--dry-run`; see below) | a person, `caretakerctl verify` in CI profiles, the `webfold-ml` gate on a PR, and the `model-check` job in `ci.yml` |
 | `caretaker-gate` | `caretaker-gates` | one mechanical gate, run standalone (`build-box`, `profile`) | `caretakerctl verify`, the box |
 | `cargo-slot` | `caretaker-gates` | the build lane: resource gate (disk, memory, swap churn, swap headroom), one flock slot, capped systemd scope; exit 75 = could not start | workers, the box; see the build-slot practice |
 | `spbench` | `caretaker-spbench` | benchmark runner and statistics for wall-clock runs of external commands | a person / `caretaker-harness` |
@@ -59,6 +59,25 @@ revisions of one checkout (`--repo`/`--base`/`--head`). `README.md` has the shor
 
 Adding iotadb as a dependency raised the workspace MSRV to 1.94 (its `aim-core` needs it); the
 toolchain pin is 1.99.
+
+### `caretakerctl model-check` (everystate)
+
+The model-check gate (Orca item 129), in `caretaker-verification/src/model_diagram` and called from
+`caretakerctl/src/model_check_cmd.rs`. Caretaker's own state machines — the verify-gate evidence
+lifecycle (`EvidenceStatus`), the merge-candidate lifecycle (`CandidateState`) and the shared
+remediation lifecycle of `bump|drift|plan|merge` — are declared once as Rust data. From that one model
+the module renders Mermaid `stateDiagram-v2` (emission conventions lifted from
+its-brilliant/tla-diagram, Apache-2.0 — see NOTICE), Graphviz dot, and a TLA+ module + TLC config;
+`caretakerctl model-check` feeds the spec to the **everystate** model checker (MIT, crates.io semver,
+never a commit pin) and writes a receipt naming what was checked and the verdict. A violation or a
+check error is a non-zero exit, never a prose warning. everystate allows one check per process, so
+each machine is checked by a child process of the same binary (the hidden `__model-check-run`
+subcommand). `--emit-only` writes the projections without checking (the CI dry-run face); `--spec`
+checks an external module, which is the mutation-testing face. The projections are pure functions of
+the model: two runs are byte-identical, receipts included (no timestamps). Hegel-style property tests
+(the `hegeltest` crate, MIT) walk the machines' invariants in `caretaker-verification` and the
+changelog guard's skip rules and semver monotonicity in `caretaker-bump`; they are unit tests, so
+CI's `--lib` run executes them. CI runs the gate itself as the `model-check` job in `ci.yml`.
 
 ### Evidence signing key (`caretakers-bump`, `caretakerctl bump`)
 

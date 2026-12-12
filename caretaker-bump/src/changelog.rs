@@ -253,3 +253,115 @@ mod tests {
         assert!(section.contains("(**BREAKING**)"));
     }
 }
+
+/// Hegel property tests over the guard's skip rules (Orca item 129): whatever is drawn, the
+/// guard never duplicates a version section, keeps an existing hand-written section intact, and
+/// always leaves a parseable changelog with the header first.
+#[cfg(test)]
+mod hegel_properties {
+    use hegel::generators as gs;
+    use hegel::prelude::*;
+
+    /// A drawn changelog section for a version, in the shape the bump writes.
+    fn section_for(version: &str) -> String {
+        format!("## [{version}] - 2026-12-12\n\n### Added\n\n- property section for {version}\n")
+    }
+
+    /// Draw an existing changelog: header maybe, the target version's section maybe, and a few
+    /// other version sections.
+    fn draw_existing_changelog(tc: &TestCase, version: &str) -> (String, bool) {
+        let has_header = tc.draw(gs::booleans());
+        let present = tc.draw(gs::booleans());
+        let other_count = tc.draw(gs::integers::<usize>().max_value(2));
+        let mut contents = String::new();
+        if has_header {
+            contents.push_str("# Changelog\n\nAll notable changes are documented in this file.\n\n");
+        }
+        for _ in 0..other_count {
+            let other = format!(
+                "{}.{}.{}",
+                tc.draw(gs::integers::<u64>().max_value(9)),
+                tc.draw(gs::integers::<u64>().max_value(9)),
+                tc.draw(gs::integers::<u64>().max_value(9))
+            );
+            // Another section with the same version would make "present" ambiguous: draw again.
+            tc.assume(other != version);
+            contents.push_str(&section_for(&other));
+        }
+        if present {
+            contents.push_str(&section_for(version));
+        }
+        (contents, present)
+    }
+
+    #[hegel::test]
+    fn the_guard_never_duplicates_a_version_section(tc: TestCase) {
+        let version = format!(
+            "{}.{}.{}",
+            tc.draw(gs::integers::<u64>().max_value(9)),
+            tc.draw(gs::integers::<u64>().max_value(9)),
+            tc.draw(gs::integers::<u64>().max_value(9))
+        );
+        let (contents, present) = draw_existing_changelog(&tc, &version);
+        let outcome = super::prepend_to_changelog_file(&contents, &section_for(&version));
+
+        // The version appears exactly once in the output, whatever was drawn.
+        let headings: Vec<&str> = outcome
+            .contents
+            .lines()
+            .filter_map(super::heading_version)
+            .collect();
+        assert_eq!(
+            headings.iter().filter(|h| **h == version).count(),
+            1,
+            "version {version} duplicated; headings were {headings:?}"
+        );
+        // kept_existing iff the section was already there, and then the file is untouched.
+        assert_eq!(
+            outcome.kept_existing.as_deref(),
+            present.then_some(version.as_str())
+        );
+        if present {
+            assert_eq!(
+                outcome.contents, contents,
+                "an existing section must be kept verbatim"
+            );
+        } else {
+            assert_ne!(outcome.contents, contents, "an absent section must be added");
+        }
+    }
+
+    #[hegel::test]
+    fn the_guard_always_leaves_a_header_and_the_new_section_first(tc: TestCase) {
+        let version = format!(
+            "{}.{}.{}",
+            tc.draw(gs::integers::<u64>().max_value(9)),
+            tc.draw(gs::integers::<u64>().max_value(9)),
+            tc.draw(gs::integers::<u64>().max_value(9))
+        );
+        let (contents, present) = draw_existing_changelog(&tc, &version);
+        let outcome = super::prepend_to_changelog_file(&contents, &section_for(&version));
+
+        // The file opens with a level-1 changelog header whenever a section was added. When an
+        // existing section was kept, the file is returned verbatim — even without a header.
+        if !present {
+            let first_line = outcome.contents.lines().next().unwrap_or("");
+            assert!(
+                first_line.starts_with("# "),
+                "output does not open with a header: {first_line:?}"
+            );
+            let lines: Vec<&str> = outcome.contents.lines().collect();
+            let header_at = lines
+                .iter()
+                .position(|l| l.starts_with("# "))
+                .expect("header found above");
+            assert!(
+                lines[header_at + 1..]
+                    .iter()
+                    .any(|l| l.contains(&format!("## [{version}]"))),
+                "the new section is not after the header: {:?}",
+                &lines[header_at..header_at + 4]
+            );
+        }
+    }
+}

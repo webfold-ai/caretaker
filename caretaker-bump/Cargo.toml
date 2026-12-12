@@ -34,3 +34,5 @@ hex = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+# Hegel property tests over the changelog guard's skip rules and semver monotonicity.
+hegeltest = { workspace = true }
