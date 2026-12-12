@@ -18,7 +18,7 @@ The registry (`freighter/`) is versioned separately (2.0.1). No speed or quality
 
 | Part | Crates | What it does |
 | --- | --- | --- |
-| Review | `caretaker-review`, `caretaker-reviewd` | Diff-pinned review: findings tied to changed lines, an optional model pass through an OpenAI-compatible gateway (suggestions, never proof). Review stamps (who approved what) are recorded as evidence and rank reviewers for routing; they never satisfy a required review. |
+| Review | `caretaker-review`, `caretaker-reviewd` | Diff-pinned review: findings tied to changed lines, an optional model pass through an OpenAI-compatible gateway (suggestions, never proof). Review stamps (who approved what) have a record type that becomes Neutral evidence, and a ranking function for review routing; nothing produces or consumes them yet, and they can never satisfy a required review. |
 | Bump | `caretaker-bump`, `caretaker-datasource` | Conventional commits to a semver bump, `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` and a tag; git pins and toolchain pins moved to what their remotes offer (`caretaker-pins`, `caretaker-toolchain`). |
 | Drift | `caretaker-drift` | Fleet audit: retired names, README identity, vendored copies, escaping path dependencies, missing licence or security policy. |
 | Planner | `caretaker-planner` | Turns observed dependencies and data sources into versioned, explainable update plans. |
@@ -61,14 +61,15 @@ the owner's identity, which agents working on the owner's behalf also commit und
 - **The agent rules are in the repository.** `AGENTS.md` is the single rule file for every agent working here: the
   workspace conventions, the verification table and the mechanical gates (`AGENTS.md`, "Verification" and
   "Mechanical gates"), and the floor on merge authority: "Do not give AI agents merge authority. Propose; human
-  approves; daemon merges." (`AGENTS.md:88`).
+  approves; daemon merges." (`AGENTS.md`, "Anti-patterns").
 - **Work runs under telos.** Each agent task runs inside telos, the owner's agent harness: a per-task constraint list
   compiled from `AGENTS.md` and the task, tool calls checked against it before they run, and verification steps run
   after each change. The harness state lives outside this repository. Inside it, telos appears as an optional policy
   dependency of the daemon (`caretakerd/Cargo.toml:16`, `telos-review`; used at `caretakerd/src/main.rs:448-472`
   to gate publishing review comments), as the governance hook of the baseline authorizer
   (`caretaker-policy/src/baseline.rs:10-26`: `telos gate caretaker.baseline <payload>`, fail closed), and as a pinned
-  git dependency (`Cargo.toml:135-138`).
+  git dependency by tag (`Cargo.toml`: `telos-policy` in `[workspace.dependencies]`, and the `smartstring` adapter from the
+  telos repository in `[patch.crates-io]`).
 - **Review is independent.** Changes are reviewed by agents other than their authors in fresh context, by the
   elephant/goldfish loop that `docs/practices/goldfish-review-loop.md` describes and `caretaker-gates/src/review_loop.rs`
   checks, before the owner decides.
