@@ -1,0 +1,12 @@
+saga
+Copyright 2026 The saga authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Dependencies are used under their own licences; run `cargo deny check licenses`
+for the resolved list. No third-party source files are vendored in this repository
+(see ATTRIBUTION.md).
+
+"Ansible", "Cozystack", "Talos", "Proxmox", "OpenTofu" and other product names are
+trademarks of their owners and are used only to describe compatibility or the
+systems this software drives. saga is not affiliated with or endorsed by them.

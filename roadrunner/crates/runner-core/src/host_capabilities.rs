@@ -32,7 +32,10 @@ mod tests {
         let caps = probe("runner-1".to_string(), vec!["oci".to_string()]);
         assert_eq!(caps.runner_id, "runner-1");
         assert_eq!(caps.executors, vec!["oci".to_string()]);
-        assert!(caps.cpu_cores > 0, "a real host always has at least one CPU");
+        assert!(
+            caps.cpu_cores > 0,
+            "a real host always has at least one CPU"
+        );
         assert!(!caps.os.is_empty());
         assert!(!caps.arch.is_empty());
     }

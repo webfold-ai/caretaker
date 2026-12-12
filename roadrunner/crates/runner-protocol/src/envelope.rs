@@ -78,7 +78,10 @@ mod tests {
     #[test]
     fn a_correctly_signed_envelope_verifies() {
         let envelope = sign(
-            Payload { job_id: "j1".to_string(), attempt: 1 },
+            Payload {
+                job_id: "j1".to_string(),
+                attempt: 1,
+            },
             KEY,
         )
         .expect("signing must succeed");
@@ -88,7 +91,10 @@ mod tests {
     #[test]
     fn a_tampered_payload_fails_verification() {
         let mut envelope = sign(
-            Payload { job_id: "j1".to_string(), attempt: 1 },
+            Payload {
+                job_id: "j1".to_string(),
+                attempt: 1,
+            },
             KEY,
         )
         .expect("signing must succeed");
@@ -100,7 +106,10 @@ mod tests {
     #[test]
     fn the_wrong_key_fails_verification() {
         let envelope = sign(
-            Payload { job_id: "j1".to_string(), attempt: 1 },
+            Payload {
+                job_id: "j1".to_string(),
+                attempt: 1,
+            },
             KEY,
         )
         .expect("signing must succeed");
@@ -111,15 +120,24 @@ mod tests {
 
     #[test]
     fn an_empty_key_is_rejected_outright() {
-        let err = sign(Payload { job_id: "j1".to_string(), attempt: 1 }, b"")
-            .expect_err("empty key must be rejected");
+        let err = sign(
+            Payload {
+                job_id: "j1".to_string(),
+                attempt: 1,
+            },
+            b"",
+        )
+        .expect_err("empty key must be rejected");
         assert!(matches!(err, EnvelopeError::EmptyKey));
     }
 
     #[test]
     fn a_garbled_signature_hex_fails_verification_not_a_panic() {
         let mut envelope = sign(
-            Payload { job_id: "j1".to_string(), attempt: 1 },
+            Payload {
+                job_id: "j1".to_string(),
+                attempt: 1,
+            },
             KEY,
         )
         .expect("signing must succeed");

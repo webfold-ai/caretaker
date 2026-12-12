@@ -54,13 +54,22 @@ pub async fn run_streaming(
 
     match timeout {
         Some(d) => match tokio::time::timeout(d, drain).await {
-            Ok(status) => Ok(Exit { code: status?.code(), timed_out: false }),
+            Ok(status) => Ok(Exit {
+                code: status?.code(),
+                timed_out: false,
+            }),
             Err(_) => {
                 let _ = child.kill().await;
-                Ok(Exit { code: None, timed_out: true })
+                Ok(Exit {
+                    code: None,
+                    timed_out: true,
+                })
             }
         },
-        None => Ok(Exit { code: drain.await?.code(), timed_out: false }),
+        None => Ok(Exit {
+            code: drain.await?.code(),
+            timed_out: false,
+        }),
     }
 }
 
@@ -75,7 +84,10 @@ mod tests {
 
     impl EventSink for Collect {
         fn emit_line(&self, stream: OutputStream, line: &str) {
-            self.0.lock().expect("lock").push((stream, line.to_string()));
+            self.0
+                .lock()
+                .expect("lock")
+                .push((stream, line.to_string()));
         }
         fn emit_progress(&self, _message: &str) {}
     }
@@ -89,8 +101,16 @@ mod tests {
     #[tokio::test]
     async fn streams_both_streams_and_reports_the_exit_code() {
         let sink = Collect::default();
-        let exit = run_streaming(sh("echo out; echo err >&2; exit 3"), &sink, None).await.expect("run");
-        assert_eq!(exit, Exit { code: Some(3), timed_out: false });
+        let exit = run_streaming(sh("echo out; echo err >&2; exit 3"), &sink, None)
+            .await
+            .expect("run");
+        assert_eq!(
+            exit,
+            Exit {
+                code: Some(3),
+                timed_out: false
+            }
+        );
         let lines = sink.0.lock().expect("lock").clone();
         assert!(lines.contains(&(OutputStream::Stdout, "out".to_string())));
         assert!(lines.contains(&(OutputStream::Stderr, "err".to_string())));
@@ -99,16 +119,25 @@ mod tests {
     #[tokio::test]
     async fn a_hung_child_is_killed_on_timeout() {
         let started = std::time::Instant::now();
-        let exit = run_streaming(sh("sleep 30"), &crate::NullEventSink, Some(Duration::from_millis(200)))
-            .await
-            .expect("run");
+        let exit = run_streaming(
+            sh("sleep 30"),
+            &crate::NullEventSink,
+            Some(Duration::from_millis(200)),
+        )
+        .await
+        .expect("run");
         assert!(exit.timed_out);
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test]
     async fn a_missing_binary_is_an_error_not_a_hang() {
-        let r = run_streaming(Command::new("definitely-not-a-binary-xyz"), &crate::NullEventSink, None).await;
+        let r = run_streaming(
+            Command::new("definitely-not-a-binary-xyz"),
+            &crate::NullEventSink,
+            None,
+        )
+        .await;
         assert!(r.is_err());
     }
 }

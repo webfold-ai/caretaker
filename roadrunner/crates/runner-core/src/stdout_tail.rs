@@ -17,7 +17,10 @@ pub struct StdoutTail {
 impl StdoutTail {
     #[must_use]
     pub fn new(max_bytes: usize) -> Self {
-        Self { max_bytes, state: Mutex::new((VecDeque::new(), 0)) }
+        Self {
+            max_bytes,
+            state: Mutex::new((VecDeque::new(), 0)),
+        }
     }
 
     /// The kept stdout, or `None` when nothing was printed.
@@ -26,7 +29,12 @@ impl StdoutTail {
         if g.0.is_empty() {
             return None;
         }
-        Some(g.0.iter().map(String::as_str).collect::<Vec<_>>().join("\n"))
+        Some(
+            g.0.iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
     }
 }
 

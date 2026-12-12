@@ -29,7 +29,9 @@ pub async fn probe(target: &str) -> Result<(), String> {
     let mut b = [0u8; 1];
     match tokio::time::timeout(Duration::from_millis(400), s.read(&mut b)).await {
         Err(_) => Ok(()),
-        Ok(Ok(0)) => Err(format!("caretaker upstream behind {target} is down (connection closed at once)")),
+        Ok(Ok(0)) => Err(format!(
+            "caretaker upstream behind {target} is down (connection closed at once)"
+        )),
         Ok(Ok(_)) => Ok(()),
         Ok(Err(e)) => Err(format!("caretaker bridge {target}: {e}")),
     }
@@ -62,7 +64,10 @@ mod tests {
 
     #[test]
     fn socket_name_follows_firecrackers_convention() {
-        assert_eq!(bridge_socket_path(Path::new("/r/j/v.sock"), 5253), PathBuf::from("/r/j/v.sock_5253"));
+        assert_eq!(
+            bridge_socket_path(Path::new("/r/j/v.sock"), 5253),
+            PathBuf::from("/r/j/v.sock_5253")
+        );
     }
 
     #[tokio::test]
@@ -102,7 +107,10 @@ mod tests {
         }
         let mut g = UnixStream::connect(&uds).await.unwrap();
         let mut b = [0u8; 1];
-        let n = tokio::time::timeout(Duration::from_secs(3), g.read(&mut b)).await.expect("closed, not hung").unwrap();
+        let n = tokio::time::timeout(Duration::from_secs(3), g.read(&mut b))
+            .await
+            .expect("closed, not hung")
+            .unwrap();
         assert_eq!(n, 0, "guest connection is dropped, nothing is relayed");
         assert!(probe("127.0.0.1:1").await.is_err());
         let _ = std::fs::remove_dir_all(&dir);

@@ -38,7 +38,10 @@ pub enum RespError {
     Io(#[from] std::io::Error),
     /// The host did not accept a connection within the bound: refuse with the address and the wait, never hang.
     #[error("iotadb at {addr} unreachable: no connection within {after:?}")]
-    ConnectTimeout { addr: String, after: std::time::Duration },
+    ConnectTimeout {
+        addr: String,
+        after: std::time::Duration,
+    },
     /// The connect attempt itself failed (refused, no route, DNS): the address and the OS reason.
     #[error("iotadb at {addr} unreachable: {reason}")]
     Unreachable { addr: String, reason: String },
@@ -68,16 +71,28 @@ impl RespConnection {
     pub async fn connect(addr: &str) -> Result<Self, RespError> {
         let stream = TcpStream::connect(addr).await?;
         let (read_half, writer) = stream.into_split();
-        Ok(Self { reader: BufReader::new(read_half), writer })
+        Ok(Self {
+            reader: BufReader::new(read_half),
+            writer,
+        })
     }
 
     /// Connect, but give up after `timeout` with [`RespError::ConnectTimeout`] (or [`RespError::Unreachable`] when the
     /// attempt fails sooner). A plain `TcpStream::connect` to an unroutable host waits for the OS SYN timeout (minutes);
     /// the admission path must refuse with a named reason instead.
-    pub async fn connect_bounded(addr: &str, timeout: std::time::Duration) -> Result<Self, RespError> {
+    pub async fn connect_bounded(
+        addr: &str,
+        timeout: std::time::Duration,
+    ) -> Result<Self, RespError> {
         match tokio::time::timeout(timeout, Self::connect(addr)).await {
-            Err(_) => Err(RespError::ConnectTimeout { addr: addr.to_owned(), after: timeout }),
-            Ok(Err(RespError::Io(e))) => Err(RespError::Unreachable { addr: addr.to_owned(), reason: e.to_string() }),
+            Err(_) => Err(RespError::ConnectTimeout {
+                addr: addr.to_owned(),
+                after: timeout,
+            }),
+            Ok(Err(RespError::Io(e))) => Err(RespError::Unreachable {
+                addr: addr.to_owned(),
+                reason: e.to_string(),
+            }),
             Ok(other) => other,
         }
     }
@@ -86,12 +101,18 @@ impl RespConnection {
     /// hears from a new RESP connection). A refused key is `RespError::AuthRejected`, never a silent unauthenticated
     /// connection. With no key nothing is sent; a server that demands one then answers `-NOAUTH` to the first
     /// command, which [`Self::command`] reports as `RespError::AuthRequired`.
-    pub async fn connect_with_key(addr: &str, key: Option<&str>, timeout: std::time::Duration) -> Result<Self, RespError> {
+    pub async fn connect_with_key(
+        addr: &str,
+        key: Option<&str>,
+        timeout: std::time::Duration,
+    ) -> Result<Self, RespError> {
         let mut conn = Self::connect_bounded(addr, timeout).await?;
         if let Some(key) = key {
             match conn.command(&[b"AUTH", key.as_bytes()], timeout).await {
                 Ok(_) => {}
-                Err(RespError::Server(msg) | RespError::AuthRequired(msg)) => return Err(RespError::AuthRejected(msg)),
+                Err(RespError::Server(msg) | RespError::AuthRequired(msg)) => {
+                    return Err(RespError::AuthRejected(msg))
+                }
                 Err(other) => return Err(other),
             }
         }
@@ -106,7 +127,11 @@ impl RespConnection {
     /// `Ok(RespReply::Error(_))` for the caller to separately remember to check — a command
     /// method that can return `Ok` for a server-reported failure is exactly the shape of bug this
     /// avoids: every call site's `match` on success shapes only needs to handle actual successes.
-    pub async fn command(&mut self, args: &[&[u8]], timeout: std::time::Duration) -> Result<RespReply, RespError> {
+    pub async fn command(
+        &mut self,
+        args: &[&[u8]],
+        timeout: std::time::Duration,
+    ) -> Result<RespReply, RespError> {
         self.write_command(args).await?;
         let reply = tokio::time::timeout(timeout, self.read_reply())
             .await
@@ -143,7 +168,8 @@ impl RespConnection {
         if len < 0 {
             return Ok(None);
         }
-        let len = usize::try_from(len).map_err(|_| RespError::Protocol(format!("bulk length out of range: {len}")))?;
+        let len = usize::try_from(len)
+            .map_err(|_| RespError::Protocol(format!("bulk length out of range: {len}")))?;
         let mut buf = vec![0u8; len];
         self.reader.read_exact(&mut buf).await?;
         let mut crlf = [0u8; 2];
@@ -159,7 +185,9 @@ impl RespConnection {
             '-' => Ok(RespScalar::Error(rest.to_string())),
             ':' => Ok(RespScalar::Integer(parse_int(rest)?)),
             '$' => Ok(RespScalar::Bulk(self.read_bulk(parse_int(rest)?).await?)),
-            other => Err(RespError::Protocol(format!("expected a scalar reply, got tag {other:?}"))),
+            other => Err(RespError::Protocol(format!(
+                "expected a scalar reply, got tag {other:?}"
+            ))),
         }
     }
 
@@ -176,7 +204,9 @@ impl RespConnection {
                 if len < 0 {
                     return Ok(RespReply::Array(None));
                 }
-                let len = usize::try_from(len).map_err(|_| RespError::Protocol(format!("array length out of range: {len}")))?;
+                let len = usize::try_from(len).map_err(|_| {
+                    RespError::Protocol(format!("array length out of range: {len}"))
+                })?;
                 let mut items = Vec::with_capacity(len);
                 for _ in 0..len {
                     items.push(self.read_scalar().await?);
@@ -190,12 +220,15 @@ impl RespConnection {
 
 fn split_tag(line: &str) -> Result<(char, &str), RespError> {
     let mut chars = line.chars();
-    let tag = chars.next().ok_or_else(|| RespError::Protocol("empty reply line".to_string()))?;
+    let tag = chars
+        .next()
+        .ok_or_else(|| RespError::Protocol("empty reply line".to_string()))?;
     Ok((tag, chars.as_str()))
 }
 
 fn parse_int(s: &str) -> Result<i64, RespError> {
-    s.parse().map_err(|_| RespError::Protocol(format!("expected an integer, got {s:?}")))
+    s.parse()
+        .map_err(|_| RespError::Protocol(format!("expected an integer, got {s:?}")))
 }
 
 #[cfg(test)]
@@ -223,7 +256,10 @@ mod tests {
     async fn decodes_a_simple_string_reply() {
         let addr = spawn_fixed_reply_server(b"+OK\r\n").await;
         let mut conn = RespConnection::connect(&addr).await.expect("connect");
-        let reply = conn.command(&[b"PING"], std::time::Duration::from_secs(1)).await.expect("command");
+        let reply = conn
+            .command(&[b"PING"], std::time::Duration::from_secs(1))
+            .await
+            .expect("command");
         assert_eq!(reply, RespReply::Simple("OK".to_string()));
     }
 
@@ -231,7 +267,10 @@ mod tests {
     async fn a_server_error_reply_becomes_an_err_not_an_ok_of_an_error_variant() {
         let addr = spawn_fixed_reply_server(b"-ERR bad thing\r\n").await;
         let mut conn = RespConnection::connect(&addr).await.expect("connect");
-        let err = conn.command(&[b"BOGUS"], std::time::Duration::from_secs(1)).await.expect_err("must be Err");
+        let err = conn
+            .command(&[b"BOGUS"], std::time::Duration::from_secs(1))
+            .await
+            .expect_err("must be Err");
         assert!(matches!(err, RespError::Server(msg) if msg == "ERR bad thing"));
     }
 
@@ -239,7 +278,10 @@ mod tests {
     async fn decodes_an_integer_reply() {
         let addr = spawn_fixed_reply_server(b":42\r\n").await;
         let mut conn = RespConnection::connect(&addr).await.expect("connect");
-        let reply = conn.command(&[b"LLEN", b"k"], std::time::Duration::from_secs(1)).await.expect("command");
+        let reply = conn
+            .command(&[b"LLEN", b"k"], std::time::Duration::from_secs(1))
+            .await
+            .expect("command");
         assert_eq!(reply, RespReply::Integer(42));
     }
 
@@ -247,12 +289,18 @@ mod tests {
     async fn decodes_a_bulk_string_and_a_nil_bulk() {
         let addr = spawn_fixed_reply_server(b"$5\r\nhello\r\n").await;
         let mut conn = RespConnection::connect(&addr).await.expect("connect");
-        let reply = conn.command(&[b"GET", b"k"], std::time::Duration::from_secs(1)).await.expect("command");
+        let reply = conn
+            .command(&[b"GET", b"k"], std::time::Duration::from_secs(1))
+            .await
+            .expect("command");
         assert_eq!(reply, RespReply::Bulk(Some(b"hello".to_vec())));
 
         let addr = spawn_fixed_reply_server(b"$-1\r\n").await;
         let mut conn = RespConnection::connect(&addr).await.expect("connect");
-        let reply = conn.command(&[b"GET", b"missing"], std::time::Duration::from_secs(1)).await.expect("command");
+        let reply = conn
+            .command(&[b"GET", b"missing"], std::time::Duration::from_secs(1))
+            .await
+            .expect("command");
         assert_eq!(reply, RespReply::Bulk(None));
     }
 
@@ -260,15 +308,24 @@ mod tests {
     async fn decodes_an_array_of_bulk_strings_and_a_nil_array() {
         let addr = spawn_fixed_reply_server(b"*2\r\n$1\r\nk\r\n$1\r\nv\r\n").await;
         let mut conn = RespConnection::connect(&addr).await.expect("connect");
-        let reply = conn.command(&[b"BRPOP", b"k", b"1"], std::time::Duration::from_secs(1)).await.expect("command");
+        let reply = conn
+            .command(&[b"BRPOP", b"k", b"1"], std::time::Duration::from_secs(1))
+            .await
+            .expect("command");
         assert_eq!(
             reply,
-            RespReply::Array(Some(vec![RespScalar::Bulk(Some(b"k".to_vec())), RespScalar::Bulk(Some(b"v".to_vec()))]))
+            RespReply::Array(Some(vec![
+                RespScalar::Bulk(Some(b"k".to_vec())),
+                RespScalar::Bulk(Some(b"v".to_vec()))
+            ]))
         );
 
         let addr = spawn_fixed_reply_server(b"*-1\r\n").await;
         let mut conn = RespConnection::connect(&addr).await.expect("connect");
-        let reply = conn.command(&[b"BRPOP", b"k", b"1"], std::time::Duration::from_secs(1)).await.expect("command");
+        let reply = conn
+            .command(&[b"BRPOP", b"k", b"1"], std::time::Duration::from_secs(1))
+            .await
+            .expect("command");
         assert_eq!(reply, RespReply::Array(None));
     }
 
@@ -283,14 +340,19 @@ mod tests {
         });
         let mut conn = RespConnection::connect(&addr).await.expect("connect");
         let err = conn
-            .command(&[b"BRPOP", b"k", b"0"], std::time::Duration::from_millis(100))
+            .command(
+                &[b"BRPOP", b"k", b"0"],
+                std::time::Duration::from_millis(100),
+            )
             .await
             .expect_err("must time out, not hang forever");
         assert!(matches!(err, RespError::Timeout { .. }), "{err:?}");
     }
 
     /// A fake server that plays `replies` back, one per request, and records the raw requests it receives.
-    async fn spawn_script(replies: Vec<&'static [u8]>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+    async fn spawn_script(
+        replies: Vec<&'static [u8]>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr").to_string();
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -312,17 +374,24 @@ mod tests {
     #[tokio::test]
     async fn a_configured_key_is_sent_as_auth_before_anything_else() {
         let (addr, seen) = spawn_script(vec![b"+OK\r\n", b"+PONG\r\n"]).await;
-        let mut conn = RespConnection::connect_with_key(&addr, Some("tc_k"), T).await.expect("auth ok");
+        let mut conn = RespConnection::connect_with_key(&addr, Some("tc_k"), T)
+            .await
+            .expect("auth ok");
         conn.command(&[b"PING"], T).await.expect("ping");
         let seen = seen.lock().unwrap();
-        assert_eq!(seen[0], b"*2\r\n$4\r\nAUTH\r\n$4\r\ntc_k\r\n", "AUTH is the first thing on the wire");
+        assert_eq!(
+            seen[0], b"*2\r\n$4\r\nAUTH\r\n$4\r\ntc_k\r\n",
+            "AUTH is the first thing on the wire"
+        );
         assert_eq!(seen[1], b"*1\r\n$4\r\nPING\r\n");
     }
 
     #[tokio::test]
     async fn no_key_sends_no_auth() {
         let (addr, seen) = spawn_script(vec![b"+PONG\r\n"]).await;
-        let mut conn = RespConnection::connect_with_key(&addr, None, T).await.expect("connect");
+        let mut conn = RespConnection::connect_with_key(&addr, None, T)
+            .await
+            .expect("connect");
         conn.command(&[b"PING"], T).await.expect("ping");
         assert_eq!(seen.lock().unwrap()[0], b"*1\r\n$4\r\nPING\r\n");
     }
@@ -330,15 +399,26 @@ mod tests {
     #[tokio::test]
     async fn noauth_is_auth_required_naming_the_key_file_and_wrongpass_is_auth_rejected() {
         let (addr, _) = spawn_script(vec![b"-NOAUTH Authentication required.\r\n"]).await;
-        let mut conn = RespConnection::connect_with_key(&addr, None, T).await.expect("connect");
+        let mut conn = RespConnection::connect_with_key(&addr, None, T)
+            .await
+            .expect("connect");
         let err = conn.command(&[b"PING"], T).await.expect_err("must be Err");
         assert!(matches!(err, RespError::AuthRequired(_)), "{err:?}");
         assert!(err.to_string().contains("IOTADB_KEY_FILE"), "{err}");
 
-        let (addr, _) = spawn_script(vec![b"-WRONGPASS invalid username-password pair or user is disabled.\r\n"]).await;
-        let err = RespConnection::connect_with_key(&addr, Some("tc_bad"), T).await.err().expect("must be Err");
+        let (addr, _) = spawn_script(vec![
+            b"-WRONGPASS invalid username-password pair or user is disabled.\r\n",
+        ])
+        .await;
+        let err = RespConnection::connect_with_key(&addr, Some("tc_bad"), T)
+            .await
+            .err()
+            .expect("must be Err");
         assert!(matches!(err, RespError::AuthRejected(_)), "{err:?}");
-        assert!(!err.to_string().contains("tc_bad"), "the key is never echoed: {err}");
+        assert!(
+            !err.to_string().contains("tc_bad"),
+            "the key is never echoed: {err}"
+        );
     }
 
     /// REFUSE-ON-UNREACHABLE (item 198): nothing listening is a named refusal carrying the address, not a hang.
@@ -347,9 +427,18 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = l.local_addr().expect("addr").to_string();
         drop(l); // the port is now closed
-        let err = RespConnection::connect_with_key(&addr, None, T).await.err().expect("must be Err");
-        assert!(matches!(&err, RespError::Unreachable { addr: a, .. } if *a == addr), "{err:?}");
-        assert!(err.to_string().contains(&addr) && err.to_string().contains("unreachable"), "{err}");
+        let err = RespConnection::connect_with_key(&addr, None, T)
+            .await
+            .err()
+            .expect("must be Err");
+        assert!(
+            matches!(&err, RespError::Unreachable { addr: a, .. } if *a == addr),
+            "{err:?}"
+        );
+        assert!(
+            err.to_string().contains(&addr) && err.to_string().contains("unreachable"),
+            "{err}"
+        );
     }
 
     /// A listener that is up but never accepts and whose accept queue is full: further SYNs are dropped, so a connect
@@ -357,12 +446,18 @@ mod tests {
     /// blackholes on every Linux host, so the timeout branch is the only outcome. Returns the address and what keeps it full.
     async fn spawn_blackhole() -> (String, Vec<TcpStream>, TcpListener) {
         let sock = tokio::net::TcpSocket::new_v4().expect("socket");
-        sock.bind("127.0.0.1:0".parse().expect("addr")).expect("bind");
+        sock.bind("127.0.0.1:0".parse().expect("addr"))
+            .expect("bind");
         let listener = sock.listen(1).expect("listen");
         let addr = listener.local_addr().expect("addr").to_string();
         let mut held = Vec::new();
         for _ in 0..32 {
-            match tokio::time::timeout(std::time::Duration::from_millis(150), TcpStream::connect(&addr)).await {
+            match tokio::time::timeout(
+                std::time::Duration::from_millis(150),
+                TcpStream::connect(&addr),
+            )
+            .await
+            {
                 Ok(Ok(s)) => held.push(s),
                 _ => return (addr, held, listener),
             }
@@ -392,21 +487,43 @@ mod tests {
         let (addr, _held, _listener) = spawn_blackhole().await;
         let bound = std::time::Duration::from_millis(300);
         let start = std::time::Instant::now();
-        let err = RespConnection::connect_bounded(&addr, bound).await.err().expect("must be Err");
+        let err = RespConnection::connect_bounded(&addr, bound)
+            .await
+            .err()
+            .expect("must be Err");
         let took = start.elapsed();
-        assert!(matches!(&err, RespError::ConnectTimeout { addr: a, after } if *a == addr && *after == bound), "{err:?}");
-        assert!(took >= bound && took < bound + std::time::Duration::from_secs(2), "took {took:?} for a {bound:?} bound");
-        assert!(err.to_string().contains(&addr) && err.to_string().contains("no connection within"), "{err}");
+        assert!(
+            matches!(&err, RespError::ConnectTimeout { addr: a, after } if *a == addr && *after == bound),
+            "{err:?}"
+        );
+        assert!(
+            took >= bound && took < bound + std::time::Duration::from_secs(2),
+            "took {took:?} for a {bound:?} bound"
+        );
+        assert!(
+            err.to_string().contains(&addr) && err.to_string().contains("no connection within"),
+            "{err}"
+        );
     }
 
     /// Slow but answering, inside the bound (gap 2): the reply arrives after 200 ms, the bound is 1 s: success.
     #[tokio::test]
     async fn a_slow_answer_inside_the_bound_succeeds() {
         let addr = spawn_slow(std::time::Duration::from_millis(200)).await;
-        let mut conn = RespConnection::connect_bounded(&addr, T).await.expect("connect");
+        let mut conn = RespConnection::connect_bounded(&addr, T)
+            .await
+            .expect("connect");
         let start = std::time::Instant::now();
-        assert_eq!(conn.command(&[b"PING"], T).await.expect("a slow answer inside the bound is an answer"), RespReply::Simple("PONG".into()));
-        assert!(start.elapsed() >= std::time::Duration::from_millis(200), "the answer really was slow");
+        assert_eq!(
+            conn.command(&[b"PING"], T)
+                .await
+                .expect("a slow answer inside the bound is an answer"),
+            RespReply::Simple("PONG".into())
+        );
+        assert!(
+            start.elapsed() >= std::time::Duration::from_millis(200),
+            "the answer really was slow"
+        );
     }
 
     /// Slow past the bound (gaps 2 and 3): the reply would arrive after 1 s, the bound is 100 ms. It is refused AND named
@@ -414,22 +531,42 @@ mod tests {
     #[tokio::test]
     async fn a_slow_answer_past_the_bound_is_refused_and_named_a_timeout() {
         let addr = spawn_slow(T).await;
-        let mut conn = RespConnection::connect_bounded(&addr, T).await.expect("connect");
+        let mut conn = RespConnection::connect_bounded(&addr, T)
+            .await
+            .expect("connect");
         let bound = std::time::Duration::from_millis(100);
         let start = std::time::Instant::now();
-        let err = conn.command(&[b"PING"], bound).await.expect_err("must refuse");
-        assert!(start.elapsed() < std::time::Duration::from_millis(900), "gave up at the bound, not at the answer: {:?}", start.elapsed());
-        assert!(matches!(&err, RespError::Timeout { after } if *after == bound), "{err:?}");
+        let err = conn
+            .command(&[b"PING"], bound)
+            .await
+            .expect_err("must refuse");
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(900),
+            "gave up at the bound, not at the answer: {:?}",
+            start.elapsed()
+        );
+        assert!(
+            matches!(&err, RespError::Timeout { after } if *after == bound),
+            "{err:?}"
+        );
         let msg = err.to_string();
         assert!(msg.contains("timed out") && msg.contains("100ms"), "{msg}");
-        assert!(!msg.contains("malformed") && !msg.to_lowercase().contains("protocol"), "a timeout must not read as a protocol bug: {msg}");
+        assert!(
+            !msg.contains("malformed") && !msg.to_lowercase().contains("protocol"),
+            "a timeout must not read as a protocol bug: {msg}"
+        );
     }
 
     /// HAPPY PATH: a listening server connects within the bound.
     #[tokio::test]
     async fn connect_bounded_succeeds_against_a_live_listener() {
         let (addr, _) = spawn_script(vec![b"+PONG\r\n"]).await;
-        let mut conn = RespConnection::connect_bounded(&addr, T).await.expect("connect");
-        assert_eq!(conn.command(&[b"PING"], T).await.expect("ping"), RespReply::Simple("PONG".into()));
+        let mut conn = RespConnection::connect_bounded(&addr, T)
+            .await
+            .expect("connect");
+        assert_eq!(
+            conn.command(&[b"PING"], T).await.expect("ping"),
+            RespReply::Simple("PONG".into())
+        );
     }
 }

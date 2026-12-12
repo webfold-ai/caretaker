@@ -57,7 +57,7 @@ mod tests {
     use runner_protocol::JobLease;
 
     use super::*;
-    use crate::executor::{Executor, EventSink, ExecutorError, PreparedJob};
+    use crate::executor::{EventSink, Executor, ExecutorError, PreparedJob};
 
     struct FakeExecutor(&'static str);
 
@@ -69,7 +69,11 @@ mod tests {
         async fn prepare(&self, lease: &JobLease) -> Result<PreparedJob, ExecutorError> {
             Ok(PreparedJob::new(lease.clone(), ()))
         }
-        async fn run(&self, _prepared: &PreparedJob, _events: &dyn EventSink) -> Result<runner_protocol::JobResult, ExecutorError> {
+        async fn run(
+            &self,
+            _prepared: &PreparedJob,
+            _events: &dyn EventSink,
+        ) -> Result<runner_protocol::JobResult, ExecutorError> {
             unimplemented!("not exercised by these tests")
         }
         async fn cleanup(&self, _prepared: PreparedJob) -> Result<(), ExecutorError> {
@@ -100,6 +104,9 @@ mod tests {
         let mut registry = ExecutorRegistry::new();
         registry.register(std::sync::Arc::new(FakeExecutor("oci")));
         registry.register(std::sync::Arc::new(FakeExecutor("buildkit")));
-        assert_eq!(registry.kinds(), vec!["buildkit".to_string(), "oci".to_string()]);
+        assert_eq!(
+            registry.kinds(),
+            vec!["buildkit".to_string(), "oci".to_string()]
+        );
     }
 }
