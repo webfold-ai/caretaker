@@ -1,0 +1,26 @@
+df box: 36751 MB free
+baseline (unmutated) must be GREEN:
+  green: cargo +1.99.0 test -p freighter-oci-iotadb-blobs -j2 -- --test-threads=1
+  green: cargo +1.99.0 test -p freighter-server --features oci-test-engine --lib -j2 oci_blob_backend_config
+  green: cargo +1.99.0 test -p freighter-server --features oci-test-engine --test oci_blob_backends -j2 -- --test-threads=1
+MUTANT put-without-the-digest-header: RED as required (rc=101; a_face_that_dies_mid_body_fails_the_transfer_it_never_ends_as_a_short_success,a_refused_or_failed_put_leaves_nothing_visible_and_the_upload_can_be_finished_again,a_wrong_client_digest_never_reaches_the_face_and_nothing_is_visible_and_the_upload_survives,)
+MUTANT put-without-content-length: RED as required (rc=101; a_face_that_dies_mid_body_fails_the_transfer_it_never_ends_as_a_short_success,a_refused_or_failed_put_leaves_nothing_visible_and_the_upload_can_be_finished_again,a_wrong_client_digest_never_reaches_the_face_and_nothing_is_visible_and_the_upload_survives,)
+MUTANT staged-bytes-discarded-on-failure: RED as required (rc=101; a_refused_or_failed_put_leaves_nothing_visible_and_the_upload_can_be_finished_again,result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.97s,)
+MUTANT stat-404-becomes-an-error: RED as required (rc=101; a_refused_or_failed_put_leaves_nothing_visible_and_the_upload_can_be_finished_again,a_wrong_client_digest_never_reaches_the_face_and_nothing_is_visible_and_the_upload_survives,delete_reports_whether_the_name_was_there_and_frees_no_disk,)
+MUTANT open-without-a-stat-verdict: RED as required (rc=101; stat_and_open_decide_by_status_before_trusting_a_length_and_an_absent_blob_is_not_found_at_open,result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.93s,)
+MUTANT redirects-followed: RED as required (rc=101; the_client_does_not_follow_redirects_and_the_key_goes_nowhere_else,result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.96s,)
+MUTANT delete-of-an-absent-blob-is-an-error: RED as required (rc=101; delete_reports_whether_the_name_was_there_and_frees_no_disk,result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.00s,)
+MUTANT short-body-accepted: RED as required (rc=101; tests::a_body_that_ends_short_or_runs_long_is_an_error_never_wrong_bytes,result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s,)
+MUTANT key-printed-by-debug: RED as required (rc=101; the_key_file_must_be_an_owner_only_regular_file_and_the_key_never_prints,result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.99s,)
+MUTANT http-allowed-on-any-host: RED as required (rc=101; tests::names_are_sha256_only_and_urls_are_https_or_loopback,result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s,)
+MUTANT key-file-mode-unchecked: RED as required (rc=101; the_key_file_must_be_an_owner_only_regular_file_and_the_key_never_prints,result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.92s,)
+MUTANT a-refused-key-is-reported-absent: RED as required (rc=101; a_wrong_key_and_a_face_that_is_down_are_errors_never_not_found,result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.92s,)
+MUTANT face-422-becomes-a-client-error: RED as required (rc=101; a_refused_or_failed_put_leaves_nothing_visible_and_the_upload_can_be_finished_again,result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.96s,)
+MUTANT range-header-dropped: RED as required (rc=101; ranges_are_asked_of_the_face_as_http_ranges_and_the_bytes_are_exact,result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.91s,)
+MUTANT sha512-not-refused: RED as required (rc=101; a_sha512_digest_is_refused_at_commit_and_reported_absent,result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.93s,)
+MUTANT local-verify-skipped: RED as required (rc=101; a_wrong_client_digest_never_reaches_the_face_and_nothing_is_visible_and_the_upload_survives,result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.95s,)
+MUTANT config-check-removed: RED as required (rc=101; oci_blob_backend_config_tests::the_backend_is_fs_by_default_and_iotadb_needs_its_address_and_key_file,result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s,)
+MUTANT storage-choice-without-enabled-ignored: RED as required (rc=101; oci_blob_backend_config_tests::a_storage_choice_without_enabled_is_refused_and_the_yaml_keys_parse,result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s,)
+MUTANT open-registry-ignores-the-backend: RED as required (rc=101; open_registry_for_follows_service_oci_blob_backend,result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s,)
+mutants: 19, selftest failures: 0
+df box: 36750 MB free; done 14:00:10

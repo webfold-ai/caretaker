@@ -1,0 +1,79 @@
+[package]
+name = "freighter-server"
+version.workspace = true
+authors.workspace = true
+categories.workspace = true
+description.workspace = true
+edition.workspace = true
+keywords.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+# The OCI Distribution surface. Default OFF at compile time and, separately, at run time (`service.oci.enabled`).
+oci = ["dep:summ-server", "dep:summ-registry", "dep:base64", "dep:summ-storage", "dep:freighter-oci-iotadb-blobs", "summ-server/rocksdb"]
+# Test-only: also compiles the pure-Rust redb engine so the integration tests need no C++ build.
+oci-test-engine = ["oci", "summ-server/redb"]
+test_e2e = [
+    "dep:deadpool-postgres",
+    "dep:freighter-pg-index",
+    "dep:freighter-fs-index",
+    "dep:reqwest",
+    "axum/tokio",
+    "axum/http1",
+    "dep:tracing-subscriber",
+    "freighter-auth/fs-backend",
+    "dep:freighter-client",
+    "dep:rand",
+]
+
+[dependencies]
+freighter-api-types = { workspace = true, features = ["server", "index", "auth"] }
+freighter-client = { workspace = true, optional = true }
+freighter-auth = { workspace = true, features = ["yes-backend"] }
+freighter-storage = { workspace = true }
+freighter-pg-index = { workspace = true, optional = true }
+freighter-fs-index = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+
+anyhow = { workspace = true }
+axum = { workspace = true, features = ["json", "query", "form", "matched-path"] }
+axum-extra = { workspace = true }
+summ-server = { package = "freighter-oci-summ-server-handlers", path = "../freighter-oci-summ-server-handlers", optional = true }
+summ-registry = { package = "freighter-oci-summ-registry", path = "../freighter-oci-summ-registry", optional = true }
+summ-storage = { package = "freighter-oci-summ-storage", path = "../freighter-oci-summ-storage", optional = true }
+freighter-oci-iotadb-blobs = { path = "../freighter-oci-iotadb-blobs", optional = true }
+base64 = { workspace = true, optional = true }
+deadpool-postgres = { workspace = true, optional = true }
+metrics = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+reqwest = { workspace = true, optional = true }
+tokio-stream = { workspace = true }
+tower-http = { workspace = true, features = ["catch-panic", "trace"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, optional = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+futures-util = { workspace = true }
+serde_yaml = { workspace = true }
+freighter-api-types = { workspace = true, features = ["client"] }
+freighter-oci-sync = { workspace = true }
+freighter-oci-proxy = { workspace = true }
+axum = { workspace = true, features = ["tokio", "http1"] }
+tokio = { workspace = true, features = ["net", "time"] }
+summ-storage = { package = "freighter-oci-summ-storage", path = "../freighter-oci-summ-storage" }
+summ-core = { package = "freighter-oci-summ-core", path = "../freighter-oci-summ-core" }
+async-trait = { workspace = true }
+hyper = { workspace = true }
+tower = { workspace = true }
+tempfile.workspace = true
+freighter-auth = { workspace = true, features = ["ory-testkit"] }
+base64 = { workspace = true }
+
+[lints]
+workspace = true

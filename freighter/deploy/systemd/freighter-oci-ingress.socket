@@ -1,0 +1,23 @@
+# Internal-network ingress for a Freighter registry started with --private-registry (which refuses any non-loopback listener by design:
+# "the managed private ingress owns TLS and the registry routes", nix/README.md). This socket listens on the host's INTERNAL address and
+# hands each connection to freighter-oci-ingress.service, a plain TCP forward to the loopback listener. PLAINTEXT: no TLS is added here.
+# Set ListenStream to the internal address before enabling; never 0.0.0.0 on a host with a public interface. Disable = `systemctl disable --now`.
+[Unit]
+Description=Freighter registry internal ingress on port 3100 (TCP forward to the loopback listener; plaintext, internal only)
+
+[Socket]
+ListenStream=<internal-address>:3100
+FreeBind=true
+NoDelay=true
+# Who may connect. On a socket-activated service only the SOCKET unit's list filters clients: a list on the service does not apply to
+# sockets passed in by activation (systemd.resource-control(5)). Committed default: loopback only. Admit the internal network with a
+# drop-in (deploy/README.md), never by editing this line; the drop-in must cover the host's own internal address (the health probe uses it).
+# ENFORCED ONLY WHERE systemd CAN LOAD cgroup-BPF (measured on a VM; expected on bare metal and in a privileged container). In an
+# UNPRIVILEGED LXC container these lines are accepted and listed by `systemctl show` but filter NOTHING (the container cannot load
+# cgroup-BPF, inferred from the measurement): every host that routes to the guest reaches the registry.
+# Prove enforcement with the out-of-list curl under "Verifying enforcement" in deploy/README.md, never with `systemctl show`.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=sockets.target
