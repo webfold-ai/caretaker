@@ -1786,6 +1786,7 @@ dependencies = [
  "caretaker-domain",
  "chrono",
  "lease-client-iotadb",
+ "proptest",
  "runner-core",
  "runner-protocol",
  "tempfile",
