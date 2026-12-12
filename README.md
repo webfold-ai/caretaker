@@ -2,65 +2,109 @@
 
 ![caretaker](assets/social-card.png)
 
-A self-hosted Rust service that reviews pull requests and merge requests on GitHub, GitLab, Gitea and Forgejo, and keeps Rust dependencies up to date.
+A self-hosted source forge for agents, written in Rust. caretaker sits next to GitHub, GitLab, Gitea and Forgejo
+and does the work around a change that a forge leaves to people: it reviews the exact diff, keeps Rust dependencies
+and toolchains current, verifies a change with mechanical gates that cannot be waived, records every decision as
+append-only evidence, and hosts the crates and container images the fleet builds from. Agents propose; a human
+approves; the daemon merges.
 
 ## Status
 
-Version 0.4.0, in development. Not published on crates.io. The Gitea and Forgejo adapters are the most complete. The GitHub and GitLab adapters cover REST calls, webhooks, GitHub App tokens and the GitLab OAuth refresh flow. Later planned work includes a security-advisory pipeline, `cargo-vet`, `cargo-semver-checks`, SBOMs and stacked changes. The build commands below are the ones the previous README listed. They were not run for this README, so treat them as not verified here.
+Version 0.4.0, in development. Not published on crates.io. The Gitea and Forgejo adapters are the most complete;
+the GitHub and GitLab adapters cover REST calls, webhooks, GitHub App tokens and the GitLab OAuth refresh flow.
+The registry (`freighter/`) is versioned separately (2.0.1). No speed or quality figure is claimed in this README.
 
-## What it does
+## What it holds
 
-`caretaker` reads the exact diff of a change, runs the repository's own checks, and applies a written policy. It then posts findings tied to changed lines. Dependency updates go through the same path: it makes the change with `cargo update -p ... --precise ...`, opens a pull request, and runs `cargo fmt`, `cargo check`, `cargo test`, `cargo clippy`, `cargo-audit` and `cargo-deny`. An agent never approves or merges its own work.
+| Part | Crates | What it does |
+| --- | --- | --- |
+| Review | `caretaker-review`, `caretaker-reviewd` | Diff-pinned review: findings tied to changed lines, an optional model pass through an OpenAI-compatible gateway (suggestions, never proof). Review stamps (who approved what) are recorded as evidence and rank reviewers for routing; they never satisfy a required review. |
+| Bump | `caretaker-bump`, `caretaker-datasource` | Conventional commits to a semver bump, `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` and a tag; git pins and toolchain pins moved to what their remotes offer (`caretaker-pins`, `caretaker-toolchain`). |
+| Drift | `caretaker-drift` | Fleet audit: retired names, README identity, vendored copies, escaping path dependencies, missing licence or security policy. |
+| Planner | `caretaker-planner` | Turns observed dependencies and data sources into versioned, explainable update plans. |
+| Merge | `caretaker-merge`, `caretakerd` | One merge per repository at a time, candidate builds and race control. The forge merge call is the daemon's, behind a human approval. |
+| Runner | `caretaker-runner`, `caretaker-worker` | Opt-in remote execution of verification jobs; sandboxed patch generation in an isolated work tree. |
+| Evidence | `caretaker-evidence`, `caretaker-domain` | An append-only evidence stream. A green check counts only for the exact head, base, policy and profile that produced it. |
+| Verify | `caretaker-verification`, `caretaker-gates`, `caretakerctl` | `caretakerctl verify --profile …`: fmt, check, clippy, test, deny, and the mechanical gates (`Pins`, `BaseFresh`, `NoRegression`, release, doc-claim, tarball, research-claims). A gate that cannot establish its answer fails. |
+| Registry | `freighter/` (18 crates) | A private Cargo registry and an OCI distribution registry in one server, with `freighter sync` to mirror digest-pinned images, a proxy cache with admission lists, and an iotaDB blob backend. A fork of cloudflare/freighter. |
 
-Each open, rebase, merge and policy decision is stored as an event that is only added to, never edited. A green check counts only for the exact source commit, base commit, policy and run profile that produced it. Policy is layered: built-in defaults, platform, tenant, team, and then the repository. A repository cannot override a blocked registry, a mandatory security check or an automerge exclusion.
-
-Model-based review is optional. When you set `CARETAKER_MODEL_GATEWAY_URL` and `CARETAKER_REVIEW_MODEL`, a model reads the bounded diff through an OpenAI-compatible gateway. Its findings are limited to changed lines and are suggestions, not proof of correctness. Comment publishing is off until you turn it on.
-
-The daemon is `caretakerd` (axum and Tokio). The operator command line is `caretakerctl`. The workspace also has a dashboard, a worker that builds patches in a sandboxed work tree, a policy engine, a merge queue, an OpenSSF Scorecard module, and a benchmark runner.
+Also in the workspace: a policy engine (`caretaker-policy`), an OpenSSF Scorecard module (`caretaker-ossf`), a
+model/dataset gate (`caretaker-ml`, `caretakerctl webfold-ml`), a benchmark runner (`caretaker-spbench`), a chaos
+proxy (`caretaker-chaos`), a test harness (`caretaker-harness`) and fleet security controls (`caretaker-fleetsec`).
+`docs/FEATURES.md` is the map of every entry point and what runs it.
 
 ## Quick start
 
 ```sh
-cargo build --release
-cargo run --release --bin caretakerd
+cargo build --release --bin caretakerd --bin caretakerctl
 cargo run --release --bin caretakerctl -- verify --workdir . --profile standard
+cargo build -p freighter --no-default-features --features filesystem-index-backend,filesystem-auth-backend,oci
 ```
 
-`caretakerctl verify` runs a verification profile (`fast` or `standard`) on a local checkout without a daemon, and exits non-zero if any step fails. Other `caretakerctl` commands are `info`, `inventory`, `policy`, `evidence`, `ossf` and `qa`. See `examples/` for a minimal TOML config and policy bundle, and `docs/architecture.md` and `docs/CODE-REVIEW-SERVICE.md` for setup details.
-
-## The `webfold-ml` gate
-
-A model or dataset repository declares what to evaluate in `webfold-ml.yaml`: a name, the
-pipeline that produces the metrics, the path triggers, and the evals with their direction and
-tolerance. `caretakerctl webfold-ml` is the gate a PR runs:
-
-```sh
-caretakerctl webfold-ml --repo . --base origin/main --head "$PR_HEAD"
-caretakerctl webfold-ml --base-dir base/ --head-dir head/ --json
-```
-
-It profiles every changed `index`, `corpus`, `manifest` and `model-data` face at both revisions
-with iotaDB's validation suite (`iotadb::validation`), compares the two profiles, and exits 1
-when a metric moves past its tolerance. The drift threshold is pre-registered at 0.25;
-per-metric tolerances come from `.caretaker/webfold-ml-history.json` where it records one, else
-the 2 % default. A regression is a caretaker review finding: `--json` prints the report,
-`--comment` prints the PR comment (one hidden marker, so a re-run updates one comment).
+`caretakerctl verify` runs a verification profile on a local checkout without a daemon and exits non-zero when a
+step fails. See `examples/` for a minimal config and policy bundle, `docs/architecture.md` and
+`docs/CODE-REVIEW-SERVICE.md` for the daemon, and `freighter/README.md` and `freighter/deploy/README.md` for the
+registry.
 
 ## Scope and non-goals
 
-- It reviews and maintains code. It does not replace a human approver.
+- It reviews and maintains code. It does not replace a human approver, and no agent merges its own work.
 - Dependency updates support Cargo only.
 - A model pass can be wrong. Treat its output as a prompt for a human reviewer.
-- No speed or quality figure is claimed in this README.
+
+## How this is built
+
+caretaker is written, reviewed and operated mostly by AI agents, under a human owner. Measured on `main` at the
+time of writing: 175 of 352 commits name an AI model as author or co-author in their git metadata; the rest carry
+the owner's identity, which agents working on the owner's behalf also commit under. What that means in practice:
+
+- **The agent rules are in the repository.** `AGENTS.md` is the single rule file for every agent working here: the
+  workspace conventions, the verification table and the mechanical gates (`AGENTS.md`, "Verification" and
+  "Mechanical gates"), and the floor on merge authority: "Do not give AI agents merge authority. Propose; human
+  approves; daemon merges." (`AGENTS.md:88`).
+- **Work runs under telos.** Each agent task runs inside telos, the owner's agent harness: a per-task constraint list
+  compiled from `AGENTS.md` and the task, tool calls checked against it before they run, and verification steps run
+  after each change. The harness state lives outside this repository. Inside it, telos appears as an optional policy
+  dependency of the daemon (`caretakerd/Cargo.toml:16`, `telos-review`; used at `caretakerd/src/main.rs:448-472`
+  to gate publishing review comments), as the governance hook of the baseline authorizer
+  (`caretaker-policy/src/baseline.rs:10-26`: `telos gate caretaker.baseline <payload>`, fail closed), and as a pinned
+  git dependency (`Cargo.toml:135-138`).
+- **Review is independent.** Changes are reviewed by agents other than their authors in fresh context, by the
+  elephant/goldfish loop that `docs/practices/goldfish-review-loop.md` describes and `caretaker-gates/src/review_loop.rs`
+  checks, before the owner decides.
+- **Claims are checked mechanically.** The gates in `caretaker-verification/src/gates/` exist because prose rules are
+  read and then deprioritised; every gate result is an evidence record (`caretaker-domain/src/evidence.rs`).
+- **The fleet runs on it.** caretaker bumps, pins, verifies and audits the other repositories that the agents work on
+  (`docs/FEATURES.md`, "Entry points"); `caretaker-runner` sends verification jobs to the fleet's remote runner;
+  `caretaker-fleetsec` holds the owner-triggered kill switch and canary credentials for the agent fleet.
+- **The registry was built the same way.** `freighter/docs/*-evidence/` holds the agents' recorded runs (drivers,
+  transcripts, provenance) behind each registry phase in `freighter/UPSTREAM.md`.
+
+The human role: the owner (TWN Group Pty Ltd) sets direction, makes the decisions the agents hand up, approves
+changes, and merges under the owner's identity. Agents do not merge.
 
 ## Licence
 
-Apache-2.0. See `LICENSE` and `NOTICE`.
+Apache-2.0 for caretaker (see `LICENSE` and `NOTICE`). `freighter/` is `MIT OR Apache-2.0` with its own licence files
+(`freighter/LICENSE-MIT`, `freighter/LICENSE-APACHE`).
 
 ## Attribution
 
-`NOTICE` credits the third-party resolvers, advisory data sources and OpenSSF Scorecard templates that `caretaker` uses. They keep their own licences.
+caretaker includes or adapts work from other projects. `NOTICE` is authoritative; this table is the summary.
+
+| Project | Licence | What we took | What we changed |
+| --- | --- | --- | --- |
+| [cloudflare/freighter](https://github.com/cloudflare/freighter) | MIT OR Apache-2.0 | The whole registry, as `freighter/`, with its history (forked at `a9bdb817`, upstream synced to `a305af30`). | OCI distribution surface, `freighter sync`, proxy cache and admission control, iotaDB blob backend, our own JWT auth backend, managed Nix deployment, systemd units; the per-pull-request table is in `freighter/UPSTREAM.md`. |
+| [summcr/summ](https://github.com/summcr/summ) | Apache-2.0 | `summ-core`, `summ-meta`, `summ-registry`, `summ-storage`, `summ-server` (the `/v2` handlers) at `1b1604b9`, as `freighter-oci-summ-*`. | RocksDB engine behind a feature, a `BlobBackend` seam, `/v2` routes embeddable in freighter, denial and upstream error mappings; `freighter/UPSTREAM.md`. Upstream NOTICE kept in `freighter/NOTICE`. |
+| [clowdhaus/ocync](https://github.com/clowdhaus/ocync) | Apache-2.0 | `ocync-distribution`, `ocync-sync` at `37474712`, as `freighter-oci-ocync-*`. | Non-FIPS default, size caps on manifests and tag pages, exact blob lengths, the timing-file environment hook removed; `freighter/UPSTREAM.md`. |
+| [Trow-Registry/trow](https://github.com/Trow-Registry/trow) | Apache-2.0 | The idea of a proxy cache with admission lists; no code. | Written natively in `freighter-oci-proxy`. |
+| [PostHog/stamphog](https://github.com/PostHog/stamphog) | MIT | The review-stamp signal at `f29ec510`: who approved what, the 20 approval emoji names, normalisation, stamp/withdrawal handling, the "stamps given" ranking. | Reimplemented in Rust (`caretaker-domain/src/stamp.rs`, `caretaker-review/src/routing.rs`) as an evidence record and an advisory review-routing input; no TypeScript, Convex app, Slack bot or leaderboard UI. Licence text: `caretaker-domain/LICENSE-stamphog`. |
+| [cloudflare/security-audit-skill](https://github.com/cloudflare/security-audit-skill) | MIT | Report schema, attack-class checklists; validators ported to Rust. | `caretaker-gates`; port ledger in `caretaker-gates/tests/PORT-LEDGER.md`. |
+
+`NOTICE` also credits the projects whose design or API shape is reimplemented without copying source (puffin,
+tiny-bench, criterion.rs, proptest, fluke, toxiproxy, elephant-goldfish-model, drumsd, tla-diagram), and the
+libraries used as dependencies that it names (testscript-rs, sccache, everystate, hegel).
 
 ## Security contact
 
-There is no `SECURITY.md` in this repository yet. Report vulnerabilities privately to the repository owners. Do not open a public issue.
+See `SECURITY.md`. Report vulnerabilities privately; do not open a public issue.
