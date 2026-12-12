@@ -1,41 +1,44 @@
 [package]
 name = "freighter"
-version.workspace = true
-authors.workspace = true
-categories.workspace = true
-description.workspace = true
-edition.workspace = true
-keywords.workspace = true
-license.workspace = true
-publish.workspace = true
-repository.workspace = true
+version = "2.0.1"
+authors = ["Noah Kennedy <nkennedy@cloudflare.com>", "Kornel Lesiński <kornel@cloudflare.com>"]
+categories = []
+description = "Cloudflare's third-party Rust registry implementation"
+edition = "2024"
+keywords = ["registries", "freighter"]
+license = "MIT OR Apache-2.0"
+publish = ["crates-io", "freighter", "freighter-staging", "freighter-local"]
+repository = "https://github.com/cloudflare/freighter"
 
 [dependencies]
-freighter-auth = { workspace = true }
-freighter-api-types = { workspace = true, features = ["index"] }
-freighter-pg-index = { workspace = true, optional = true }
-freighter-fs-index = { workspace = true, optional = true }
-freighter-server = { workspace = true }
-freighter-oci-sync = { workspace = true, optional = true }
-freighter-oci-proxy = { workspace = true, optional = true }
-freighter-storage = { workspace = true }
-
-anyhow = { workspace = true }
-axum = { workspace = true, features = ["http1", "tokio", "http2"] }
-clap = { workspace = true, features = ["std", "derive", "cargo", "help", "wrap_help", "usage"] }
-deadpool-postgres = { workspace = true }
-metrics-exporter-prometheus = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
-serde_yaml = { workspace = true }
-tokio = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true, features = ["std", "smallvec", "fmt", "tracing-log", "ansi"] }
+freighter-auth = { path = "../freighter-auth", version = "2.0.1" }
+freighter-api-types = { path = "../freighter-api-types", version = "2.0.1", features = ["index"] }
+freighter-pg-index = { path = "../freighter-pg-index", version = "2.0.1", optional = true }
+freighter-fs-index = { path = "../freighter-fs-index", version = "2.0.1", optional = true }
+freighter-server = { path = "../freighter-server", version = "2.0.1" }
+freighter-oci-sync = { path = "../freighter-oci-sync", optional = true }
+freighter-oci-proxy = { path = "../freighter-oci-proxy", optional = true }
+freighter-storage = { path = "../freighter-storage", version = "2.0.1" }
+anyhow = "1.0.100"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "http2"] }
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "cargo", "help", "wrap_help", "usage"] }
+deadpool-postgres = { version = "0.14.1", features = ["serde"] }
+metrics-exporter-prometheus = { version = "0.16.2", default-features = false, features = ["http-listener"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_yaml = "0.9.34"
+tokio = { version = "1.49.0", features = ["rt-multi-thread", "macros", "signal", "sync"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.22", default-features = false, features = ["std", "fmt", "smallvec", "tracing-log", "ansi"] }
 cfg-if = "1.0.4"
 
 [dev-dependencies]
-tempfile = { workspace = true }
+tempfile = "3.24.0"
 
 [features]
+# The filesystem index is the default so that a plain build of the workspace (caretaker CI: cargo check
+# --workspace) compiles this binary; it is what every shipped build selects. A build that asks for
+# postgresql-index-backend gets Postgres even with the default on (see src/main.rs).
+default = ["filesystem-index-backend"]
 # The OCI Distribution surface (default OFF; also needs `service.oci.enabled: true`).
 oci = ["freighter-server/oci", "dep:freighter-oci-sync", "dep:freighter-oci-proxy"]
 postgresql-index-backend = ["dep:freighter-pg-index"]
@@ -48,5 +51,18 @@ filesystem-auth-backend = ["freighter-auth/fs-backend"]
 cloudflare-auth-backend = ["freighter-auth/cf-backend"]
 yes-auth-backend = ["freighter-auth/yes-backend"]
 
-[lints]
-workspace = true
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+doc_markdown = "allow"
+inline_always = "allow"
+items_after_statements = "allow"
+match_same_arms = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+needless_pass_by_value = "allow"
+redundant_closure_for_method_calls = "allow"
+manual_assert = "allow"
+struct_field_names = "allow"

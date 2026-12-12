@@ -86,3 +86,12 @@ hegeldev/hegel (MIT, the `hegeltest` crate): dev-dependency of caretaker-verific
 the Hypothesis-style property tests over the state machines' invariants, the changelog guard's skip rules
 and semver monotonicity are written against its generators and `#[hegel::test]` runner.
 https://github.com/hegeldev/hegel
+
+cloudflare/freighter (MIT OR Apache-2.0; authors Noah Kennedy and Kornel Lesiński, Cloudflare)
+  https://github.com/cloudflare/freighter. freighter/ is the former webfold-ai/freighter fork, merged into this
+  repository with its full history: forked at upstream a9bdb817c7c529bd81bc104b92decd539ba59e80, upstream synced to
+  a305af309cca5e570262dc9b0077796d9dc5649d. It carries its own licence files (freighter/LICENSE-MIT,
+  freighter/LICENSE-APACHE) and its own NOTICE (freighter/NOTICE), which also covers the code it took in from
+  summcr/summ, clowdhaus/ocync and (as an idea only) Trow-Registry/trow, each with its licence text kept unchanged
+  (freighter/LICENSE.summ, LICENSE.ocync, LICENSE.trow). What was changed relative to each upstream is listed in
+  freighter/UPSTREAM.md.

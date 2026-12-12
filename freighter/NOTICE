@@ -6,6 +6,10 @@ Freighter is a fork of cloudflare/freighter (https://github.com/cloudflare/freig
 here; they apply to the Freighter code under both names. The copyright holder line in LICENSE-MIT is deliberately generic
 ("The Freighter authors"); the repository owner may replace it with the exact legal entity.
 
+Fork point: cloudflare/freighter a9bdb817c7c529bd81bc104b92decd539ba59e80; upstream synced to
+a305af309cca5e570262dc9b0077796d9dc5649d. Freighter now lives in webfold-ai/caretaker under freighter/, with its full
+history. What this fork changed relative to upstream is listed in UPSTREAM.md, section "cloudflare/freighter".
+
 This product includes software taken into this repository from the projects below. Each keeps its own licence text
 (LICENSE.<name>, unchanged) and its own copyright notices; see UPSTREAM.md for the exact upstream commit and the changes made.
 
@@ -23,4 +27,5 @@ ocync (Apache-2.0), https://github.com/clowdhaus/ocync
   Upstream carries no NOTICE file.
 
 Trow (Apache-2.0), https://github.com/Trow-Registry/trow
-  Not yet taken in (phase P4); its licence text is kept as LICENSE.trow so that the later take-in starts clean.
+  Taken as an idea, not as code (UPSTREAM.md, "Relevance decisions"): the proxy cache and the admission lists are
+  written natively in freighter-oci-proxy. Its licence text is kept as LICENSE.trow.

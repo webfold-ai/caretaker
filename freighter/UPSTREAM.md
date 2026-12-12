@@ -1,5 +1,49 @@
 # Upstream take-ins
 
+## cloudflare/freighter: the base of this tree
+
+Freighter is a fork of [cloudflare/freighter](https://github.com/cloudflare/freighter) (manifests: `MIT OR Apache-2.0`;
+authors Noah Kennedy and Kornel Lesiński of Cloudflare, kept in every crate's `authors`). Upstream carried no licence
+files; `LICENSE-MIT` and `LICENSE-APACHE` were added in #9 and apply to the Freighter code under both names.
+
+- **Fork point:** upstream commit `a9bdb817c7c529bd81bc104b92decd539ba59e80` (2026-02-05), the last common ancestor.
+- **Upstream sync:** all 12 upstream commits after the fork point, up to `a305af309cca5e570262dc9b0077796d9dc5649d`
+  (2026-11-20, "fix: Add a log for healthcheck timeout 500"), were merged in #3 (`e66be001`, squashed) and #4.
+- **Since 2026-12-12 this tree lives in `webfold-ai/caretaker` under `freighter/`**, merged with its full history (a
+  subtree merge: every commit above is an ancestor of the merge commit). The former repository `webfold-ai/freighter` is
+  retired after its consumers are repointed.
+
+What we changed relative to upstream, by merged pull request (numbers are `webfold-ai/freighter` PRs; first-parent history
+from the fork point):
+
+| Range | What changed, in plain terms |
+| --- | --- |
+| #1 (`42844c5`) | An optional storage provider on Lore (`freighter-storage` feature `lore`). **Removed again in the caretaker move**: it never built without an uncommitted local `[patch]`, nothing enabled it, and its exact `quinn-proto` pin could not share a lock with caretaker. |
+| #3, #4 (`e66be00`, `66b2747`) | The upstream sync above, and the manifest made resolvable in a standalone checkout. |
+| #5 (`0135645`) | README rewritten for this fork. |
+| #6, #7, #8 (`8d320a5`, `e1b9383`, `000fc74`) | A managed Nix deployment (`nix/`): package, module, staging proof and guard; a filesystem-auth release build for staging proofs. |
+| #9 (`4d38751`) | P0: summ and ocync crates taken in (table below), licence files added. No behaviour change. |
+| #10 (`3bacba8`) | `freighter-server` on axum 0.8 (no behaviour change; same status codes on a 28-request matrix). |
+| #11 (`4935cc4`) | The OCI `/v2` surface, behind the cargo feature `oci` and `service.oci.enabled` (both default off). |
+| #12 (`ef5d80d`) | OCI conformance (runner v1.1.1) and large-layer measurements against unmodified summ: 74 passed, 0 failed, 5 skipped of 79. |
+| #14 (`ee97479`) | The `BlobBackend` seam (behaviour-neutral). |
+| #13 (`1b20116`) | `freighter sync`: mirror digest-pinned images into a Freighter OCI registry (feature `oci`). |
+| #15 (`154fd3f`) | OCI proxy cache of an upstream registry and admission control (allow/deny lists), new crate `freighter-oci-proxy`. |
+| #16, #17 (`a894427`, `9048b4d`) | Staging receipts of the OCI surface with build provenance (`docs/p5-evidence`). |
+| #18 (`2ff29c1`) | `IotaDbBlobBackend`: OCI blobs in iotaDB's blob face (`service.oci.blob_backend: iotadb`), new crate `freighter-oci-iotadb-blobs`. |
+| #19, #20 (`a9e3f62`, `05bee0a`) | Our own authentication backend (`ory-auth-backend`: Bearer JWTs verified against a JWKS) and its hardening. |
+| #21 (`5f03d73`) | Lock rows for cross-repository mounts. |
+| #22 (`dc1060e`) | The take-in relevance sweep (the "Relevance decisions" section below). |
+| #23 (`5194f05`) | `SECURITY.md` names the disclosure address. |
+| #24, #25 (`8d400dc`, `de7b3d6`) | Internal build and infrastructure paths removed from the tree and from recorded evidence. |
+| #26 (`73b2d7d`) | The Ed25519 model-artefact witness, verified at load. |
+| #27, #28, #29 and `990f765` | `deploy/`: internal-network ingress and an interim health probe as systemd units, with review fixes. |
+| caretaker move | Every crate manifest now states its package fields, dependencies and clippy lints itself (the values the old `[workspace]` root gave them; no value changed); the old root `Cargo.toml` and `Cargo.lock` are gone (one caretaker `Cargo.lock`); the release binary builds with the caretaker profile `freighter-release` (same settings as the old `[profile.release]`: `debug = true`, unwinding panics); `docker/Dockerfile`, `nix/package.nix` and `nix/deploy/flake.nix` build from the caretaker root; CI moved to `.github/workflows/freighter.yml` at the caretaker root. |
+
+Upstream code that this fork carries unchanged keeps its upstream copyright lines; nothing upstream was relicensed.
+
+## summ, ocync, Trow
+
 Hard forks taken INTO this workspace (the house pattern used for Dynamo/uzu in webtrainer): the source is copied at a recorded
 upstream commit, crates are renamed with the `freighter-oci-` prefix, the original library name is kept through `[lib] name`
 so source files keep their `use summ_core::...` paths, each crate has a standalone `Cargo.toml` with a

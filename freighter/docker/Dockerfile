@@ -1,11 +1,12 @@
+# Build context: the caretaker repository root (freighter/ is a member of the caretaker workspace):
+#   docker build --file freighter/docker/Dockerfile --tag freighter .
 FROM rust:1-trixie as builder
-WORKDIR /usr/src/freighter
+WORKDIR /usr/src/caretaker
 
-COPY Cargo.toml .
-COPY Cargo.lock .
-COPY crates/ crates
+# cargo reads every workspace member's manifest, so the whole workspace is the build context.
+COPY . .
 
-RUN cargo install --path crates/freighter --features filesystem-index-backend --features ory-auth-backend
+RUN cargo install --locked --profile freighter-release --path freighter/crates/freighter --features filesystem-index-backend --features ory-auth-backend
 
 FROM debian:trixie-slim
 COPY --from=builder /usr/local/cargo/bin/freighter /usr/local/bin/freighter
@@ -16,7 +17,7 @@ RUN apt-get update \
 
 RUN update-ca-certificates
 
-COPY docker/entrypoint.sh .
+COPY freighter/docker/entrypoint.sh .
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 
 # Create file so it can be written in entrypoint

@@ -1,5 +1,5 @@
 #!/bin/bash
-# P5 rollback (CT595, as root): turn the OCI surface on freighter-production OFF and put back the pre-P5 configuration. RECORD on this host's layout.
+# P5 rollback (the staging guest, as root): turn the OCI surface on freighter-production OFF and put back the pre-P5 configuration. RECORD on this host's layout.
 # Order: remove the drop-in, restore production.yaml.pre-p5 over production.yaml, daemon-reload, restart. It ends by PRINTING the verification.
 # It does not touch webfold-freighter (port 3000), does not delete the OCI data directory, and does not change the enabled state of the unit.
 set -u

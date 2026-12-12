@@ -1,5 +1,5 @@
 #!/bin/bash
-# P5 apply (CT595, as root): serve the OCI surface on freighter-production (port 3100). Idempotent; RECORD OF WHAT RAN on this host's layout
+# P5 apply (the staging guest, as root): serve the OCI surface on freighter-production (port 3100). Idempotent; RECORD OF WHAT RAN on this host's layout
 # (/root/deploy/lib.sh helpers, /etc/freighter, systemd units), not a reusable tool. It never touches webfold-freighter (port 3000), its config,
 # or freighter-credential, and it never creates the PRODUCTION-PROMOTED marker.
 #

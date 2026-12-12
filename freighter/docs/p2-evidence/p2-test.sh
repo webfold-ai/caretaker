@@ -1,5 +1,5 @@
 set -u
-P=/home/ctown-admin/factory/p0-freighter
+P=${FREIGHTER_CHECKOUT:?set FREIGHTER_CHECKOUT to the freighter checkout this ran in}
 export PATH=$HOME/.cargo/bin:$PATH CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=$P/target-p2 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.git@github.com:.insteadOf GIT_CONFIG_VALUE_0=https://github.com/ CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_PROFILE_DEV_DEBUG=0
 echo "df box: $(df -m /home | tail -1 | awk '{print $4}') MB free; start $(date -u +%T)"
 suite() { # label dir

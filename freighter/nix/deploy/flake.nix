@@ -25,25 +25,31 @@
       lib = pkgs.lib;
       baseLib = (crane.mkLib pkgs).overrideToolchain (p: p.rust-bin.stable."1.99.0".minimal);
 
-      cargoLockPath = ../../Cargo.lock;
+      cargoLockPath = ../../../Cargo.lock; # the caretaker workspace lock (freighter/ is a workspace member)
       cargoLock = builtins.fromTOML (builtins.readFile cargoLockPath);
       cargoLockSha = builtins.hashFile "sha256" cargoLockPath;
       lockedPackages = builtins.filter (p: p ? source) cargoLock.package;
 
-      # Git sources from Cargo.lock (single source of truth for url and rev): "git+<url>?rev=<rev>#<rev>".
+      # Git sources from Cargo.lock (single source of truth for url and revision): "git+<url>[?rev=|?tag=|?branch=<v>]#<commit>".
+      # The caretaker workspace lock holds all three kinds (rev, tag and branch pins), so each is replaced as written.
       gitSources = lib.unique (map (p: p.source) (builtins.filter (p: lib.hasPrefix "git+" p.source) lockedPackages));
       gitStanza = source:
         let
           noFrag = builtins.head (lib.splitString "#" source);
-          parts = lib.splitString "?rev=" (lib.removePrefix "git+" noFrag);
+          urlQuery = lib.splitString "?" (lib.removePrefix "git+" noFrag);
+          kv = if builtins.length urlQuery == 2 then lib.splitString "=" (builtins.elemAt urlQuery 1) else [ ];
+          refLine =
+            if kv == [ ] then ""
+            else if builtins.length kv == 2 && builtins.elem (builtins.elemAt kv 0) [ "rev" "tag" "branch" ]
+            then "${builtins.elemAt kv 0} = \"${builtins.elemAt kv 1}\"\n"
+            else throw "unsupported git source in Cargo.lock: ${source}";
         in
-        if builtins.length parts != 2
-        then throw "unsupported git source in Cargo.lock (only ?rev= is handled): ${source}"
+        if builtins.length urlQuery > 2
+        then throw "unsupported git source in Cargo.lock: ${source}"
         else ''
           [source."${noFrag}"]
-          git = "${builtins.elemAt parts 0}"
-          rev = "${builtins.elemAt parts 1}"
-          replace-with = "vendored-sources"
+          git = "${builtins.elemAt urlQuery 0}"
+          ${refLine}replace-with = "vendored-sources"
         '';
 
       vendorEnv = builtins.getEnv "FREIGHTER_VENDOR_DIR";

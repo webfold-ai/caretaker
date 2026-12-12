@@ -1,14 +1,14 @@
 [package]
 name = "freighter-pg-index"
-version.workspace = true
-authors.workspace = true
-categories.workspace = true
-description.workspace = true
-edition.workspace = true
-keywords.workspace = true
-license.workspace = true
-publish.workspace = true
-repository.workspace = true
+version = "2.0.1"
+authors = ["Noah Kennedy <nkennedy@cloudflare.com>", "Kornel Lesiński <kornel@cloudflare.com>"]
+categories = []
+description = "Cloudflare's third-party Rust registry implementation"
+edition = "2024"
+keywords = ["registries", "freighter"]
+license = "MIT OR Apache-2.0"
+publish = ["crates-io", "freighter", "freighter-staging", "freighter-local"]
+repository = "https://github.com/cloudflare/freighter"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -16,21 +16,34 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-freighter-api-types = { workspace = true, features = ["index", "postgres"] }
-anyhow = { workspace = true }
-async-trait = { workspace = true }
-axum = { workspace = true }
-chrono = { workspace = true }
-deadpool-postgres = { workspace = true }
-futures-util = { workspace = true }
-hex = { workspace = true }
-metrics = { workspace = true }
-postgres-types = { workspace = true, features = ["derive", "with-chrono-0_4"] }
-semver = { workspace = true }
-serde = { workspace = true }
-thiserror = { workspace = true }
-tokio = { workspace = true }
-tracing = { workspace = true }
+freighter-api-types = { path = "../freighter-api-types", version = "2.0.1", features = ["index", "postgres"] }
+anyhow = "1.0.100"
+async-trait = "0.1.89"
+axum = { version = "0.8", default-features = false }
+chrono = { version = "0.4.43", default-features = false, features = ["std", "serde"] }
+deadpool-postgres = { version = "0.14.1", features = ["serde"] }
+futures-util = { version = "0.3.31", default-features = false, features = ["async-await-macro"] }
+hex = { version = "0.4.3", features = ["serde"] }
+metrics = "0.24.3"
+postgres-types = { version = "0.2.12", features = ["derive", "with-chrono-0_4"] }
+semver = { version = "1.0.27", features = ["serde"] }
+serde = { version = "1.0.228", features = ["derive"] }
+thiserror = "2.0.18"
+tokio = { version = "1.49.0", features = ["rt-multi-thread", "macros", "signal", "sync"] }
+tracing = "0.1.44"
 
-[lints]
-workspace = true
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+doc_markdown = "allow"
+inline_always = "allow"
+items_after_statements = "allow"
+match_same_arms = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+needless_pass_by_value = "allow"
+redundant_closure_for_method_calls = "allow"
+manual_assert = "allow"
+struct_field_names = "allow"

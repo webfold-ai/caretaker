@@ -2,10 +2,10 @@ use anyhow::Context;
 use clap::Parser;
 
 cfg_if::cfg_if! {
-    if #[cfg(feature = "filesystem-index-backend")] {
-        use freighter_fs_index::FsIndexProvider as SelectedIndexProvider;
-    } else if #[cfg(feature = "postgresql-index-backend")] {
+    if #[cfg(feature = "postgresql-index-backend")] {
         use freighter_pg_index::PgIndexProvider as SelectedIndexProvider;
+    } else if #[cfg(feature = "filesystem-index-backend")] {
+        use freighter_fs_index::FsIndexProvider as SelectedIndexProvider;
     } else {
         compile_error!("Use cargo features to select an index backend");
     }

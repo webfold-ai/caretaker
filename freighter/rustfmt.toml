@@ -1,0 +1,2 @@
+# freighter keeps its own formatting (rustfmt defaults, edition from each manifest). This file stops rustfmt from
+# applying the caretaker root .rustfmt.toml to freighter/.

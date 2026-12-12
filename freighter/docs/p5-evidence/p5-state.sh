@@ -1,5 +1,5 @@
 #!/bin/bash
-# P5 state snapshot (read-only): units, processes, config HASHES (never contents), and the plain HTTP answers of both surfaces. Run on CT595 as root.
+# P5 state snapshot (read-only): units, processes, config HASHES (never contents), and the plain HTTP answers of both surfaces. Run on the staging guest as root.
 # usage: p5-state.sh <label>
 echo "=== state snapshot: $1  $(date -u +%FT%TZ)  host=$(hostname)"
 for u in webfold-freighter freighter-production; do

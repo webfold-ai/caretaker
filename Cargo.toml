@@ -35,6 +35,29 @@ members = [
     "caretaker-runner",
     "caretaker-drift",
     "caretaker-fleetsec",
+    # freighter: the crates + OCI registry (a fork of cloudflare/freighter, MIT OR Apache-2.0; see
+    # freighter/NOTICE and freighter/UPSTREAM.md), merged in with its full history. Its crates keep
+    # their own names, version (2.0.1), edition (2024), licence and clippy lints, written out in each
+    # manifest: they do NOT inherit `[workspace.package]` below. Build its release binary with
+    # `--profile freighter-release` (see the profile at the end of this file).
+    "freighter/crates/freighter",
+    "freighter/crates/freighter-api-types",
+    "freighter/crates/freighter-auth",
+    "freighter/crates/freighter-client",
+    "freighter/crates/freighter-pg-index",
+    "freighter/crates/freighter-fs-index",
+    "freighter/crates/freighter-server",
+    "freighter/crates/freighter-storage",
+    "freighter/crates/freighter-oci-summ-core",
+    "freighter/crates/freighter-oci-summ-meta",
+    "freighter/crates/freighter-oci-summ-registry",
+    "freighter/crates/freighter-oci-summ-storage",
+    "freighter/crates/freighter-oci-summ-server-handlers",
+    "freighter/crates/freighter-oci-ocync-distribution",
+    "freighter/crates/freighter-oci-ocync-sync",
+    "freighter/crates/freighter-oci-sync",
+    "freighter/crates/freighter-oci-iotadb-blobs",
+    "freighter/crates/freighter-oci-proxy",
 ]
 exclude = [
     "vendor/invokr",
@@ -145,6 +168,18 @@ debug = "line-tables-only"
 incremental = true
 debug-assertions = true
 panic = "abort"
+
+# freighter's release binary, as it was built in its own repository (`[profile.release] debug = true`
+# there). caretaker's `release` aborts on panic and keeps debug assertions; the registry server relies
+# on tower-http's catch-panic layer turning a handler panic into a 500, which `panic = "abort"` would
+# turn into a dead process. The Dockerfile and the Nix package under freighter/ build with this profile.
+[profile.freighter-release]
+inherits = "release"
+panic = "unwind"
+debug = true
+debug-assertions = false
+overflow-checks = false
+incremental = false
 
 [profile.release-lto]
 inherits = "release"

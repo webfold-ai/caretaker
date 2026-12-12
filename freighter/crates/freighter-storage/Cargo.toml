@@ -1,14 +1,14 @@
 [package]
 name = "freighter-storage"
-version.workspace = true
-authors.workspace = true
-categories.workspace = true
-description.workspace = true
-edition.workspace = true
-keywords.workspace = true
-license.workspace = true
-publish.workspace = true
-repository.workspace = true
+version = "2.0.1"
+authors = ["Noah Kennedy <nkennedy@cloudflare.com>", "Kornel Lesiński <kornel@cloudflare.com>"]
+categories = []
+description = "Cloudflare's third-party Rust registry implementation"
+edition = "2024"
+keywords = ["registries", "freighter"]
+license = "MIT OR Apache-2.0"
+publish = ["crates-io", "freighter", "freighter-staging", "freighter-local"]
+repository = "https://github.com/cloudflare/freighter"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -16,35 +16,36 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-freighter-api-types = { workspace = true, features = ["storage"] }
-anyhow = { workspace = true }
-axum = { workspace = true }
-async-trait = { workspace = true }
-aws-credential-types = { workspace = true, features = ["hardcoded-credentials"] }
-aws-sdk-s3 = { workspace = true }
-base64 = { workspace = true }
-bytes = { workspace = true }
-chrono = { workspace = true }
-futures-util = { workspace = true }
-hex = { workspace = true }
-# Real BLAKE3 content-addressed storage, backed by sangdb (hashtrinity::Table) -- the same durable
-# store `lore-storage`'s own ImmutableStore/MutableStore now stand on, not a second, separate
-# iroh-blobs store this crate would otherwise have to keep in sync with it by hand.
-#
-# Pinned to Tasmanian-Cloud/lore @ 4bffa76b (the lore fork this crate is built against). The
-# previous sibling-directory path layout (`../../../lore/lore-storage`) was unresolvable in a
-# standalone checkout; the git dep makes the build hermetic. Bump the rev when the lore fork
-# gets a stable tag.
-lore-storage = { git = "https://github.com/Tasmanian-Cloud/lore.git", rev = "4bffa76bc782a6ed7354111ac3e733db2aec50c9", optional = true }
-tempfile = { workspace = true }
-thiserror = { workspace = true }
-tracing = { workspace = true }
+freighter-api-types = { path = "../freighter-api-types", version = "2.0.1", features = ["storage"] }
+anyhow = "1.0.100"
+axum = { version = "0.8", default-features = false }
+async-trait = "0.1.89"
+aws-credential-types = { version = "1.2.14", features = ["hardcoded-credentials"] }
+aws-sdk-s3 = "1.136.0"
+base64 = "0.22.1"
+bytes = "1.11.1"
+chrono = { version = "0.4.43", default-features = false, features = ["std", "serde"] }
+futures-util = { version = "0.3.31", default-features = false, features = ["async-await-macro"] }
+hex = { version = "0.4.3", features = ["serde"] }
+tempfile = "3.24.0"
+thiserror = "2.0.18"
+tracing = "0.1.44"
 
 [dev-dependencies]
-tokio = { workspace = true }
+tokio = { version = "1.49.0", features = ["rt-multi-thread", "macros", "signal", "sync"] }
 
-[features]
-lore = ["dep:lore-storage"]
-
-[lints]
-workspace = true
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+doc_markdown = "allow"
+inline_always = "allow"
+items_after_statements = "allow"
+match_same_arms = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+needless_pass_by_value = "allow"
+redundant_closure_for_method_calls = "allow"
+manual_assert = "allow"
+struct_field_names = "allow"

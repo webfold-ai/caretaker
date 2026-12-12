@@ -1,5 +1,5 @@
 #!/bin/bash
-# P5 proof (CT595, as root): the OCI surface answers on freighter-production, port 3100. The transcript is the receipt.
+# P5 proof (the staging guest, as root): the OCI surface answers on freighter-production, port 3100. The transcript is the receipt.
 # Auth is SELF-MINTED (filesystem auth backend), not the Cloudflare Access path. Client = curl (no skopeo/crane/docker on the guest).
 # The credential is read from a 0600 file and sent through `curl -K -` (a config on stdin): it is never on a command line or in the environment.
 # usage: p5-prove.sh <part>   part = before-restart | after-restart | admission

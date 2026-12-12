@@ -6,5 +6,3 @@ pub mod s3_client;
 
 pub mod fs;
 
-#[cfg(feature = "lore")]
-pub mod lore;

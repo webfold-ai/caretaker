@@ -1,0 +1,35 @@
+# gitleaks findings in history merged from webfold-ai/freighter (freighter/), each verified as not a secret:
+# - freighter/docker/config.yaml: a placeholder from cloudflare/freighter upstream history (9481b61).
+# - crates/freighter-oci-ocync-distribution/...: upstream ocync test fixtures and the public AWS SigV4 test suite,
+#   lifted unchanged in freighter #9 (4d38751 / 06fac6a).
+# - docs/p1c-evidence/p1c-drive-supplement.sh: the deliberate wrong-credential probe of the P1c conformance run.
+# One line per finding: <commit>:<file>:<rule>:<line>. No secret value is in this file.
+ef5d80d4c458722d1771e67d4e7fd3c490f475e7:docs/p1c-evidence/p1c-drive-supplement.sh:curl-auth-user:70
+75c7c123cf7eb98b7d43d6ac6463e01d2f5c4b52:docs/p1c-evidence/p1c-drive-supplement.sh:curl-auth-user:69
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/auth/docker.rs:generic-api-key:395
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/auth/docker.rs:generic-api-key:453
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/aws/credential-test-data/default-credential-provider-chain/web_identity_token_env/fs/token.jwt:jwt:1
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/aws/credential-test-data/default-credential-provider-chain/web_identity_token_invalid_jwt/fs/token.jwt:jwt:1
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/aws/credential-test-data/default-credential-provider-chain/web_identity_token_env/http-traffic.json:jwt:38
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/aws/sigv4-test-suite/get-vanilla-with-session-token/header-canonical-request.txt:generic-api-key:6
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/aws/sigv4-test-suite/get-vanilla-with-session-token/context.json:generic-api-key:5
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/google/impersonated/tests.rs:generic-api-key:66
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/google/external_account/tests.rs:generic-api-key:147
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/google/external_account/tests.rs:generic-api-key:194
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/google/service_account.rs:private-key:33
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/google/service_account.rs:private-key:270
+4d387511429dc650e0ac5a34937b5007cdca2062:crates/freighter-oci-ocync-distribution/src/google/service_account.rs:private-key:273
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/auth/docker.rs:generic-api-key:393
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/auth/docker.rs:generic-api-key:451
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/aws/credential-test-data/default-credential-provider-chain/web_identity_token_env/fs/token.jwt:jwt:1
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/aws/credential-test-data/default-credential-provider-chain/web_identity_token_invalid_jwt/fs/token.jwt:jwt:1
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/aws/credential-test-data/default-credential-provider-chain/web_identity_token_env/http-traffic.json:jwt:38
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/aws/sigv4-test-suite/get-vanilla-with-session-token/header-canonical-request.txt:generic-api-key:6
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/aws/sigv4-test-suite/get-vanilla-with-session-token/context.json:generic-api-key:5
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/google/external_account/tests.rs:generic-api-key:145
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/google/external_account/tests.rs:generic-api-key:192
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/google/impersonated/tests.rs:generic-api-key:64
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/google/service_account.rs:private-key:31
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/google/service_account.rs:private-key:268
+06fac6af427402440e512f653258b9d85dc44c18:crates/freighter-oci-ocync-distribution/src/google/service_account.rs:private-key:271
+9481b61a8aabebad925e1ee000e689909e587803:docker/config.yaml:generic-api-key:20

@@ -1,6 +1,6 @@
-# docs/p5-evidence: the OCI registry served on CT595, port 3100 (measured 2026-12-06)
+# docs/p5-evidence: the OCI registry served on the staging guest, port 3100 (measured 2026-12-06)
 
-P5 of `docs/REGISTRY-PLAN.md`, first step: the OCI surface is served by the existing `freighter-production` unit on the staging guest (CT 595 on mini1), next to the unchanged Cargo registry on port 3000. Every line below was produced by a command in this directory; `*.out` files are the raw transcripts.
+P5 of `docs/REGISTRY-PLAN.md`, first step: the OCI surface is served by the existing `freighter-production` unit on the staging guest (a Proxmox container), next to the unchanged Cargo registry on port 3000. Every line below was produced by a command in this directory; `*.out` files are the raw transcripts.
 
 **Labels.** Authentication is SELF-MINTED (filesystem auth backend), not the Cloudflare Access path. Storage is `fs` (host-local RocksDB + blob files), see "What this is not". Client is `curl`: the guest has no skopeo, crane or docker, so "pull by digest" is `GET /v2/<name>/manifests/<digest>` and `GET /v2/<name>/blobs/<digest>` with every body re-hashed. The image is a real 1-layer OCI image built on the spot (tar+gzip layer holding one file, config, manifest), not a synthetic stub; its size is tiny (163 B layer).
 
@@ -54,11 +54,11 @@ P5 of `docs/REGISTRY-PLAN.md`, first step: the OCI surface is served by the exis
 
 ## Files
 
-`p5-state.sh` (read-only snapshot, now with enable state and running-image sha), `p5-apply.sh` (the change; enables the unit and verifies the running image), `p5-rollback.sh` (the reverse, prints its own verification; not run), `state-enable.out`, `p5-prove.sh` (parts `before-restart`, `after-restart`, `admission`), `p5-item182.sh` (the item-182 wrapper), `p5-oci.conf` and `p5-admission.yaml` (the files installed on the guest), `ct595.sh` and `put.sh` (the transport from the workstation), the `*.out` transcripts.
+`p5-state.sh` (read-only snapshot, now with enable state and running-image sha), `p5-apply.sh` (the change; enables the unit and verifies the running image), `p5-rollback.sh` (the reverse, prints its own verification; not run), `state-enable.out`, `p5-prove.sh` (parts `before-restart`, `after-restart`, `admission`), `p5-item182.sh` (the item-182 wrapper), `p5-oci.conf` and `p5-admission.yaml` (the files installed on the guest), `guest.sh` and `put.sh` (the transport from the workstation), the `*.out` transcripts.
 
-Commands, in order, from the workstation (`./ct595.sh` feeds stdin to `bash -s` in CT 595 via `pct exec`; `./put.sh <file> <guest path>` installs a file):
+Commands, in order, from the workstation (`./guest.sh` feeds stdin to `bash -s` inside the staging guest; `./put.sh <file> <guest path>` installs a file):
 ```
-./put.sh p5-state.sh /root/deploy/p5-state.sh ; echo 'bash /root/deploy/p5-state.sh BASELINE-before-P5' | ./ct595.sh        # baseline-before.out
+./put.sh p5-state.sh /root/deploy/p5-state.sh ; echo 'bash /root/deploy/p5-state.sh BASELINE-before-P5' | ./guest.sh        # baseline-before.out
 ./put.sh p5-apply.sh /root/deploy/p5-apply.sh ; ./put.sh p5-admission.yaml ... ; ./put.sh p5-oci.conf ...                  # then: bash /root/deploy/p5-apply.sh   -> apply.out
 ./put.sh p5-prove.sh /root/deploy/p5-prove.sh ; bash /root/deploy/p5-prove.sh before-restart                                # prove-a-b.out
 systemctl restart freighter-production ; bash p5-prove.sh after-restart ; bash p5-prove.sh admission                         # prove-c-e.out

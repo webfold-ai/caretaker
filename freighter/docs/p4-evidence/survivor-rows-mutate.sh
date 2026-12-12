@@ -1,5 +1,5 @@
 set -u
-P=/home/ctown-admin/factory/p0-freighter
+P=${FREIGHTER_CHECKOUT:?set FREIGHTER_CHECKOUT to the freighter checkout this ran in}
 cd $P/freighter
 free() { df -m /home | tail -1 | awk '{print $4}'; }
 stop_low() { [ "$(free)" -ge 6000 ] || { echo "STOP: box free is $(free) MB, below the 6000 MB floor"; exit 2; }; }
