@@ -1,0 +1,18 @@
+# cargo-remote job state machine: Lean kernel check receipt.
+# Written only by a green `CARGO_REMOTE_WRITE_RECEIPT=1 LEAN=<lean> cargo test -p cargo-remote --test proofs_gate -- --ignored lean_kernel_check`.
+lean Lean (version 4.31.0, x86_64-unknown-linux-gnu, commit 68218e876d2a38b1985b8590fff244a83c321783, Release)
+checked_at 2026-12-12T03:04:44Z
+sha256 374be3a8c0bfad39c25b21258dbaf1c0ce5ed42e64cc498fcf001fdd894490aa src/machine.rs
+sha256 79d5a11a3492b44599763e9ecd75d30ef9001b83889a48bebcf7eaef45ee510e proofs/JobMachine.lean
+axioms CargoRemote.terminal_absorbing: [propext]
+axioms CargoRemote.exit_zero_iff_succeeded: [propext]
+axioms CargoRemote.exit_defined_iff_terminal: []
+axioms CargoRemote.succeeded_only_from_verified_result: [propext]
+axioms CargoRemote.queued_only_by_submit_or_wait: [propext]
+axioms CargoRemote.validated_only_by_validate: [propext]
+axioms CargoRemote.deadline_never_passes: [propext]
+axioms CargoRemote.every_open_state_can_end: [propext]
+axioms CargoRemote.success_needs_the_whole_protocol: [propext]
+axioms CargoRemote.failExit_range: [propext, Classical.choice, Quot.sound]
+axioms CargoRemote.failExit_ne_zero: [propext, Classical.choice, Quot.sound]
+result green
