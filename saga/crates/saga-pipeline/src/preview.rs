@@ -127,7 +127,7 @@ mod tests {
     fn labels_are_valid_dns() {
         for raw in ["", "---", "A B C", "ünï/cödé", "feat/Ω", "-x-", "a..b"] {
             let l = dns_label(raw, 35);
-            assert!(!l.is_empty());
+            assert_ne!(l, "");
             assert!(
                 l.bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
