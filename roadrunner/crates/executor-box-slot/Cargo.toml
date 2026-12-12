@@ -1,22 +1,22 @@
 [package]
 name = "executor-box-slot"
 description = "Runs a trusted job's gate on the build box through caretaker's cargo-slot: the container is the control plane, the box is where rustc runs. Refuses untrusted (fork) jobs and anything that is not a cargo-slot invocation."
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
-publish.workspace = true
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/webfold-ai/roadrunner"
+publish = false
 
 [dependencies]
-runner-protocol = { workspace = true }
-runner-core = { workspace = true }
-async-trait = { workspace = true }
-chrono = { workspace = true }
-tokio = { workspace = true }
-tracing = { workspace = true }
-thiserror = { workspace = true }
+runner-protocol = { path = "../runner-protocol" }
+runner-core = { path = "../runner-core" }
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+thiserror = "2"
 tempfile = "3"
 
 [dev-dependencies]
-tokio = { workspace = true }
+tokio = { version = "1", features = ["full"] }
