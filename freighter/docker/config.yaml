@@ -1,0 +1,30 @@
+service:
+  address: "127.0.0.1:3000"
+  metrics_address: "127.0.0.1:3001"
+  download_endpoint: "http://127.0.0.1:3000/downloads/{crate}/{version}"
+  api_endpoint: "http://127.0.0.1:3000"
+  auth_required: true
+
+index_db: &db
+  dbname: "freighter"
+  user: "freighter"
+  password: "crates-crates-crates"
+  host: "127.0.0.1"
+  port: 5432
+
+index_path: /tmp/index
+
+# Our own auth (auth.webfold.ai, Ory Hydra): Bearer tokens verified against the issuer's JWKS.
+auth_issuer: "https://auth.webfold.ai"
+auth_audience: "<the audience this registry serves>"
+# Token subjects allowed to publish and delete; every other valid token is read-only.
+auth_publish_subjects: ["<publisher subject>"]
+
+store:
+  name: "crates"
+  endpoint_url: "http://127.0.0.1:9090"
+  region: "us-east-1"
+  access_key_id: "1234567890"
+  access_key_secret: "1234567890"
+
+

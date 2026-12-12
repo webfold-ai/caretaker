@@ -381,7 +381,7 @@ mod hmac_negative {
         let flipped = if last == b'0' { '1' } else { '0' };
         let mut tampered = good.clone();
         tampered.pop();
-        tampered.push(flipped as char);
+        tampered.push(flipped);
         assert!(tampered.starts_with("sha256="), "prefix must survive");
         assert_eq!(tampered.len(), good.len(), "length must survive");
         let r = h.post("delivery-bad-sig-3", PING_BODY, &tampered).await;

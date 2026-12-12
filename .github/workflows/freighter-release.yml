@@ -1,0 +1,50 @@
+# freighter's container image, ported from the former webfold-ai/freighter `on-release.yaml`.
+# The trigger is a `freighter-vX.Y.Z` tag, not a caretaker release: caretaker's own `vX.Y.Z` tags are
+# caretaker versions (the ReleaseConfig gate compares them with caretaker's Cargo.toml) and must not
+# publish a registry image. The image name stays `ghcr.io/webfold-ai/freighter`, the name the old
+# repository published under (`${{ github.repository }}` would now be webfold-ai/caretaker). The
+# package's settings must grant this repository write access before the first tag (an owner step).
+name: freighter image
+
+on:
+  push:
+    tags: [ "freighter-v*" ]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: webfold-ai/freighter
+
+jobs:
+  build-and-push-image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        uses: docker/metadata-action@9ec57ed1fcdbf14dcef7dfbe97b2010124a938b7
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=match,pattern=freighter-v(.*),group=1
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@f2a1d5e99d037542a71f64918e516c093c6f3fc4
+        with:
+          context: .
+          file: freighter/docker/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

@@ -1,0 +1,38 @@
+[package]
+name = "freighter-oci-proxy"
+version = "2.0.1"
+authors = ["Noah Kennedy <nkennedy@cloudflare.com>", "Kornel Lesiński <kornel@cloudflare.com>"]
+description = "Proxy cache and admission control for the Freighter OCI registry: a decorator over the registry seam (cargo feature oci only)"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+repository = "https://github.com/cloudflare/freighter"
+
+[dependencies]
+freighter-oci-sync = { path = "../freighter-oci-sync" }
+ocync-distribution = { package = "freighter-oci-ocync-distribution", path = "../freighter-oci-ocync-distribution" }
+summ-core = { package = "freighter-oci-summ-core", path = "../freighter-oci-summ-core" }
+summ-server = { package = "freighter-oci-summ-server-handlers", path = "../freighter-oci-summ-server-handlers" }
+async-trait = "0.1.89"
+axum = { version = "0.8", default-features = false }
+futures-util = { version = "0.3", default-features = false }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_yaml = "0.9.34"
+tokio = { version = "1.49.0", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
+tracing = "0.1.44"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+doc_markdown = "allow"
+inline_always = "allow"
+items_after_statements = "allow"
+match_same_arms = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+needless_pass_by_value = "allow"
+redundant_closure_for_method_calls = "allow"
+manual_assert = "allow"
+struct_field_names = "allow"

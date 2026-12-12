@@ -1,0 +1,54 @@
+[package]
+name = "freighter-storage"
+version = "2.0.1"
+authors = ["Noah Kennedy <nkennedy@cloudflare.com>", "Kornel Lesiński <kornel@cloudflare.com>"]
+categories = []
+description = "Cloudflare's third-party Rust registry implementation"
+edition = "2024"
+keywords = ["registries", "freighter"]
+license = "MIT OR Apache-2.0"
+publish = ["crates-io", "freighter", "freighter-staging", "freighter-local"]
+repository = "https://github.com/cloudflare/freighter"
+
+[package.metadata.docs.rs]
+all-features = true
+# enable unstable features in the documentation
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+freighter-api-types = { path = "../freighter-api-types", version = "2.0.1", features = ["storage"] }
+anyhow = "1.0.100"
+axum = { version = "0.8", default-features = false }
+async-trait = "0.1.89"
+aws-credential-types = { version = "1.2.14", features = ["hardcoded-credentials"] }
+# Without the default `rustls` (the legacy hyper 0.14 / rustls 0.21 / h2 0.3 client) and `sigv4a` (p256, crypto-bigint 0.5):
+# both pulled advisories with no fix on their lines (RUSTSEC-2026-0098/0099/0104/0382/0346/0349/0258/0387). The default HTTPS
+# client (hyper 1, rustls 0.23) is what BehaviorVersion selects; plain S3 never needs SigV4a.
+aws-sdk-s3 = { version = "1.136.0", default-features = false, features = ["http-1x", "default-https-client", "rt-tokio"] }
+base64 = "0.22.1"
+bytes = "1.11.1"
+chrono = { version = "0.4.43", default-features = false, features = ["std", "serde"] }
+futures-util = { version = "0.3.31", default-features = false, features = ["async-await-macro"] }
+hex = { version = "0.4.3", features = ["serde"] }
+tempfile = "3.24.0"
+thiserror = "2.0.18"
+tracing = "0.1.44"
+
+[dev-dependencies]
+tokio = { version = "1.49.0", features = ["rt-multi-thread", "macros", "signal", "sync"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+doc_markdown = "allow"
+inline_always = "allow"
+items_after_statements = "allow"
+match_same_arms = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+needless_pass_by_value = "allow"
+redundant_closure_for_method_calls = "allow"
+manual_assert = "allow"
+struct_field_names = "allow"

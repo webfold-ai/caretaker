@@ -1,0 +1,17 @@
+    workspace artifacts removed from the private build target: 600 entries (145 members)
+--- iotadb ON (head): the freighter tree at b6c28a6977da43ae519674b7042fb5cf57fdea2d, private build target used by this tree only, features filesystem-index-backend,filesystem-auth-backend,oci
+build rc=0 14:19:53:     Finished `release` profile [optimized + debuginfo] target(s) in 19m 27s
+sha256 494150e56a8a3cb2dd5d6ceb12d6fc7f42125d11428735bb726af449a1e6bad4  freighter-p5-on  size 917279752
+    marker 'oci_blob_backend' present: yes (required yes); marker 'NO-SUCH-STRING-EXPECTED-ABSENT-ZZ' present: no (required no)
+    strings counts: limits.max_blob_bytes=1 oci_blob_backend=1 NO-ADMISSION-POLICY-warning=1 oci_enabled=1
+    workspace artifacts removed from the private build target: 410 entries (145 members)
+--- iotadb OFF (head): the freighter tree at b6c28a6977da43ae519674b7042fb5cf57fdea2d, private build target used by this tree only, features filesystem-index-backend,filesystem-auth-backend
+build rc=0 14:24:09:     Finished `release` profile [optimized + debuginfo] target(s) in 4m 06s
+sha256 4f83db3f885818e22db9becfaf0ff0f758f1dd283c5f883fe83b3f8322220252  freighter-p5-off  size 325683152
+    marker 'oci_enabled' present: yes (required yes); marker 'oci_blob_backend' present: yes (required no)
+    strings counts: limits.max_blob_bytes=0 oci_blob_backend=1 NO-ADMISSION-POLICY-warning=0 oci_enabled=1
+freighter-p5-on: iotadb-blob-face-string=4 chmod-600-message=2 oci_blob_backend=1 size=917279752
+freighter-p5-off: iotadb-blob-face-string=0 chmod-600-message=0 oci_blob_backend=1 size=325683152
+freighter-p4e-off: iotadb-blob-face-string=0 chmod-600-message=0 oci_blob_backend=0 size=325682568
+freighter-p4e-on: iotadb-blob-face-string=0 chmod-600-message=1 oci_blob_backend=0 size=913334960
+OFF dependency tree iotadb branch: 864 lines vs main 864; diff vs main: IDENTICAL; lines with iotadb: 0

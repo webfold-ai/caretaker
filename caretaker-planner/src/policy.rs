@@ -34,17 +34,12 @@ impl Default for InMemoryPolicy {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum TargetStrategy {
     Latest,
+    #[default]
     LatestCompatible,
     MinimumSecure,
-}
-
-impl Default for TargetStrategy {
-    fn default() -> Self {
-        Self::LatestCompatible
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

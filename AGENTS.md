@@ -55,6 +55,14 @@ over-ride convention everywhere else.
   `servelet-client`, `servelet-core`, `servelet-router` at `28d87579`, `sangsec` at `ba9a7128`. None of
   that was necessary: `branch = "main"` would have floated on its own, and a tag would have moved with
   `caretaker-pins`.
+- **`freighter/` is the one exception to the member conventions above.** The crates + OCI registry
+  (a fork of cloudflare/freighter, `MIT OR Apache-2.0`) was merged in with its full history and keeps
+  its own crate names, binary names, version (2.0.1, released by `freighter-vX.Y.Z` tags), edition
+  (2024), licence and clippy lints, written out in each of its manifests instead of inherited from
+  `[workspace.package]`. Its release binary is built with `--profile freighter-release` (unwinding
+  panics; the server's catch-panic layer depends on it). Attribution and the changes made to upstream
+  are in `freighter/NOTICE` and `freighter/UPSTREAM.md`. New caretaker code does not copy freighter's
+  conventions; changes inside `freighter/` follow them.
 - **No `unsafe`.** Anywhere. Every safe alternative is acceptable.
 - **No `unwrap`/`expect` in production code.** Library code returns `Result<T, …>`;
   binary code may `expect`. Tests may `unwrap`. Library code may `unwrap` in
