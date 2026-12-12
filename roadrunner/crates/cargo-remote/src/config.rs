@@ -18,7 +18,7 @@
 //!     iotadb_addr: 127.0.0.1:6390
 //!     task_queue: tq
 //!     executor: microvm
-//!     image: m1-8g
+//!     image: vm-8g
 //!     repo_url: https://forge.example/org/repo.git
 //!     signing_key_file: $XDG_RUNTIME_DIR/lore/signing.key
 //!     iotadb_key_file: $XDG_RUNTIME_DIR/lore/runner.key
@@ -221,7 +221,7 @@ impl Config {
 mod tests {
     use super::*;
 
-    const ONE: &str = "remote:\n  - name: build-node\n    iotadb_addr: 127.0.0.1:6390\n    executor: microvm\n    image: m1-8g\n    repo_url: https://forge.example/o/r.git\n    timeout_secs: 900\n    env:\n      - RUST_BACKTRACE=1\n";
+    const ONE: &str = "remote:\n  - name: build-node\n    iotadb_addr: 127.0.0.1:6390\n    executor: microvm\n    image: vm-8g\n    repo_url: https://forge.example/o/r.git\n    timeout_secs: 900\n    env:\n      - RUST_BACKTRACE=1\n";
 
     #[test]
     fn parses_a_remote_and_fills_defaults() {

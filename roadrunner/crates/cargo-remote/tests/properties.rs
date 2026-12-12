@@ -82,7 +82,7 @@ fn spec(valid: bool) -> JobSpec {
     JobSpec {
         job_id: JobId::new(),
         executor: "microvm".into(),
-        image: if valid { "m1-8g".into() } else { String::new() },
+        image: if valid { "vm-8g".into() } else { String::new() },
         command: vec!["cargo".into(), "build".into()],
         env: vec![],
         workdir: None,

@@ -5,8 +5,8 @@
 //!
 //! This is the part that is formally checked: `proofs/JobMachine.lean` carries the full graph of
 //! [`step`] (every state x event pair, rendered by [`lean_table`] and compared byte for byte by
-//! `tests/proofs_gate.rs`), and the theorems in the same file are checked by the Lean kernel on
-//! the build box (`proofs/RECEIPT`). Keep this module enum-only: no I/O, no allocation in
+//! `tests/proofs_gate.rs`), and the theorems in the same file are checked by the Lean kernel, with
+//! the checked-in receipt in `proofs/RECEIPT`. Keep this module enum-only: no I/O, no allocation in
 //! [`step`], no traits beyond derives, so the graph stays finite and exhaustively enumerable.
 //!
 //! What the machine models is what the client can observe on the lore-submit/lore-runner path

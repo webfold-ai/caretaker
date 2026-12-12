@@ -14,7 +14,7 @@ at this repository's file and line, and each caretaker fact at **webfold-ai/care
 | `caretaker-runner/src/lib.rs:125` | default env `CARGO_TERM_COLOR=never` | every `CARGO*` variable is part of cargo-reapi's action key (3.4) |
 | `caretaker-runner/src/lib.rs:126,171` | `wait` (900 s) is both the job `timeout_secs` and the client wait | the client gives up at the same instant the job may still be reporting (3.6) |
 | `caretaker-runner/src/lib.rs:140-144` | `with_registry` sets `NetworkPolicy::Allowlist` | microvm jobs accept only `NetworkPolicy::None` (`validate_spec`, "only NetworkPolicy::None") |
-| `caretaker-runner/src/transport.rs:24,106` | `CARETAKER_RUNNER_IMAGE` is one OCI reference for every job | a microvm image is a plain snapshot name (`[A-Za-z0-9._-]`, at most 64 chars, e.g. `m1-8g`); `rust:1.89` (with `:`) is refused (`is_safe_image_name`) |
+| `caretaker-runner/src/transport.rs:24,106` | `CARETAKER_RUNNER_IMAGE` is one OCI reference for every job | a microvm image is a plain snapshot name (`[A-Za-z0-9._-]`, at most 64 chars, e.g. `vm-8g`); `rust:1.89` (with `:`) is refused (`is_safe_image_name`) |
 | `caretaker-runner/src/transport.rs:30,108-110` | one queue, default `tq` | queues are not routed by executor (`lease-client-iotadb/src/lib.rs` crate doc, "routing by executor kind is the caller's choice of queue"); microvm jobs must go to a queue only microvm runners serve |
 | `caretaker-runner/src/transport.rs:76` | `await_result` polls every 2 s | fine; keep |
 | `caretaker-verification/src/lib.rs:461-465,775-776` | `is_remote_cargo` sends a profile command remotely only if its first word is in `REMOTE_SUBCOMMANDS` | the list must become per-executor (3.3) |
@@ -41,7 +41,7 @@ at this repository's file and line, and each caretaker fact at **webfold-ai/care
 5. **Wait.** Client wait = job `timeout_secs` + a margin (60 s is what `cargo remote` uses,
    `crates/cargo-remote/src/cli.rs` `Budget::from_timeout(timeout + 60 s, ...)`), so a job that times out on the runner
    comes back as `TimedOut`, not as a client-side transport timeout.
-6. **Config, as `transport.rs` reads it:** `CARETAKER_RUNNER_EXECUTOR=microvm`, `CARETAKER_RUNNER_IMAGE=m1-8g`,
+6. **Config, as `transport.rs` reads it:** `CARETAKER_RUNNER_EXECUTOR=microvm`, `CARETAKER_RUNNER_IMAGE=vm-8g`,
    `CARETAKER_RUNNER_QUEUE=<the microvm runners' queue>`, `CARETAKER_RUNNER_REPO_URL` = **exactly** the key the runner maps
    in `LORE_MICROVM_SOURCES` (a URL that is not mapped is refused: "not mapped to a caretaker repository"), and
    `CARETAKER_RUNNER_IOTADB_ADDR`, `CARETAKER_RUNNER_SIGNING_KEY_FILE` and `IOTADB_KEY_FILE` as today.
