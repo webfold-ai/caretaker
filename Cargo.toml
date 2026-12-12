@@ -38,7 +38,7 @@ members = [
     # freighter: the crates + OCI registry (a fork of cloudflare/freighter, MIT OR Apache-2.0; see
     # freighter/NOTICE and freighter/UPSTREAM.md), merged in with its full history. Its crates keep
     # their own names, version (2.0.1), edition (2024), licence and clippy lints, written out in each
-    # manifest: they do NOT inherit `[workspace.package]` below. Build its release binary with
+    # manifest: they do NOT inherit the workspace.package table below. Build its release binary with
     # `--profile freighter-release` (see the profile at the end of this file).
     "freighter/crates/freighter",
     "freighter/crates/freighter-api-types",
