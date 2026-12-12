@@ -1,6 +1,6 @@
 //! `webfold-ml.yaml` and the tolerance history beside it, read strictly.
 //!
-//! The declaration is the file the 376 lane defined in `webtrainer-pipeline/src/mlgate.rs`:
+//! The declaration is the file the 376 lane defined in `omnigenous-pipeline/src/mlgate.rs`:
 //! a name, the pipeline that produces the metrics, the paths that wake the gate, and the evals
 //! to compare. This reader keeps that shape exactly (`deny_unknown_fields`, so a typo is an
 //! error and never silently changes what runs) and adds nothing to it.
