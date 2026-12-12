@@ -12,4 +12,10 @@ ignore = [
     "RUSTSEC-2026-0555",
     "RUSTSEC-2026-0542",
     "RUSTSEC-2026-0249",
+    # Added 2026-12-12 with freighter/ (unmaintained, informational, no upgrade available; the same three are ignored in
+    # deny.toml with their removal paths): unsafe-libyaml (serde_yaml, used directly by freighter; moving to serde_norway
+    # removes it), astral-tokio-tar (lifted ocync), pin-utils (AWS SDK).
+    "RUSTSEC-2024-0449",
+    "RUSTSEC-2026-0440",
+    "RUSTSEC-2026-0441",
 ]
