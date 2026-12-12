@@ -29,7 +29,12 @@ impl IotadbJobs {
 
     /// Like [`Self::new`], authenticating every iotadb connection with `iotadb_key` (`AUTH <key>`), when given.
     #[must_use]
-    pub fn with_iotadb_key(addr: &str, queues: QueueMap, signing_key: &[u8], iotadb_key: Option<String>) -> Self {
+    pub fn with_iotadb_key(
+        addr: &str,
+        queues: QueueMap,
+        signing_key: &[u8],
+        iotadb_key: Option<String>,
+    ) -> Self {
         let clients = queues
             .all_queues()
             .into_iter()
@@ -41,7 +46,6 @@ impl IotadbJobs {
             .collect();
         Self { queues, clients }
     }
-
 
     fn client_for_queue(&self, queue: &str) -> Result<&IotadbLeaseClient, String> {
         self.clients

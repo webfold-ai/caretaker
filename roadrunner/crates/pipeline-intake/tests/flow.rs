@@ -127,7 +127,13 @@ impl JobPort for FakeJobs {
                         arts.push(artifact("provenance", EV, "oci://prov"));
                         arts.push(artifact("signature", EV, "oci://sig"));
                     }
-                    (JobOutcome::Succeeded, Some(JobOutput { artifacts: arts, ..JobOutput::default() }))
+                    (
+                        JobOutcome::Succeeded,
+                        Some(JobOutput {
+                            artifacts: arts,
+                            ..JobOutput::default()
+                        }),
+                    )
                 }
             }
         } else if self.tests_pass {

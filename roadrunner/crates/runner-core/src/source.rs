@@ -49,7 +49,12 @@ fn git(dir: &Path, opts: CheckoutOptions) -> Command {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("HOME", "/nonexistent")
         .stdin(Stdio::null())
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never"])
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.allow=never",
+        ])
         .args(["-c", "protocol.https.allow=always"]);
     if opts.allow_file_transport {
         c.args(["-c", "protocol.file.allow=always"]);
@@ -63,7 +68,11 @@ async fn step(
     name: &'static str,
     args: &[&str],
 ) -> Result<String, CheckoutError> {
-    let out = git(dir, opts).args(args).output().await.map_err(CheckoutError::Spawn)?;
+    let out = git(dir, opts)
+        .args(args)
+        .output()
+        .await
+        .map_err(CheckoutError::Spawn)?;
     if !out.status.success() {
         return Err(CheckoutError::Git {
             step: name,
@@ -85,18 +94,56 @@ pub async fn checkout_with(
     opts: CheckoutOptions,
 ) -> Result<(), CheckoutError> {
     if !opts.allow_file_transport {
-        spec.validate().map_err(|e| CheckoutError::Invalid(e.to_string()))?;
+        spec.validate()
+            .map_err(|e| CheckoutError::Invalid(e.to_string()))?;
     } else if spec.commit.len() != 40 {
         return Err(CheckoutError::Invalid("commit must be 40 hex".into()));
     }
     let run = async {
         step(dest, opts, "init", &["init", "-q"]).await?;
-        step(dest, opts, "remote add", &["remote", "add", "origin", &spec.repo_url]).await?;
-        step(dest, opts, "fetch", &["fetch", "-q", "--depth", "1", "--no-tags", "--no-recurse-submodules", "origin", &spec.commit]).await?;
-        step(dest, opts, "checkout", &["-c", "advice.detachedHead=false", "checkout", "-q", "--detach", "FETCH_HEAD"]).await?;
+        step(
+            dest,
+            opts,
+            "remote add",
+            &["remote", "add", "origin", &spec.repo_url],
+        )
+        .await?;
+        step(
+            dest,
+            opts,
+            "fetch",
+            &[
+                "fetch",
+                "-q",
+                "--depth",
+                "1",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "origin",
+                &spec.commit,
+            ],
+        )
+        .await?;
+        step(
+            dest,
+            opts,
+            "checkout",
+            &[
+                "-c",
+                "advice.detachedHead=false",
+                "checkout",
+                "-q",
+                "--detach",
+                "FETCH_HEAD",
+            ],
+        )
+        .await?;
         let head = step(dest, opts, "rev-parse", &["rev-parse", "HEAD"]).await?;
         if head != spec.commit {
-            return Err(CheckoutError::CommitMismatch { want: spec.commit.clone(), got: head });
+            return Err(CheckoutError::CommitMismatch {
+                want: spec.commit.clone(),
+                got: head,
+            });
         }
         Ok(())
     };
@@ -127,7 +174,10 @@ pub async fn checkout_to_tempdir(
             .await
             .map_err(CheckoutError::Spawn)?;
         if !status.success() {
-            return Err(CheckoutError::Git { step: "chmod", stderr: "chmod -R a+rwX failed".into() });
+            return Err(CheckoutError::Git {
+                step: "chmod",
+                stderr: "chmod -R a+rwX failed".into(),
+            });
         }
     }
     Ok(dir)
@@ -151,7 +201,11 @@ mod tests {
             .args(args)
             .output()
             .expect("run git");
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -159,7 +213,10 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, String, String) {
         let d = tempfile::tempdir().expect("tempdir");
         git_sync(d.path(), &["init", "-q", "-b", "main"]);
-        git_sync(d.path(), &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+        git_sync(
+            d.path(),
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
         std::fs::write(d.path().join("a.txt"), "one").expect("write");
         git_sync(d.path(), &["add", "."]);
         git_sync(d.path(), &["commit", "-q", "-m", "one"]);
@@ -173,19 +230,33 @@ mod tests {
     }
 
     fn spec(url: &str, commit: &str) -> SourceSpec {
-        SourceSpec { repo_url: url.to_string(), commit: commit.to_string(), subdir: String::new() }
+        SourceSpec {
+            repo_url: url.to_string(),
+            commit: commit.to_string(),
+            subdir: String::new(),
+        }
     }
 
-    const FILE_OK: CheckoutOptions = CheckoutOptions { allow_file_transport: true };
+    const FILE_OK: CheckoutOptions = CheckoutOptions {
+        allow_file_transport: true,
+    };
 
     #[tokio::test]
     async fn checks_out_exactly_the_pinned_commit_not_the_branch_tip() {
         let (repo, first, _second) = fixture();
         let dest = tempfile::tempdir().expect("tempdir");
         let url = format!("file://{}", repo.path().display());
-        checkout_with(&spec(&url, &first), dest.path(), FILE_OK).await.expect("checkout");
-        assert_eq!(std::fs::read_to_string(dest.path().join("a.txt")).expect("a.txt"), "one");
-        assert!(!dest.path().join("app").exists(), "the second commit's files must not be present");
+        checkout_with(&spec(&url, &first), dest.path(), FILE_OK)
+            .await
+            .expect("checkout");
+        assert_eq!(
+            std::fs::read_to_string(dest.path().join("a.txt")).expect("a.txt"),
+            "one"
+        );
+        assert!(
+            !dest.path().join("app").exists(),
+            "the second commit's files must not be present"
+        );
         assert_eq!(git_sync(dest.path(), &["rev-parse", "HEAD"]), first);
     }
 
@@ -195,7 +266,10 @@ mod tests {
         let dest = tempfile::tempdir().expect("tempdir");
         let url = format!("file://{}", repo.path().display());
         let r = checkout_with(&spec(&url, &"f".repeat(40)), dest.path(), FILE_OK).await;
-        assert!(matches!(r, Err(CheckoutError::Git { step: "fetch", .. })), "{r:?}");
+        assert!(
+            matches!(r, Err(CheckoutError::Git { step: "fetch", .. })),
+            "{r:?}"
+        );
     }
 
     #[tokio::test]
@@ -214,10 +288,27 @@ mod tests {
         let dest = tempfile::tempdir().expect("tempdir");
         let url = format!("file://{}", repo.path().display());
         // Same call as the test-only path but with the transport NOT allowed: git must refuse.
-        let opts = CheckoutOptions { allow_file_transport: false };
-        step(dest.path(), opts, "init", &["init", "-q"]).await.expect("init");
-        step(dest.path(), opts, "remote add", &["remote", "add", "origin", &url]).await.expect("add");
-        let r = step(dest.path(), opts, "fetch", &["fetch", "--depth", "1", "origin", &first]).await;
+        let opts = CheckoutOptions {
+            allow_file_transport: false,
+        };
+        step(dest.path(), opts, "init", &["init", "-q"])
+            .await
+            .expect("init");
+        step(
+            dest.path(),
+            opts,
+            "remote add",
+            &["remote", "add", "origin", &url],
+        )
+        .await
+        .expect("add");
+        let r = step(
+            dest.path(),
+            opts,
+            "fetch",
+            &["fetch", "--depth", "1", "origin", &first],
+        )
+        .await;
         assert!(r.is_err(), "protocol.allow=never must block file://");
     }
 }

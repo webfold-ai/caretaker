@@ -61,7 +61,10 @@ mod tests {
         let path = dir.path().join("runner_id");
         let id = load_or_create_runner_id(&path).expect("must create a fresh id");
         assert!(!id.is_empty());
-        assert_eq!(std::fs::read_to_string(&path).expect("read back").trim(), id);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read back").trim(),
+            id
+        );
     }
 
     #[test]

@@ -35,7 +35,9 @@ const MAX_CONNECTIONS: usize = 64;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RuleError {
-    #[error("allowlist entry {0:?} is not host or host:port (no wildcards, no credentials, no path)")]
+    #[error(
+        "allowlist entry {0:?} is not host or host:port (no wildcards, no credentials, no path)"
+    )]
     Bad(String),
 }
 
@@ -69,7 +71,9 @@ fn parse_authority(s: &str, default_port: Option<u16>) -> Option<(String, u16)> 
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let ok_host = !host.is_empty()
         && (host.parse::<IpAddr>().is_ok()
-            || host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'));
+            || host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'));
     if !ok_host || host.starts_with('.') || host.contains("..") {
         return None;
     }
@@ -100,8 +104,14 @@ pub struct Policy {
 
 impl Policy {
     pub fn from_entries<S: AsRef<str>>(entries: &[S]) -> Result<Self, RuleError> {
-        let rules = entries.iter().map(|e| Rule::parse(e.as_ref())).collect::<Result<_, _>>()?;
-        Ok(Self { rules, allow_private: false })
+        let rules = entries
+            .iter()
+            .map(|e| Rule::parse(e.as_ref()))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            rules,
+            allow_private: false,
+        })
     }
 
     #[must_use]
@@ -124,7 +134,12 @@ impl Policy {
 pub fn is_private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
-            a.is_loopback() || a.is_private() || a.is_link_local() || a.is_unspecified() || a.is_broadcast() || a.is_multicast()
+            a.is_loopback()
+                || a.is_private()
+                || a.is_link_local()
+                || a.is_unspecified()
+                || a.is_broadcast()
+                || a.is_multicast()
                 || (a.octets()[0] == 100 && (a.octets()[1] & 0xC0) == 64) // 100.64.0.0/10 CGNAT
         }
         IpAddr::V6(a) => {
@@ -191,8 +206,12 @@ pub struct TracingLog;
 impl ConnectionLog for TracingLog {
     fn record(&self, e: &ConnectionEvent) {
         match &e.decision {
-            Decision::Allowed => tracing::info!(label = %e.label, client = %e.client, target = %e.target, up = e.bytes_up, down = e.bytes_down, "egress allowed"),
-            Decision::Denied(r) => tracing::warn!(label = %e.label, client = %e.client, target = %e.target, reason = ?r, "egress denied"),
+            Decision::Allowed => {
+                tracing::info!(label = %e.label, client = %e.client, target = %e.target, up = e.bytes_up, down = e.bytes_down, "egress allowed")
+            }
+            Decision::Denied(r) => {
+                tracing::warn!(label = %e.label, client = %e.client, target = %e.target, reason = ?r, "egress denied")
+            }
         }
     }
 }
@@ -205,7 +224,12 @@ pub struct Proxy {
 
 impl Proxy {
     /// Bind `bind` (use port 0 for an ephemeral one) and serve until shut down.
-    pub async fn start(bind: SocketAddr, policy: Policy, log: Arc<dyn ConnectionLog>, label: impl Into<String>) -> std::io::Result<Self> {
+    pub async fn start(
+        bind: SocketAddr,
+        policy: Policy,
+        log: Arc<dyn ConnectionLog>,
+        label: impl Into<String>,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind(bind).await?;
         let addr = listener.local_addr()?;
         let policy = Arc::new(policy);
@@ -213,11 +237,21 @@ impl Proxy {
         let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let task = tokio::spawn(async move {
             loop {
-                let Ok((sock, client)) = listener.accept().await else { return };
+                let Ok((sock, client)) = listener.accept().await else {
+                    return;
+                };
                 let (policy, log, label) = (policy.clone(), log.clone(), label.clone());
                 let permit = permits.clone().try_acquire_owned().ok();
                 tokio::spawn(async move {
-                    handle(sock, client, &policy, log.as_ref(), &label, permit.is_some()).await;
+                    handle(
+                        sock,
+                        client,
+                        &policy,
+                        log.as_ref(),
+                        &label,
+                        permit.is_some(),
+                    )
+                    .await;
                     drop(permit);
                 });
             }
@@ -264,12 +298,22 @@ async fn read_request_line(sock: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 }
 
 async fn deny(sock: &mut TcpStream, reason: DenyReason) {
-    let body = format!("HTTP/1.1 {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", reason.status());
+    let body = format!(
+        "HTTP/1.1 {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+        reason.status()
+    );
     let _ = sock.write_all(body.as_bytes()).await;
     let _ = sock.shutdown().await;
 }
 
-async fn handle(mut sock: TcpStream, client: SocketAddr, policy: &Policy, log: &dyn ConnectionLog, label: &str, admitted: bool) {
+async fn handle(
+    mut sock: TcpStream,
+    client: SocketAddr,
+    policy: &Policy,
+    log: &dyn ConnectionLog,
+    label: &str,
+    admitted: bool,
+) {
     let event = |target: &str, decision: Decision, up: u64, down: u64| ConnectionEvent {
         at: chrono::Utc::now(),
         label: label.to_owned(),
@@ -280,29 +324,55 @@ async fn handle(mut sock: TcpStream, client: SocketAddr, policy: &Policy, log: &
         bytes_down: down,
     };
     if !admitted {
-        log.record(&event("", Decision::Denied(DenyReason::TooManyConnections), 0, 0));
+        log.record(&event(
+            "",
+            Decision::Denied(DenyReason::TooManyConnections),
+            0,
+            0,
+        ));
         return deny(&mut sock, DenyReason::TooManyConnections).await;
     }
-    let Ok(Some((line, leftover))) = tokio::time::timeout(HEADER_TIMEOUT, read_request_line(&mut sock)).await else {
+    let Ok(Some((line, leftover))) =
+        tokio::time::timeout(HEADER_TIMEOUT, read_request_line(&mut sock)).await
+    else {
         log.record(&event("", Decision::Denied(DenyReason::BadRequest), 0, 0));
         return deny(&mut sock, DenyReason::BadRequest).await;
     };
     let mut parts = line.split(' ');
-    let (method, target, version) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let (method, target, version) = (
+        parts.next().unwrap_or(""),
+        parts.next().unwrap_or(""),
+        parts.next().unwrap_or(""),
+    );
     if !version.starts_with("HTTP/1.") || parts.next().is_some() {
         log.record(&event("", Decision::Denied(DenyReason::BadRequest), 0, 0));
         return deny(&mut sock, DenyReason::BadRequest).await;
     }
     if method != "CONNECT" {
-        log.record(&event(target, Decision::Denied(DenyReason::MethodNotAllowed), 0, 0));
+        log.record(&event(
+            target,
+            Decision::Denied(DenyReason::MethodNotAllowed),
+            0,
+            0,
+        ));
         return deny(&mut sock, DenyReason::MethodNotAllowed).await;
     }
     let Some((host, port)) = parse_authority(target, None) else {
-        log.record(&event(target, Decision::Denied(DenyReason::BadRequest), 0, 0));
+        log.record(&event(
+            target,
+            Decision::Denied(DenyReason::BadRequest),
+            0,
+            0,
+        ));
         return deny(&mut sock, DenyReason::BadRequest).await;
     };
     if !policy.allows(&host, port) {
-        log.record(&event(target, Decision::Denied(DenyReason::NotAllowlisted), 0, 0));
+        log.record(&event(
+            target,
+            Decision::Denied(DenyReason::NotAllowlisted),
+            0,
+            0,
+        ));
         return deny(&mut sock, DenyReason::NotAllowlisted).await;
     }
     let addrs: Vec<SocketAddr> = match tokio::net::lookup_host((host.as_str(), port)).await {
@@ -310,12 +380,22 @@ async fn handle(mut sock: TcpStream, client: SocketAddr, policy: &Policy, log: &
         Err(_) => Vec::new(),
     };
     if addrs.is_empty() {
-        log.record(&event(target, Decision::Denied(DenyReason::ResolveFailed), 0, 0));
+        log.record(&event(
+            target,
+            Decision::Denied(DenyReason::ResolveFailed),
+            0,
+            0,
+        ));
         return deny(&mut sock, DenyReason::ResolveFailed).await;
     }
     // Every address must pass: one private answer among public ones is still a denial.
     if !policy.allow_private && addrs.iter().any(|a| is_private(a.ip())) {
-        log.record(&event(target, Decision::Denied(DenyReason::PrivateAddress), 0, 0));
+        log.record(&event(
+            target,
+            Decision::Denied(DenyReason::PrivateAddress),
+            0,
+            0,
+        ));
         return deny(&mut sock, DenyReason::PrivateAddress).await;
     }
     let mut upstream = None;
@@ -326,16 +406,30 @@ async fn handle(mut sock: TcpStream, client: SocketAddr, policy: &Policy, log: &
         }
     }
     let Some(mut upstream) = upstream else {
-        log.record(&event(target, Decision::Denied(DenyReason::ConnectFailed), 0, 0));
+        log.record(&event(
+            target,
+            Decision::Denied(DenyReason::ConnectFailed),
+            0,
+            0,
+        ));
         return deny(&mut sock, DenyReason::ConnectFailed).await;
     };
-    if sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.is_err() {
+    if sock
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .await
+        .is_err()
+    {
         return;
     }
     if !leftover.is_empty() && upstream.write_all(&leftover).await.is_err() {
         return;
     }
-    let (up, down) = match tokio::time::timeout(MAX_TUNNEL, tokio::io::copy_bidirectional(&mut sock, &mut upstream)).await {
+    let (up, down) = match tokio::time::timeout(
+        MAX_TUNNEL,
+        tokio::io::copy_bidirectional(&mut sock, &mut upstream),
+    )
+    .await
+    {
         Ok(Ok(pair)) => pair,
         _ => (0, 0),
     };
@@ -359,17 +453,52 @@ mod tests {
 
     #[test]
     fn rules_parse_and_refuse_wildcards_credentials_and_paths() {
-        assert_eq!(Rule::parse("Crates.Example").unwrap(), Rule { host: "crates.example".into(), port: 443 });
+        assert_eq!(
+            Rule::parse("Crates.Example").unwrap(),
+            Rule {
+                host: "crates.example".into(),
+                port: 443
+            }
+        );
         assert_eq!(Rule::parse("h.example:8443").unwrap().port, 8443);
-        assert_eq!(Rule::parse("[::1]:9").unwrap(), Rule { host: "::1".into(), port: 9 });
-        for bad in ["*.example.com", "u:p@h.example", "h.example/x", "", "h.example:0", "h.example:99999", "::1", ".x", "a..b", "a b"] {
+        assert_eq!(
+            Rule::parse("[::1]:9").unwrap(),
+            Rule {
+                host: "::1".into(),
+                port: 9
+            }
+        );
+        for bad in [
+            "*.example.com",
+            "u:p@h.example",
+            "h.example/x",
+            "",
+            "h.example:0",
+            "h.example:99999",
+            "::1",
+            ".x",
+            "a..b",
+            "a b",
+        ] {
             assert!(Rule::parse(bad).is_err(), "{bad:?}");
         }
     }
 
     #[test]
     fn private_ranges_are_recognised() {
-        for s in ["127.0.0.1", "10.1.2.3", "192.168.0.9", "172.16.0.1", "169.254.1.1", "0.0.0.0", "100.64.0.1", "::1", "fe80::1", "fd00::1", "::ffff:10.0.0.1"] {
+        for s in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.0.9",
+            "172.16.0.1",
+            "169.254.1.1",
+            "0.0.0.0",
+            "100.64.0.1",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:10.0.0.1",
+        ] {
             assert!(is_private(s.parse().unwrap()), "{s}");
         }
         for s in ["8.8.8.8", "1.1.1.1", "2606:4700::1111"] {
@@ -384,7 +513,9 @@ mod tests {
         let h = hits.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((mut s, _)) = l.accept().await else { return };
+                let Ok((mut s, _)) = l.accept().await else {
+                    return;
+                };
                 h.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
                     let mut b = [0u8; 64];
@@ -416,7 +547,9 @@ mod tests {
     async fn proxy_for(entries: &[&str], allow_private: bool, log: Arc<Mem>) -> Proxy {
         let mut p = Policy::from_entries(entries).unwrap();
         p.allow_private = allow_private;
-        Proxy::start("127.0.0.1:0".parse().unwrap(), p, log, "job-1").await.unwrap()
+        Proxy::start("127.0.0.1:0".parse().unwrap(), p, log, "job-1")
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -431,7 +564,9 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         tokio::time::sleep(Duration::from_millis(100)).await;
         let ev = log.0.lock().unwrap();
-        assert!(ev.iter().any(|e| e.decision == Decision::Allowed && e.target == echo.to_string() && e.label == "job-1"));
+        assert!(ev.iter().any(|e| e.decision == Decision::Allowed
+            && e.target == echo.to_string()
+            && e.label == "job-1"));
     }
 
     // Negative controls: each refusal is checked against the allowed case above, and the origin
@@ -448,8 +583,15 @@ mod tests {
         let mut all = Vec::new();
         let mut chunk = [0u8; 128];
         while !String::from_utf8_lossy(&all).contains("pipelined") {
-            let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut chunk)).await.unwrap().unwrap();
-            assert!(n > 0, "closed before the echo: {}", String::from_utf8_lossy(&all));
+            let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut chunk))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                n > 0,
+                "closed before the echo: {}",
+                String::from_utf8_lossy(&all)
+            );
             all.extend_from_slice(&chunk[..n]);
         }
     }
@@ -459,17 +601,37 @@ mod tests {
         let (echo, hits) = echo_server().await;
         let log = Arc::new(Mem::default());
         let proxy = proxy_for(&["only.example:443"], true, log.clone()).await;
-        let got = ask(proxy.addr(), &format!("CONNECT {echo} HTTP/1.1\r\n\r\n"), None).await;
+        let got = ask(
+            proxy.addr(),
+            &format!("CONNECT {echo} HTTP/1.1\r\n\r\n"),
+            None,
+        )
+        .await;
         assert!(got.starts_with("HTTP/1.1 403"), "{got}");
         assert_eq!(hits.load(Ordering::SeqCst), 0);
-        assert!(log.0.lock().unwrap().iter().any(|e| e.decision == Decision::Denied(DenyReason::NotAllowlisted)));
+        assert!(log
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.decision == Decision::Denied(DenyReason::NotAllowlisted)));
     }
 
     #[tokio::test]
     async fn the_right_host_on_the_wrong_port_is_refused() {
         let (echo, hits) = echo_server().await;
-        let proxy = proxy_for(&[&format!("127.0.0.1:{}", echo.port() + 1)], true, Arc::default()).await;
-        let got = ask(proxy.addr(), &format!("CONNECT {echo} HTTP/1.1\r\n\r\n"), None).await;
+        let proxy = proxy_for(
+            &[&format!("127.0.0.1:{}", echo.port() + 1)],
+            true,
+            Arc::default(),
+        )
+        .await;
+        let got = ask(
+            proxy.addr(),
+            &format!("CONNECT {echo} HTTP/1.1\r\n\r\n"),
+            None,
+        )
+        .await;
         assert!(got.starts_with("HTTP/1.1 403"), "{got}");
         assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
@@ -480,22 +642,47 @@ mod tests {
         let entry = format!("localhost:{}", echo.port());
         let log = Arc::new(Mem::default());
         let proxy = proxy_for(&[&entry], false, log.clone()).await;
-        let got = ask(proxy.addr(), &format!("CONNECT {entry} HTTP/1.1\r\n\r\n"), None).await;
+        let got = ask(
+            proxy.addr(),
+            &format!("CONNECT {entry} HTTP/1.1\r\n\r\n"),
+            None,
+        )
+        .await;
         assert!(got.starts_with("HTTP/1.1 403"), "{got}");
         assert_eq!(hits.load(Ordering::SeqCst), 0);
-        assert!(log.0.lock().unwrap().iter().any(|e| e.decision == Decision::Denied(DenyReason::PrivateAddress)));
+        assert!(log
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.decision == Decision::Denied(DenyReason::PrivateAddress)));
         // Control: the same request with the operator switch on goes through.
         let proxy2 = proxy_for(&[&entry], true, Arc::default()).await;
-        let ok = ask(proxy2.addr(), &format!("CONNECT {entry} HTTP/1.1\r\n\r\n"), None).await;
+        let ok = ask(
+            proxy2.addr(),
+            &format!("CONNECT {entry} HTTP/1.1\r\n\r\n"),
+            None,
+        )
+        .await;
         assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
     }
 
     #[tokio::test]
     async fn plain_http_proxying_and_malformed_requests_are_refused() {
         let proxy = proxy_for(&["h.example"], true, Arc::default()).await;
-        let a = ask(proxy.addr(), "GET http://h.example/ HTTP/1.1\r\nHost: h.example\r\n\r\n", None).await;
+        let a = ask(
+            proxy.addr(),
+            "GET http://h.example/ HTTP/1.1\r\nHost: h.example\r\n\r\n",
+            None,
+        )
+        .await;
         assert!(a.starts_with("HTTP/1.1 405"), "{a}");
-        let b = ask(proxy.addr(), "CONNECT u:p@h.example:443 HTTP/1.1\r\n\r\n", None).await;
+        let b = ask(
+            proxy.addr(),
+            "CONNECT u:p@h.example:443 HTTP/1.1\r\n\r\n",
+            None,
+        )
+        .await;
         assert!(b.starts_with("HTTP/1.1 400"), "{b}");
         let c = ask(proxy.addr(), "nonsense\r\n\r\n", None).await;
         assert!(c.starts_with("HTTP/1.1 400"), "{c}");
@@ -504,7 +691,10 @@ mod tests {
     #[tokio::test]
     async fn an_oversized_header_is_refused() {
         let proxy = proxy_for(&["h.example"], true, Arc::default()).await;
-        let big = format!("CONNECT h.example:443 HTTP/1.1\r\nX: {}", "a".repeat(MAX_HEADER_BYTES + 10));
+        let big = format!(
+            "CONNECT h.example:443 HTTP/1.1\r\nX: {}",
+            "a".repeat(MAX_HEADER_BYTES + 10)
+        );
         let got = ask(proxy.addr(), &big, None).await;
         assert!(got.starts_with("HTTP/1.1 400"), "{got}");
     }

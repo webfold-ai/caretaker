@@ -28,26 +28,49 @@ pub fn is_digest_pinned_image(s: &str) -> bool {
     if !is_safe_docker_identifier(s) {
         return false;
     }
-    let Some((name, digest)) = s.split_once("@sha256:") else { return false; };
-    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    let Some((name, digest)) = s.split_once("@sha256:") else {
+        return false;
+    };
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return false;
     }
     let mut parts: Vec<_> = name.split('/').collect();
-    let Some(last) = parts.pop() else { return false; };
-    let (last, tag) = last.split_once(':').map_or((last, None), |(n, t)| (n, Some(t)));
+    let Some(last) = parts.pop() else {
+        return false;
+    };
+    let (last, tag) = last
+        .split_once(':')
+        .map_or((last, None), |(n, t)| (n, Some(t)));
     if let Some(tag) = tag {
-        if tag.is_empty() || tag.len() > 128 || tag.starts_with(['.', '-'])
-            || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')) {
+        if tag.is_empty()
+            || tag.len() > 128
+            || tag.starts_with(['.', '-'])
+            || !tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        {
             return false;
         }
     }
     if !parts.is_empty() && (parts[0].contains(['.', ':']) || parts[0] == "localhost") {
         let registry = parts.remove(0);
-        let (host, port) = registry.split_once(':').map_or((registry, None), |(h, p)| (h, Some(p)));
+        let (host, port) = registry
+            .split_once(':')
+            .map_or((registry, None), |(h, p)| (h, Some(p)));
         if port.is_some_and(|p| p.parse::<u16>().map_or(true, |n| n == 0))
-            || !host.split('.').all(|label| !label.is_empty()
-                && !label.starts_with('-') && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')) {
+            || !host.split('.').all(|label| {
+                !label.is_empty()
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+        {
             return false;
         }
     }
@@ -74,18 +97,54 @@ mod tests {
     #[test]
     fn digest_references_require_a_valid_name_and_full_lowercase_sha256() {
         let digest = "a1".repeat(32);
-        for name in ["alpine", "alpine:3.20", "ghcr.io/team/image", "localhost:5000/team/image:v1"] {
-            assert!(is_digest_pinned_image(&format!("{name}@sha256:{digest}")), "{name}");
+        for name in [
+            "alpine",
+            "alpine:3.20",
+            "ghcr.io/team/image",
+            "localhost:5000/team/image:v1",
+        ] {
+            assert!(
+                is_digest_pinned_image(&format!("{name}@sha256:{digest}")),
+                "{name}"
+            );
         }
-        for bad in ["", "alpine", "alpine:3.20", "--privileged", "@sha256:",
-            "alpine@sha256:abc", "alpine@sha512:abc"] {
+        for bad in [
+            "",
+            "alpine",
+            "alpine:3.20",
+            "--privileged",
+            "@sha256:",
+            "alpine@sha256:abc",
+            "alpine@sha512:abc",
+        ] {
             assert!(!is_digest_pinned_image(bad), "{bad}");
         }
-        for name in ["", "-image", "/image", "team//image", "image/", "IMAGE", "image:",
-            "host:0/image", "host:abc/image", "host:65536/image", "host:/image", "a@b", "image:bad:tag"] {
-            assert!(!is_digest_pinned_image(&format!("{name}@sha256:{digest}")), "{name}");
+        for name in [
+            "",
+            "-image",
+            "/image",
+            "team//image",
+            "image/",
+            "IMAGE",
+            "image:",
+            "host:0/image",
+            "host:abc/image",
+            "host:65536/image",
+            "host:/image",
+            "a@b",
+            "image:bad:tag",
+        ] {
+            assert!(
+                !is_digest_pinned_image(&format!("{name}@sha256:{digest}")),
+                "{name}"
+            );
         }
-        for digest in ["a".repeat(63), "a".repeat(65), "G".repeat(64), "A".repeat(64)] {
+        for digest in [
+            "a".repeat(63),
+            "a".repeat(65),
+            "G".repeat(64),
+            "A".repeat(64),
+        ] {
             assert!(!is_digest_pinned_image(&format!("image@sha256:{digest}")));
         }
     }
@@ -104,14 +163,24 @@ mod tests {
 
     #[test]
     fn rejects_flag_shapes() {
-        for s in ["--privileged", "-v=/:/host", "--security-opt=apparmor=unconfined", "-"] {
+        for s in [
+            "--privileged",
+            "-v=/:/host",
+            "--security-opt=apparmor=unconfined",
+            "-",
+        ] {
             assert!(!is_safe_docker_identifier(s), "accepted leading-dash: {s}");
         }
     }
 
     #[test]
     fn rejects_shell_metacharacters_and_whitespace() {
-        for s in ["alpine;rm -rf /", "alpine image", "alpine`whoami`", "alpine|sh"] {
+        for s in [
+            "alpine;rm -rf /",
+            "alpine image",
+            "alpine`whoami`",
+            "alpine|sh",
+        ] {
             assert!(!is_safe_docker_identifier(s), "accepted: {s:?}");
         }
     }

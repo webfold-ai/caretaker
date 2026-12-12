@@ -20,12 +20,16 @@ pub enum JobOutcome {
     /// never a `Succeeded` carrying a nonzero code — there is exactly one way to represent
     /// "exited 0" so callers can match on the variant instead of also checking a field.
     Succeeded,
-    Failed { exit_code: i32 },
+    Failed {
+        exit_code: i32,
+    },
     TimedOut,
     OomKilled,
     /// Never actually started, or was killed for a reason unrelated to the job's own exit —
     /// executor setup failure, sandbox creation failure, spec validation failure.
-    Aborted { reason: String },
+    Aborted {
+        reason: String,
+    },
 }
 
 impl JobOutcome {
@@ -91,12 +95,20 @@ mod tests {
 
     #[test]
     fn stdout_tail_round_trips_and_is_optional_on_the_wire() {
-        let with = JobOutput { artifacts: vec![], stdout_tail: Some("x".to_owned()) };
+        let with = JobOutput {
+            artifacts: vec![],
+            stdout_tail: Some("x".to_owned()),
+        };
         let json = serde_json::to_string(&with).unwrap();
         assert_eq!(serde_json::from_str::<JobOutput>(&json).unwrap(), with);
         // Results written before the field existed still parse, and an empty tail is not serialised.
-        assert_eq!(serde_json::from_str::<JobOutput>(r#"{"artifacts":[]}"#).unwrap(), JobOutput::default());
-        assert!(!serde_json::to_string(&JobOutput::default()).unwrap().contains("stdout_tail"));
+        assert_eq!(
+            serde_json::from_str::<JobOutput>(r#"{"artifacts":[]}"#).unwrap(),
+            JobOutput::default()
+        );
+        assert!(!serde_json::to_string(&JobOutput::default())
+            .unwrap()
+            .contains("stdout_tail"));
     }
 
     #[test]
@@ -105,7 +117,10 @@ mod tests {
         assert!(!JobOutcome::Failed { exit_code: 1 }.is_success());
         assert!(!JobOutcome::TimedOut.is_success());
         assert!(!JobOutcome::OomKilled.is_success());
-        assert!(!JobOutcome::Aborted { reason: "x".to_string() }.is_success());
+        assert!(!JobOutcome::Aborted {
+            reason: "x".to_string()
+        }
+        .is_success());
     }
 
     #[test]

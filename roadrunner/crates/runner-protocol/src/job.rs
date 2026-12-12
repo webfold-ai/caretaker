@@ -91,14 +91,26 @@ pub struct SourceSpec {
 impl SourceSpec {
     pub fn validate(&self) -> Result<(), JobSpecError> {
         let c = &self.commit;
-        if c.len() != 40 || !c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-            return Err(JobSpecError::BadSource(format!("commit must be 40 lowercase hex, got {c:?}")));
+        if c.len() != 40
+            || !c
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(JobSpecError::BadSource(format!(
+                "commit must be 40 lowercase hex, got {c:?}"
+            )));
         }
         if !self.repo_url.starts_with("https://") || self.repo_url.contains(char::is_whitespace) {
-            return Err(JobSpecError::BadSource(format!("repo_url must be an https:// URL, got {:?}", self.repo_url)));
+            return Err(JobSpecError::BadSource(format!(
+                "repo_url must be an https:// URL, got {:?}",
+                self.repo_url
+            )));
         }
         if !is_safe_relative_path(&self.subdir) {
-            return Err(JobSpecError::BadSource(format!("subdir must be relative with no `..`, got {:?}", self.subdir)));
+            return Err(JobSpecError::BadSource(format!(
+                "subdir must be relative with no `..`, got {:?}",
+                self.subdir
+            )));
         }
         Ok(())
     }
@@ -287,12 +299,21 @@ mod tests {
 
     #[test]
     fn non_https_remotes_are_refused() {
-        for url in ["git@github.com:acme/site.git", "file:///etc", "ssh://x/y", "http://x/y", "https://x/y z"] {
+        for url in [
+            "git@github.com:acme/site.git",
+            "file:///etc",
+            "ssh://x/y",
+            "http://x/y",
+            "https://x/y z",
+        ] {
             let mut s = spec(TrustClass::Trusted, NetworkPolicy::None);
             let mut src = pinned_source();
             src.repo_url = url.to_string();
             s.source = Some(src);
-            assert!(matches!(s.validate(), Err(JobSpecError::BadSource(_))), "{url}");
+            assert!(
+                matches!(s.validate(), Err(JobSpecError::BadSource(_))),
+                "{url}"
+            );
         }
     }
 
@@ -303,11 +324,17 @@ mod tests {
             let mut src = pinned_source();
             src.subdir = bad.to_string();
             s.source = Some(src);
-            assert!(matches!(s.validate(), Err(JobSpecError::BadSource(_))), "subdir {bad}");
+            assert!(
+                matches!(s.validate(), Err(JobSpecError::BadSource(_))),
+                "subdir {bad}"
+            );
 
             let mut s = spec(TrustClass::Trusted, NetworkPolicy::None);
             s.workdir = Some(bad.to_string());
-            assert!(matches!(s.validate(), Err(JobSpecError::BadWorkdir(_))), "workdir {bad}");
+            assert!(
+                matches!(s.validate(), Err(JobSpecError::BadWorkdir(_))),
+                "workdir {bad}"
+            );
         }
     }
 
@@ -315,7 +342,9 @@ mod tests {
     fn every_network_policy_round_trips_through_json() {
         for p in [
             NetworkPolicy::None,
-            NetworkPolicy::Allowlist { hosts: vec!["registry.npmjs.org".to_string()] },
+            NetworkPolicy::Allowlist {
+                hosts: vec!["registry.npmjs.org".to_string()],
+            },
             NetworkPolicy::Unrestricted,
         ] {
             let json = serde_json::to_string(&p).expect("every policy must serialise");
@@ -323,7 +352,10 @@ mod tests {
             assert_eq!(back, p, "{json}");
         }
         assert_eq!(
-            serde_json::to_string(&NetworkPolicy::Allowlist { hosts: vec!["a".to_string()] }).expect("json"),
+            serde_json::to_string(&NetworkPolicy::Allowlist {
+                hosts: vec!["a".to_string()]
+            })
+            .expect("json"),
             r#"{"kind":"allowlist","hosts":["a"]}"#
         );
     }
@@ -342,6 +374,9 @@ mod tests {
         let a = JobId::new();
         let b = JobId::new();
         assert_ne!(a, b);
-        assert!(b.0.as_bytes() >= a.0.as_bytes(), "v7 UUIDs should sort by creation order");
+        assert!(
+            b.0.as_bytes() >= a.0.as_bytes(),
+            "v7 UUIDs should sort by creation order"
+        );
     }
 }

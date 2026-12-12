@@ -34,16 +34,25 @@ const SCRATCH: &str = "/tmp:rw,nosuid,nodev,size=67108864,mode=1777";
 
 /// Validate before checkout/proxy setup, and again at the only argv boundary.
 pub(crate) fn validate_spec(spec: &JobSpec) -> Result<(), DockerCliError> {
-    spec.validate().map_err(|e| DockerCliError::InvalidSpec(e.to_string()))?;
+    spec.validate()
+        .map_err(|e| DockerCliError::InvalidSpec(e.to_string()))?;
     if !is_digest_pinned_image(&spec.image) {
         return Err(DockerCliError::UnsafeImage(spec.image.clone()));
     }
     let memory = spec.resources.memory_limit_bytes.unwrap_or(DEFAULT_MEMORY);
     let cpus = spec.resources.cpu_limit.unwrap_or(DEFAULT_CPUS);
     if !(6 * 1024 * 1024..=MAX_MEMORY).contains(&memory)
-        || !cpus.is_finite() || cpus < 0.01 || cpus > MAX_CPUS
-        || spec.resources.cpuset_cpus.is_some_and(|(start, end)| start > end) {
-        return Err(DockerCliError::InvalidSpec("invalid or excessive OCI resource budget".to_string()));
+        || !cpus.is_finite()
+        || cpus < 0.01
+        || cpus > MAX_CPUS
+        || spec
+            .resources
+            .cpuset_cpus
+            .is_some_and(|(start, end)| start > end)
+    {
+        return Err(DockerCliError::InvalidSpec(
+            "invalid or excessive OCI resource budget".to_string(),
+        ));
     }
     Ok(())
 }
@@ -55,7 +64,11 @@ pub(crate) const WORKSPACE_MOUNT: &str = "/workspace";
 /// the job's own relative `workdir`. All three were validated to contain no `..`.
 fn container_workdir(spec: &JobSpec) -> String {
     let mut path = WORKSPACE_MOUNT.to_string();
-    let sub = spec.source.as_ref().map(|s| s.subdir.as_str()).unwrap_or("");
+    let sub = spec
+        .source
+        .as_ref()
+        .map(|s| s.subdir.as_str())
+        .unwrap_or("");
     for part in [sub, spec.workdir.as_deref().unwrap_or("")] {
         let part = part.trim_matches('/');
         if !part.is_empty() {
@@ -68,7 +81,9 @@ fn container_workdir(spec: &JobSpec) -> String {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DockerCliError {
-    #[error("image {0:?} must be a valid digest-pinned reference (name@sha256:<64 lowercase hex>)")]
+    #[error(
+        "image {0:?} must be a valid digest-pinned reference (name@sha256:<64 lowercase hex>)"
+    )]
     UnsafeImage(String),
     #[error("invalid OCI job: {0}")]
     InvalidSpec(String),
@@ -107,22 +122,50 @@ fn create_args(spec: &JobSpec, workspace: Option<&std::path::Path>) -> Vec<Strin
     create_args_with(spec, workspace, None).expect("valid test spec")
 }
 
-fn create_args_with(spec: &JobSpec, workspace: Option<&std::path::Path>, egress: Option<&EgressAttach>) -> Result<Vec<String>, DockerCliError> {
+fn create_args_with(
+    spec: &JobSpec,
+    workspace: Option<&std::path::Path>,
+    egress: Option<&EgressAttach>,
+) -> Result<Vec<String>, DockerCliError> {
     validate_spec(spec)?;
     if let Some(dir) = workspace {
         // Bind syntax must not be able to smuggle additional mount options.
-        if !dir.is_absolute() || dir.to_str().is_none() || dir.to_string_lossy().contains([':', ',']) {
-            return Err(DockerCliError::InvalidSpec("unsafe workspace path".to_string()));
+        if !dir.is_absolute()
+            || dir.to_str().is_none()
+            || dir.to_string_lossy().contains([':', ','])
+        {
+            return Err(DockerCliError::InvalidSpec(
+                "unsafe workspace path".to_string(),
+            ));
         }
     }
     let memory = spec.resources.memory_limit_bytes.unwrap_or(DEFAULT_MEMORY);
     let cpu = spec.resources.cpu_limit.unwrap_or(DEFAULT_CPUS);
-    let mut args: Vec<String> = ["create", "--cap-drop", "ALL", "--security-opt",
-        "no-new-privileges:true", "--read-only", "--pids-limit", PIDS_LIMIT,
-        "--tmpfs", SCRATCH, "--user", NONROOT_USER]
-        .into_iter().map(str::to_string).collect();
-    args.extend(["-m".to_string(), memory.to_string(), "--memory-swap".to_string(),
-        memory.to_string(), "--cpus".to_string(), cpu.to_string()]);
+    let mut args: Vec<String> = [
+        "create",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--read-only",
+        "--pids-limit",
+        PIDS_LIMIT,
+        "--tmpfs",
+        SCRATCH,
+        "--user",
+        NONROOT_USER,
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    args.extend([
+        "-m".to_string(),
+        memory.to_string(),
+        "--memory-swap".to_string(),
+        memory.to_string(),
+        "--cpus".to_string(),
+        cpu.to_string(),
+    ]);
     if let Some((start, end)) = spec.resources.cpuset_cpus {
         args.push("--cpuset-cpus".to_string());
         args.push(format!("{start}-{end}"));
@@ -250,13 +293,19 @@ pub(crate) async fn exec_streaming(
             Ok(status) => status.map_err(DockerCliError::Spawn)?,
             Err(_elapsed) => {
                 let _ = child.kill().await;
-                return Ok(ExecOutcome { exit_code: None, timed_out: true });
+                return Ok(ExecOutcome {
+                    exit_code: None,
+                    timed_out: true,
+                });
             }
         },
         None => wait_and_drain.await.map_err(DockerCliError::Spawn)?,
     };
 
-    Ok(ExecOutcome { exit_code: status.code(), timed_out: false })
+    Ok(ExecOutcome {
+        exit_code: status.code(),
+        timed_out: false,
+    })
 }
 
 /// `docker rm -f` -- idempotent: a container that's already gone is not an error, matching the
@@ -284,7 +333,14 @@ pub(crate) async fn remove(container_id: &str) -> Result<(), DockerCliError> {
 
 /// `docker network create --internal NAME`: a bridge with no route to the outside.
 pub(crate) async fn create_internal_network(name: &str) -> Result<(), DockerCliError> {
-    run_capture(&["network".to_string(), "create".to_string(), "--internal".to_string(), name.to_string()]).await.map(|_| ())
+    run_capture(&[
+        "network".to_string(),
+        "create".to_string(),
+        "--internal".to_string(),
+        name.to_string(),
+    ])
+    .await
+    .map(|_| ())
 }
 
 /// The gateway address of `name`: the host side of the bridge, where the proxy listens.
@@ -297,13 +353,21 @@ pub(crate) async fn network_gateway(name: &str) -> Result<std::net::IpAddr, Dock
         name.to_string(),
     ])
     .await?;
-    out.parse().map_err(|_| DockerCliError::CommandFailed { command: format!("network inspect {name}"), stderr: format!("no gateway address in {out:?}") })
+    out.parse().map_err(|_| DockerCliError::CommandFailed {
+        command: format!("network inspect {name}"),
+        stderr: format!("no gateway address in {out:?}"),
+    })
 }
 
 /// `docker network rm`, idempotent.
 pub(crate) async fn remove_network(name: &str) -> Result<(), DockerCliError> {
     match run_capture(&["network".to_string(), "rm".to_string(), name.to_string()]).await {
-        Err(DockerCliError::CommandFailed { stderr, .. }) if stderr.to_ascii_lowercase().contains("not found") || stderr.to_ascii_lowercase().contains("no such network") => Ok(()),
+        Err(DockerCliError::CommandFailed { stderr, .. })
+            if stderr.to_ascii_lowercase().contains("not found")
+                || stderr.to_ascii_lowercase().contains("no such network") =>
+        {
+            Ok(())
+        }
         other => other.map(|_| ()),
     }
 }
@@ -344,7 +408,9 @@ mod tests {
             && pair("--cpus", "1")
             && pair("--tmpfs", "/tmp:rw,nosuid,nodev,size=67108864,mode=1777")
             && pair("--network", "none")
-            && args.iter().any(|a| a == &format!("alpine@sha256:{}", "a".repeat(64)))
+            && args
+                .iter()
+                .any(|a| a == &format!("alpine@sha256:{}", "a".repeat(64)))
     }
 
     #[test]
@@ -357,8 +423,18 @@ mod tests {
     fn inert_mutations_of_each_protection_are_detected() {
         let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
         assert!(hardening_present(&args));
-        for flag in ["--cap-drop", "--security-opt", "--read-only", "--user", "--pids-limit",
-            "-m", "--memory-swap", "--cpus", "--tmpfs", "--network"] {
+        for flag in [
+            "--cap-drop",
+            "--security-opt",
+            "--read-only",
+            "--user",
+            "--pids-limit",
+            "-m",
+            "--memory-swap",
+            "--cpus",
+            "--tmpfs",
+            "--network",
+        ] {
             let mut mutant = args.clone();
             let i = mutant.iter().position(|a| a == flag).unwrap();
             mutant.remove(i);
@@ -378,7 +454,10 @@ mod tests {
     fn negative_control_cap_drop_removal_must_fail() {
         let mut args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
         args.retain(|arg| arg != "--cap-drop");
-        assert!(hardening_present(&args), "negative control: missing cap-drop detected");
+        assert!(
+            hardening_present(&args),
+            "negative control: missing cap-drop detected"
+        );
     }
 
     #[test]
@@ -394,7 +473,15 @@ mod tests {
             assert!(create_args_with(&s, None, None).is_err(), "memory={memory}");
         }
         s.resources.memory_limit_bytes = None;
-        for cpu in [0.0, 0.001, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, MAX_CPUS + 1.0] {
+        for cpu in [
+            0.0,
+            0.001,
+            -1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            MAX_CPUS + 1.0,
+        ] {
             s.resources.cpu_limit = Some(cpu);
             assert!(create_args_with(&s, None, None).is_err(), "cpu={cpu}");
         }
@@ -410,32 +497,51 @@ mod tests {
     #[test]
     fn none_network_maps_to_network_none_flag() {
         let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
-        let idx = args.iter().position(|a| a == "--network").expect("--network present");
+        let idx = args
+            .iter()
+            .position(|a| a == "--network")
+            .expect("--network present");
         assert_eq!(args[idx + 1], "none");
     }
 
     fn allow(hosts: &[&str]) -> NetworkPolicy {
-        NetworkPolicy::Allowlist { hosts: hosts.iter().map(|h| (*h).to_string()).collect() }
+        NetworkPolicy::Allowlist {
+            hosts: hosts.iter().map(|h| (*h).to_string()).collect(),
+        }
     }
 
     #[test]
     fn allowlist_without_a_proxy_or_with_no_hosts_is_network_none() {
-        for (net, att) in [(allow(&["registry.example.com"]), None), (allow(&[]), Some(&att()))] {
+        for (net, att) in [
+            (allow(&["registry.example.com"]), None),
+            (allow(&[]), Some(&att())),
+        ] {
             let args = create_args_with(&spec(net, ResourceLimits::default()), None, att).unwrap();
-            let idx = args.iter().position(|a| a == "--network").expect("--network present");
+            let idx = args
+                .iter()
+                .position(|a| a == "--network")
+                .expect("--network present");
             assert_eq!(args[idx + 1], "none");
             assert!(!args.iter().any(|a| a.starts_with("HTTPS_PROXY")));
         }
     }
 
     fn att() -> EgressAttach {
-        EgressAttach { network: "lore-job-x".to_string(), proxy_url: "http://172.20.0.1:3128".to_string() }
+        EgressAttach {
+            network: "lore-job-x".to_string(),
+            proxy_url: "http://172.20.0.1:3128".to_string(),
+        }
     }
 
     #[test]
     fn allowlist_with_a_proxy_joins_the_internal_network_and_points_every_tool_at_it() {
         let a = att();
-        let args = create_args_with(&spec(allow(&["registry.example.com"]), ResourceLimits::default()), None, Some(&a)).unwrap();
+        let args = create_args_with(
+            &spec(allow(&["registry.example.com"]), ResourceLimits::default()),
+            None,
+            Some(&a),
+        )
+        .unwrap();
         let idx = args.iter().position(|x| x == "--network").unwrap();
         assert_eq!(args[idx + 1], "lore-job-x");
         for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
@@ -446,14 +552,20 @@ mod tests {
 
     #[test]
     fn unrestricted_network_omits_the_network_flag_entirely() {
-        let args = create_args(&spec(NetworkPolicy::Unrestricted, ResourceLimits::default()), None);
+        let args = create_args(
+            &spec(NetworkPolicy::Unrestricted, ResourceLimits::default()),
+            None,
+        );
         assert!(!args.contains(&"--network".to_string()));
     }
 
     #[test]
     fn every_job_gets_the_nonroot_user_flag() {
         let args = create_args(&spec(NetworkPolicy::None, ResourceLimits::default()), None);
-        let idx = args.iter().position(|a| a == "--user").expect("--user present");
+        let idx = args
+            .iter()
+            .position(|a| a == "--user")
+            .expect("--user present");
         assert_eq!(args[idx + 1], NONROOT_USER);
     }
 
@@ -465,8 +577,14 @@ mod tests {
             cpuset_cpus: Some((0, 1)),
         };
         let args = create_args(&spec(NetworkPolicy::None, resources), None);
-        assert_eq!(args[args.iter().position(|a| a == "-m").unwrap() + 1], "536870912");
-        assert_eq!(args[args.iter().position(|a| a == "--cpus").unwrap() + 1], "1.5");
+        assert_eq!(
+            args[args.iter().position(|a| a == "-m").unwrap() + 1],
+            "536870912"
+        );
+        assert_eq!(
+            args[args.iter().position(|a| a == "--cpus").unwrap() + 1],
+            "1.5"
+        );
         assert_eq!(
             args[args.iter().position(|a| a == "--cpuset-cpus").unwrap() + 1],
             "0-1"
@@ -510,7 +628,11 @@ mod tests {
     fn the_workspace_is_the_only_mount_and_the_job_starts_in_it() {
         let dir = std::path::Path::new("/tmp/lore-ws-abc");
         let args = create_args(&with_source("", None), Some(dir));
-        let mounts: Vec<_> = args.iter().enumerate().filter(|(_, a)| *a == "-v").collect();
+        let mounts: Vec<_> = args
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "-v")
+            .collect();
         assert_eq!(mounts.len(), 1, "exactly one mount");
         assert_eq!(args[mounts[0].0 + 1], "/tmp/lore-ws-abc:/workspace:ro");
         let w = args.iter().position(|a| a == "-w").expect("-w present");
@@ -530,7 +652,12 @@ mod tests {
     #[tokio::test]
     async fn a_workspace_path_that_could_smuggle_mount_options_is_refused() {
         for bad in ["/tmp/a:b", "/tmp/a,b"] {
-            let r = create_and_start(&with_source("", None), Some(std::path::Path::new(bad)), None).await;
+            let r = create_and_start(
+                &with_source("", None),
+                Some(std::path::Path::new(bad)),
+                None,
+            )
+            .await;
             assert!(matches!(r, Err(DockerCliError::InvalidSpec(_))), "{bad}");
         }
     }

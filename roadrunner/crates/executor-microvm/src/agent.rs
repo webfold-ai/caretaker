@@ -20,8 +20,12 @@ pub enum Exit {
 }
 
 async fn connect(vsock: &Path) -> Result<BufReader<UnixStream>, String> {
-    let mut s = UnixStream::connect(vsock).await.map_err(|e| format!("connect {}: {e}", vsock.display()))?;
-    s.write_all(format!("CONNECT {AGENT_VSOCK_PORT}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    let mut s = UnixStream::connect(vsock)
+        .await
+        .map_err(|e| format!("connect {}: {e}", vsock.display()))?;
+    s.write_all(format!("CONNECT {AGENT_VSOCK_PORT}\n").as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
     let mut r = BufReader::new(s);
     let mut line = String::new();
     r.read_line(&mut line).await.map_err(|e| e.to_string())?;
@@ -33,11 +37,19 @@ async fn connect(vsock: &Path) -> Result<BufReader<UnixStream>, String> {
 
 async fn ping(vsock: &Path) -> Result<(), String> {
     let mut r = connect(vsock).await?;
-    r.get_mut().write_all(b"{\"op\":\"ping\"}\n").await.map_err(|e| e.to_string())?;
+    r.get_mut()
+        .write_all(b"{\"op\":\"ping\"}\n")
+        .await
+        .map_err(|e| e.to_string())?;
     let mut line = String::new();
     r.read_line(&mut line).await.map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_str(line.trim()).map_err(|e| format!("ping reply {line:?}: {e}"))?;
-    if v["ready"] == true { Ok(()) } else { Err(format!("not ready: {line:?}")) }
+    let v: Value =
+        serde_json::from_str(line.trim()).map_err(|e| format!("ping reply {line:?}: {e}"))?;
+    if v["ready"] == true {
+        Ok(())
+    } else {
+        Err(format!("not ready: {line:?}"))
+    }
 }
 
 /// READY: the first `{"ready":true}`. The same call ends both the cold-boot and the restore timers.
@@ -52,7 +64,9 @@ pub async fn wait_ready(vsock: &Path, timeout: Duration) -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    Err(format!("guest agent not READY within {timeout:?} (last: {last})"))
+    Err(format!(
+        "guest agent not READY within {timeout:?} (last: {last})"
+    ))
 }
 
 /// `{"op":"put","path":"/run/m1/<name>","data":..}`: the guest writes a root-only 0600 file under `/run/m1/`. Secrets
@@ -63,14 +77,21 @@ pub async fn put(vsock: &Path, path: &str, data: &str) -> Result<(), String> {
     }
     let mut r = connect(vsock).await?;
     let line = format!("{}\n", json!({"op": "put", "path": path, "data": data}));
-    r.get_mut().write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
+    r.get_mut()
+        .write_all(line.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
     let mut reply = String::new();
     tokio::time::timeout(Duration::from_secs(10), r.read_line(&mut reply))
         .await
         .map_err(|_| "put: no reply within 10 s".to_owned())?
         .map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_str(reply.trim()).map_err(|e| format!("put reply: {e}"))?;
-    if v["ok"] == true { Ok(()) } else { Err(format!("put refused for {path}: {}", v["error"])) }
+    if v["ok"] == true {
+        Ok(())
+    } else {
+        Err(format!("put refused for {path}: {}", v["error"]))
+    }
 }
 
 pub(crate) fn exec_request(job: &JobSpec) -> Value {
@@ -88,7 +109,10 @@ pub async fn exec(
     mut emit: impl FnMut(OutputStream, &str),
 ) -> Result<Exit, String> {
     let mut r = connect(vsock).await?;
-    r.get_mut().write_all(format!("{}\n", exec_request(job)).as_bytes()).await.map_err(|e| e.to_string())?;
+    r.get_mut()
+        .write_all(format!("{}\n", exec_request(job)).as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
     let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
     let mut line = String::new();
     loop {
@@ -105,7 +129,8 @@ pub async fn exec(
         if n == 0 {
             return Err("guest agent closed the connection before sending an exit status".into());
         }
-        let v: Value = serde_json::from_str(line.trim()).map_err(|e| format!("agent line {line:?}: {e}"))?;
+        let v: Value =
+            serde_json::from_str(line.trim()).map_err(|e| format!("agent line {line:?}: {e}"))?;
         if let Some(c) = v["exit"].as_i64() {
             return Ok(Exit::Code(c as i32));
         }
@@ -147,7 +172,10 @@ mod tests {
                         r.get_mut().write_all(b"{\"ready\":true}\n").await.unwrap();
                     } else {
                         for l in exec_reply {
-                            r.get_mut().write_all(format!("{l}\n").as_bytes()).await.unwrap();
+                            r.get_mut()
+                                .write_all(format!("{l}\n").as_bytes())
+                                .await
+                                .unwrap();
                         }
                         if exec_reply.is_empty() {
                             tokio::time::sleep(Duration::from_secs(30)).await; // never answers: timeout path
@@ -168,12 +196,32 @@ mod tests {
     #[tokio::test]
     async fn ready_then_exec_streams_lines_and_returns_the_exit_code() {
         let dir = std::env::temp_dir().join(format!("mvm-ag1-{}", std::process::id()));
-        let sock = fake_agent(&dir, &[r#"{"stream":"stdout","data":"hello"}"#, r#"{"stream":"stderr","data":"warn"}"#, r#"{"exit":3}"#]).await;
-        wait_ready(&sock, Duration::from_secs(2)).await.expect("READY");
+        let sock = fake_agent(
+            &dir,
+            &[
+                r#"{"stream":"stdout","data":"hello"}"#,
+                r#"{"stream":"stderr","data":"warn"}"#,
+                r#"{"exit":3}"#,
+            ],
+        )
+        .await;
+        wait_ready(&sock, Duration::from_secs(2))
+            .await
+            .expect("READY");
         let mut got = Vec::new();
-        let exit = exec(&sock, &job(&["x"]), None, |s, l| got.push((s, l.to_owned()))).await.unwrap();
+        let exit = exec(&sock, &job(&["x"]), None, |s, l| {
+            got.push((s, l.to_owned()))
+        })
+        .await
+        .unwrap();
         assert_eq!(exit, Exit::Code(3));
-        assert_eq!(got, vec![(OutputStream::Stdout, "hello".to_owned()), (OutputStream::Stderr, "warn".to_owned())]);
+        assert_eq!(
+            got,
+            vec![
+                (OutputStream::Stdout, "hello".to_owned()),
+                (OutputStream::Stderr, "warn".to_owned())
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -181,14 +229,23 @@ mod tests {
     async fn a_silent_guest_times_out_instead_of_hanging() {
         let dir = std::env::temp_dir().join(format!("mvm-ag2-{}", std::process::id()));
         let sock = fake_agent(&dir, &[]).await;
-        let exit = exec(&sock, &job(&["sleep"]), Some(Duration::from_millis(200)), |_, _| {}).await.unwrap();
+        let exit = exec(
+            &sock,
+            &job(&["sleep"]),
+            Some(Duration::from_millis(200)),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
         assert_eq!(exit, Exit::TimedOut);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn wait_ready_fails_loudly_when_nothing_listens() {
-        let e = wait_ready(Path::new("/nonexistent/v.sock"), Duration::from_millis(100)).await.unwrap_err();
+        let e = wait_ready(Path::new("/nonexistent/v.sock"), Duration::from_millis(100))
+            .await
+            .unwrap_err();
         assert!(e.contains("not READY") && e.contains("connect"), "{e}");
     }
 

@@ -78,13 +78,16 @@ pub enum BuildkitError {
 fn is_name(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn is_platform(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'/' | b',' | b'.' | b'-'))
+        && s.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'/' | b',' | b'.' | b'-')
+        })
 }
 
 impl BuildOptions {
@@ -98,9 +101,14 @@ impl BuildOptions {
             build_args: Vec::new(),
         };
         for (k, v) in env {
-            let Some(rest) = k.strip_prefix("BUILD_") else { continue };
+            let Some(rest) = k.strip_prefix("BUILD_") else {
+                continue;
+            };
             if let Some(name) = rest.strip_prefix("ARG_") {
-                let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                let valid = name
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                     && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
                 if !valid {
                     return Err(BuildkitError::BadArgName(name.to_string()));
@@ -109,7 +117,11 @@ impl BuildOptions {
                 continue;
             }
             match rest {
-                "FILE" if runner_protocol::job::is_safe_relative_path(v) && !v.is_empty() && !v.starts_with('-') => {
+                "FILE"
+                    if runner_protocol::job::is_safe_relative_path(v)
+                        && !v.is_empty()
+                        && !v.starts_with('-') =>
+                {
                     o.file = v.clone();
                 }
                 "TARGET" if is_name(v) => o.target = Some(v.clone()),
@@ -118,11 +130,36 @@ impl BuildOptions {
                 "PUSH" if matches!(v.as_str(), "1" | "true" | "0" | "false") => {
                     o.push = matches!(v.as_str(), "1" | "true");
                 }
-                "FILE" => return Err(BuildkitError::BadValue { key: "BUILD_FILE", value: v.clone() }),
-                "TARGET" => return Err(BuildkitError::BadValue { key: "BUILD_TARGET", value: v.clone() }),
-                "PLATFORM" => return Err(BuildkitError::BadValue { key: "BUILD_PLATFORM", value: v.clone() }),
-                "BUILDER" => return Err(BuildkitError::BadValue { key: "BUILD_BUILDER", value: v.clone() }),
-                "PUSH" => return Err(BuildkitError::BadValue { key: "BUILD_PUSH", value: v.clone() }),
+                "FILE" => {
+                    return Err(BuildkitError::BadValue {
+                        key: "BUILD_FILE",
+                        value: v.clone(),
+                    })
+                }
+                "TARGET" => {
+                    return Err(BuildkitError::BadValue {
+                        key: "BUILD_TARGET",
+                        value: v.clone(),
+                    })
+                }
+                "PLATFORM" => {
+                    return Err(BuildkitError::BadValue {
+                        key: "BUILD_PLATFORM",
+                        value: v.clone(),
+                    })
+                }
+                "BUILDER" => {
+                    return Err(BuildkitError::BadValue {
+                        key: "BUILD_BUILDER",
+                        value: v.clone(),
+                    })
+                }
+                "PUSH" => {
+                    return Err(BuildkitError::BadValue {
+                        key: "BUILD_PUSH",
+                        value: v.clone(),
+                    })
+                }
                 _ => return Err(BuildkitError::UnknownOption(k.clone())),
             }
         }
@@ -184,7 +221,11 @@ impl BuildPlan {
             args.push("--network=none".to_string());
         }
         args.push(context.display().to_string());
-        Ok(Self { destination: job.image.clone(), options, args })
+        Ok(Self {
+            destination: job.image.clone(),
+            options,
+            args,
+        })
     }
 }
 
@@ -198,7 +239,8 @@ pub struct BuildMetadata {
 }
 
 pub fn parse_metadata(raw: &str) -> Result<BuildMetadata, BuildkitError> {
-    let v: serde_json::Value = serde_json::from_str(raw).map_err(|e| BuildkitError::BadMetadata(e.to_string()))?;
+    let v: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| BuildkitError::BadMetadata(e.to_string()))?;
     let get = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
     Ok(BuildMetadata {
         image_digest: get("containerimage.digest"),
@@ -217,8 +259,11 @@ pub fn repo_without_tag(image: &str) -> &str {
 }
 
 fn is_sha256(d: &str) -> bool {
-    d.strip_prefix("sha256:")
-        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    d.strip_prefix("sha256:").is_some_and(|h| {
+        h.len() == 64
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 /// Turn a finished build's metadata into the job's artifacts.
@@ -283,8 +328,12 @@ impl Executor for BuildkitExecutor {
 
     async fn prepare(&self, lease: &JobLease) -> Result<PreparedJob, ExecutorError> {
         let job = &lease.job;
-        job.validate().map_err(|e| ExecutorError::InvalidSpec(e.to_string()))?;
-        let src = job.source.as_ref().ok_or_else(|| ExecutorError::InvalidSpec(BuildkitError::NoSource.to_string()))?;
+        job.validate()
+            .map_err(|e| ExecutorError::InvalidSpec(e.to_string()))?;
+        let src = job
+            .source
+            .as_ref()
+            .ok_or_else(|| ExecutorError::InvalidSpec(BuildkitError::NoSource.to_string()))?;
 
         let scratch = tempfile::Builder::new()
             .prefix("lore-bk-")
@@ -299,7 +348,8 @@ impl Executor for BuildkitExecutor {
         } else {
             workspace.path().join(src.subdir.trim_matches('/'))
         };
-        let plan = BuildPlan::new(job, &context, &metadata).map_err(|e| ExecutorError::InvalidSpec(e.to_string()))?;
+        let plan = BuildPlan::new(job, &context, &metadata)
+            .map_err(|e| ExecutorError::InvalidSpec(e.to_string()))?;
 
         Ok(PreparedJob::new(
             lease.clone(),
@@ -314,7 +364,11 @@ impl Executor for BuildkitExecutor {
         ))
     }
 
-    async fn run(&self, prepared: &PreparedJob, events: &dyn EventSink) -> Result<JobResult, ExecutorError> {
+    async fn run(
+        &self,
+        prepared: &PreparedJob,
+        events: &dyn EventSink,
+    ) -> Result<JobResult, ExecutorError> {
         let p = prepared.state::<Prepared>();
         let started_at = Utc::now();
         let mut cmd = tokio::process::Command::new("docker");
@@ -371,7 +425,10 @@ mod tests {
             executor: "buildkit".to_string(),
             image: "registry.example/acme/site:abc123".to_string(),
             command: vec!["build".to_string()],
-            env: env.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
+            env: env
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
             workdir: None,
             trust_class: TrustClass::Trusted,
             network: NetworkPolicy::None,
@@ -397,7 +454,14 @@ mod tests {
     fn a_local_build_loads_and_asks_for_no_attestations() {
         let p = plan(&[]).unwrap();
         assert_eq!(&p.args[..2], ["buildx", "build"]);
-        for a in ["--load", "--provenance=false", "--sbom=false", "--file=Dockerfile", "--network=none", "--tag=registry.example/acme/site:abc123"] {
+        for a in [
+            "--load",
+            "--provenance=false",
+            "--sbom=false",
+            "--file=Dockerfile",
+            "--network=none",
+            "--tag=registry.example/acme/site:abc123",
+        ] {
             assert!(has(&p, a), "missing {a}: {:?}", p.args);
         }
         assert!(!has(&p, "--push"));
@@ -433,7 +497,10 @@ mod tests {
         ] {
             assert!(has(&p, a), "missing {a}: {:?}", p.args);
         }
-        assert!(!p.args.iter().any(|a| a.contains("RUNTIME_ONLY")), "non-BUILD env never reaches the build");
+        assert!(
+            !p.args.iter().any(|a| a.contains("RUNTIME_ONLY")),
+            "non-BUILD env never reaches the build"
+        );
     }
 
     #[test]
@@ -466,17 +533,26 @@ mod tests {
     fn untrusted_builds_and_sourceless_jobs_are_refused() {
         let mut j = job(&[]);
         j.trust_class = TrustClass::Untrusted;
-        assert_eq!(BuildPlan::new(&j, Path::new("/c"), Path::new("/m")), Err(BuildkitError::Untrusted));
+        assert_eq!(
+            BuildPlan::new(&j, Path::new("/c"), Path::new("/m")),
+            Err(BuildkitError::Untrusted)
+        );
         let mut j = job(&[]);
         j.source = None;
-        assert_eq!(BuildPlan::new(&j, Path::new("/c"), Path::new("/m")), Err(BuildkitError::NoSource));
+        assert_eq!(
+            BuildPlan::new(&j, Path::new("/c"), Path::new("/m")),
+            Err(BuildkitError::NoSource)
+        );
     }
 
     #[test]
     fn a_destination_that_looks_like_a_flag_is_refused() {
         let mut j = job(&[]);
         j.image = "--privileged".to_string();
-        assert!(matches!(BuildPlan::new(&j, Path::new("/c"), Path::new("/m")), Err(BuildkitError::BadDestination(_))));
+        assert!(matches!(
+            BuildPlan::new(&j, Path::new("/c"), Path::new("/m")),
+            Err(BuildkitError::BadDestination(_))
+        ));
     }
 
     #[test]
@@ -485,9 +561,14 @@ mod tests {
         j.network = NetworkPolicy::Unrestricted;
         let p = BuildPlan::new(&j, Path::new("/c"), Path::new("/m")).unwrap();
         assert!(!p.args.iter().any(|a| a.starts_with("--network")));
-        j.network = NetworkPolicy::Allowlist { hosts: vec!["registry.npmjs.org".to_string()] };
+        j.network = NetworkPolicy::Allowlist {
+            hosts: vec!["registry.npmjs.org".to_string()],
+        };
         let p = BuildPlan::new(&j, Path::new("/c"), Path::new("/m")).unwrap();
-        assert!(has(&p, "--network=none"), "allowlist is not enforceable, so it runs closed");
+        assert!(
+            has(&p, "--network=none"),
+            "allowlist is not enforceable, so it runs closed"
+        );
     }
 
     const D1: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -507,36 +588,63 @@ mod tests {
     #[test]
     fn a_pushed_build_is_addressed_by_registry_digest_not_tag() {
         let p = plan(&[("BUILD_PUSH", "1")]).unwrap();
-        let m = BuildMetadata { image_digest: Some(D1.to_string()), config_digest: Some(D2.to_string()) };
+        let m = BuildMetadata {
+            image_digest: Some(D1.to_string()),
+            config_digest: Some(D2.to_string()),
+        };
         let out = artifacts_for(&p, &m).unwrap();
         assert_eq!(out.artifacts.len(), 1);
         assert_eq!(out.artifacts[0].kind, "oci-image");
         assert_eq!(out.artifacts[0].digest, D1);
-        assert_eq!(out.artifacts[0].uri, format!("registry.example/acme/site@{D1}"));
+        assert_eq!(
+            out.artifacts[0].uri,
+            format!("registry.example/acme/site@{D1}")
+        );
     }
 
     #[test]
     fn a_pushed_build_with_no_registry_digest_is_not_a_success() {
         let p = plan(&[("BUILD_PUSH", "1")]).unwrap();
-        let only_id = BuildMetadata { image_digest: None, config_digest: Some(D2.to_string()) };
-        assert!(artifacts_for(&p, &only_id).is_err(), "an image id must not stand in for a registry digest");
-        let bad = BuildMetadata { image_digest: Some("latest".to_string()), config_digest: None };
+        let only_id = BuildMetadata {
+            image_digest: None,
+            config_digest: Some(D2.to_string()),
+        };
+        assert!(
+            artifacts_for(&p, &only_id).is_err(),
+            "an image id must not stand in for a registry digest"
+        );
+        let bad = BuildMetadata {
+            image_digest: Some("latest".to_string()),
+            config_digest: None,
+        };
         assert!(artifacts_for(&p, &bad).is_err());
     }
 
     #[test]
     fn a_local_build_is_labelled_local_so_it_cannot_be_published() {
         let p = plan(&[]).unwrap();
-        let m = BuildMetadata { image_digest: None, config_digest: Some(D2.to_string()) };
+        let m = BuildMetadata {
+            image_digest: None,
+            config_digest: Some(D2.to_string()),
+        };
         let out = artifacts_for(&p, &m).unwrap();
         assert_eq!(out.artifacts[0].kind, "oci-image-local");
     }
 
     #[test]
     fn repo_without_tag_handles_ports_tags_and_digests() {
-        assert_eq!(repo_without_tag("registry.example/acme/site:abc"), "registry.example/acme/site");
-        assert_eq!(repo_without_tag("localhost:5000/site:abc"), "localhost:5000/site");
-        assert_eq!(repo_without_tag("localhost:5000/site"), "localhost:5000/site");
+        assert_eq!(
+            repo_without_tag("registry.example/acme/site:abc"),
+            "registry.example/acme/site"
+        );
+        assert_eq!(
+            repo_without_tag("localhost:5000/site:abc"),
+            "localhost:5000/site"
+        );
+        assert_eq!(
+            repo_without_tag("localhost:5000/site"),
+            "localhost:5000/site"
+        );
         assert_eq!(repo_without_tag(&format!("r/x@{D1}")), "r/x");
         assert_eq!(repo_without_tag("site"), "site");
     }
@@ -565,10 +673,14 @@ mod tests {
         }"#;
         let spec: JobSpec = serde_json::from_str(json).expect("saga's job must deserialise");
         spec.validate().expect("and validate");
-        let p = BuildPlan::new(&spec, Path::new("/ctx"), Path::new("/meta.json")).expect("and plan");
+        let p =
+            BuildPlan::new(&spec, Path::new("/ctx"), Path::new("/meta.json")).expect("and plan");
         assert!(p.options.push);
         assert!(has(&p, "--push") && has(&p, "--sbom=true") && has(&p, "--provenance=mode=max"));
-        assert!(has(&p, "--network=none"), "an allowlist runs closed until it can be enforced");
+        assert!(
+            has(&p, "--network=none"),
+            "an allowlist runs closed until it can be enforced"
+        );
         assert_eq!(p.destination, "registry.example/site:aaaaaaaaaaaa");
     }
 

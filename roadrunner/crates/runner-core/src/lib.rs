@@ -32,7 +32,9 @@ pub mod stdout_tail;
 pub mod testing;
 
 pub use daemon::{Daemon, DaemonError};
-pub use executor::{EventSink, Executor, ExecutorError, NullEventSink, OutputStream, PreparedJob, SharedExecutor};
+pub use executor::{
+    EventSink, Executor, ExecutorError, NullEventSink, OutputStream, PreparedJob, SharedExecutor,
+};
 pub use identity::{load_or_create_runner_id, IdentityError};
 pub use lease_client::{LeaseClient, LeaseClientError};
 pub use registry::{ExecutorNotFound, ExecutorRegistry};

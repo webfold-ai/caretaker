@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use runner_protocol::{JobLease, JobOutcome, JobOutput, JobResult, RunnerCapabilities, STDOUT_TAIL_MAX_BYTES};
+use runner_protocol::{
+    JobLease, JobOutcome, JobOutput, JobResult, RunnerCapabilities, STDOUT_TAIL_MAX_BYTES,
+};
 use tokio::task::JoinSet;
 
 use crate::executor::Executor;
@@ -152,7 +154,10 @@ async fn run_one_job(executor: Arc<dyn Executor>, lease: JobLease) -> JobResult 
     match run_result {
         Ok(mut result) => {
             if let Some(text) = tail.take() {
-                result.output.get_or_insert_with(JobOutput::default).stdout_tail = Some(text);
+                result
+                    .output
+                    .get_or_insert_with(JobOutput::default)
+                    .stdout_tail = Some(text);
             }
             result
         }
@@ -188,7 +193,11 @@ mod tests {
         async fn prepare(&self, lease: &JobLease) -> Result<PreparedJob, ExecutorError> {
             Ok(PreparedJob::new(lease.clone(), ()))
         }
-        async fn run(&self, prepared: &PreparedJob, _events: &dyn EventSink) -> Result<JobResult, ExecutorError> {
+        async fn run(
+            &self,
+            prepared: &PreparedJob,
+            _events: &dyn EventSink,
+        ) -> Result<JobResult, ExecutorError> {
             Ok(JobResult {
                 job_id: prepared.lease.job.job_id,
                 lease_id: prepared.lease.lease_id,
@@ -213,7 +222,11 @@ mod tests {
         async fn prepare(&self, lease: &JobLease) -> Result<PreparedJob, ExecutorError> {
             Ok(PreparedJob::new(lease.clone(), ()))
         }
-        async fn run(&self, prepared: &PreparedJob, events: &dyn EventSink) -> Result<JobResult, ExecutorError> {
+        async fn run(
+            &self,
+            prepared: &PreparedJob,
+            events: &dyn EventSink,
+        ) -> Result<JobResult, ExecutorError> {
             events.emit_line(crate::executor::OutputStream::Stdout, "{\"records\":[]}");
             events.emit_line(crate::executor::OutputStream::Stderr, "log noise");
             Ok(JobResult {
@@ -234,7 +247,10 @@ mod tests {
     async fn a_jobs_stdout_lands_in_the_result_and_stderr_does_not() {
         let lease = crate::testing::test_lease("oci");
         let r = run_one_job(Arc::new(PrintsExecutor), lease).await;
-        assert_eq!(r.output.unwrap().stdout_tail.as_deref(), Some("{\"records\":[]}"));
+        assert_eq!(
+            r.output.unwrap().stdout_tail.as_deref(),
+            Some("{\"records\":[]}")
+        );
     }
 
     #[tokio::test]
@@ -252,9 +268,15 @@ mod tests {
             "oci"
         }
         async fn prepare(&self, _lease: &JobLease) -> Result<PreparedJob, ExecutorError> {
-            Err(ExecutorError::PrepareFailed("sandbox creation failed".to_string()))
+            Err(ExecutorError::PrepareFailed(
+                "sandbox creation failed".to_string(),
+            ))
         }
-        async fn run(&self, _prepared: &PreparedJob, _events: &dyn EventSink) -> Result<JobResult, ExecutorError> {
+        async fn run(
+            &self,
+            _prepared: &PreparedJob,
+            _events: &dyn EventSink,
+        ) -> Result<JobResult, ExecutorError> {
             unreachable!("prepare always fails first")
         }
         async fn cleanup(&self, _prepared: PreparedJob) -> Result<(), ExecutorError> {
@@ -271,13 +293,19 @@ mod tests {
 
     impl QueueLeaseClient {
         fn new(leases: Vec<JobLease>) -> Self {
-            Self { queue: Mutex::new(leases), reported: Mutex::new(Vec::new()) }
+            Self {
+                queue: Mutex::new(leases),
+                reported: Mutex::new(Vec::new()),
+            }
         }
     }
 
     #[async_trait]
     impl LeaseClient for QueueLeaseClient {
-        async fn poll_lease(&self, _capabilities: &RunnerCapabilities) -> Result<Option<JobLease>, LeaseClientError> {
+        async fn poll_lease(
+            &self,
+            _capabilities: &RunnerCapabilities,
+        ) -> Result<Option<JobLease>, LeaseClientError> {
             Ok(self.queue.lock().unwrap().pop())
         }
         async fn report_result(&self, result: &JobResult) -> Result<(), LeaseClientError> {
@@ -296,7 +324,12 @@ mod tests {
         let mut registry = ExecutorRegistry::new();
         registry.register(Arc::new(AlwaysSucceedsExecutor));
         let lease_client = Arc::new(QueueLeaseClient::new(vec![lease]));
-        let daemon = Daemon::new(test_capabilities(), Arc::new(registry), lease_client.clone(), 4);
+        let daemon = Daemon::new(
+            test_capabilities(),
+            Arc::new(registry),
+            lease_client.clone(),
+            4,
+        );
 
         let mut in_flight = JoinSet::new();
         assert!(daemon.poll_and_dispatch(&mut in_flight).await.unwrap());
@@ -320,7 +353,12 @@ mod tests {
         let mut registry = ExecutorRegistry::new();
         registry.register(Arc::new(AlwaysFailsToPrepareExecutor));
         let lease_client = Arc::new(QueueLeaseClient::new(vec![lease]));
-        let daemon = Daemon::new(test_capabilities(), Arc::new(registry), lease_client.clone(), 4);
+        let daemon = Daemon::new(
+            test_capabilities(),
+            Arc::new(registry),
+            lease_client.clone(),
+            4,
+        );
 
         let mut in_flight = JoinSet::new();
         daemon.poll_and_dispatch(&mut in_flight).await.unwrap();
@@ -354,7 +392,10 @@ mod tests {
         let daemon = Daemon::new(test_capabilities(), Arc::new(registry), lease_client, 4);
 
         let mut in_flight = JoinSet::new();
-        let err = daemon.poll_and_dispatch(&mut in_flight).await.expect_err("must fail cleanly");
+        let err = daemon
+            .poll_and_dispatch(&mut in_flight)
+            .await
+            .expect_err("must fail cleanly");
         assert!(matches!(err, DaemonError::Executor(_)));
         assert_eq!(in_flight.len(), 0);
     }
@@ -367,7 +408,12 @@ mod tests {
         registry.register(Arc::new(AlwaysSucceedsExecutor));
         let lease_client = Arc::new(QueueLeaseClient::new(vec![lease_b, lease_a]));
         // max_concurrent_jobs = 1: the second poll_and_dispatch must refuse before even polling.
-        let daemon = Daemon::new(test_capabilities(), Arc::new(registry), lease_client.clone(), 1);
+        let daemon = Daemon::new(
+            test_capabilities(),
+            Arc::new(registry),
+            lease_client.clone(),
+            1,
+        );
 
         let mut in_flight = JoinSet::new();
         assert!(daemon.poll_and_dispatch(&mut in_flight).await.unwrap());

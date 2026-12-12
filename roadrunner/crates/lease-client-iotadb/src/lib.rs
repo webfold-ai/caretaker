@@ -80,14 +80,21 @@ impl std::fmt::Debug for IotadbConfig {
             .field("addr", &self.addr)
             .field("task_queue", &self.task_queue)
             .field("signing_key", &"<redacted>")
-            .field("iotadb_key", &self.iotadb_key.as_ref().map(|_| "<redacted>"))
+            .field(
+                "iotadb_key",
+                &self.iotadb_key.as_ref().map(|_| "<redacted>"),
+            )
             .finish_non_exhaustive()
     }
 }
 
 impl IotadbConfig {
     #[must_use]
-    pub fn new(addr: impl Into<String>, task_queue: impl Into<String>, signing_key: Vec<u8>) -> Self {
+    pub fn new(
+        addr: impl Into<String>,
+        task_queue: impl Into<String>,
+        signing_key: Vec<u8>,
+    ) -> Self {
         Self {
             addr: addr.into(),
             task_queue: task_queue.into(),
@@ -138,7 +145,8 @@ pub const ENV_KEY_FILE: &str = "IOTADB_KEY_FILE";
 
 /// Read an iotadb key from `path`: the file's trimmed content, which must not be empty. The key is never echoed.
 pub fn read_key_file(path: &str) -> Result<String, String> {
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("{ENV_KEY_FILE}: cannot read {path}: {e}"))?;
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("{ENV_KEY_FILE}: cannot read {path}: {e}"))?;
     let key = raw.trim();
     if key.is_empty() {
         return Err(format!("{ENV_KEY_FILE}: {path} is empty"));
@@ -166,56 +174,116 @@ pub struct IotadbLeaseClient {
 impl IotadbLeaseClient {
     #[must_use]
     pub fn new(cfg: IotadbConfig) -> Self {
-        Self { cfg, in_flight: StdMutex::new(HashSet::new()) }
+        Self {
+            cfg,
+            in_flight: StdMutex::new(HashSet::new()),
+        }
     }
 
-    async fn call(&self, args: &[&[u8]], timeout: Duration, what: &str) -> Result<RespReply, LeaseClientError> {
-        let mut conn = RespConnection::connect_with_key(&self.cfg.addr, self.cfg.iotadb_key.as_deref(), self.cfg.request_timeout)
+    async fn call(
+        &self,
+        args: &[&[u8]],
+        timeout: Duration,
+        what: &str,
+    ) -> Result<RespReply, LeaseClientError> {
+        let mut conn = RespConnection::connect_with_key(
+            &self.cfg.addr,
+            self.cfg.iotadb_key.as_deref(),
+            self.cfg.request_timeout,
+        )
+        .await
+        .map_err(|e| LeaseClientError::Request(format!("iotadb connect: {e}")))?;
+        conn.command(args, timeout)
             .await
-            .map_err(|e| LeaseClientError::Request(format!("iotadb connect: {e}")))?;
-        conn.command(args, timeout).await.map_err(|e| LeaseClientError::Request(format!("iotadb {what}: {e}")))
+            .map_err(|e| LeaseClientError::Request(format!("iotadb {what}: {e}")))
     }
 
     /// One `PING` over a fresh (authenticated) connection. Call it at startup: an authentication problem is then a
     /// clear, early `AuthRequired`/`AuthRejected`, not a poll loop that logs and retries forever.
     pub async fn check_access(&self) -> Result<(), AccessError> {
-        let mut conn = RespConnection::connect_with_key(&self.cfg.addr, self.cfg.iotadb_key.as_deref(), self.cfg.request_timeout)
+        let mut conn = RespConnection::connect_with_key(
+            &self.cfg.addr,
+            self.cfg.iotadb_key.as_deref(),
+            self.cfg.request_timeout,
+        )
+        .await
+        .map_err(access_error)?;
+        conn.command(&[b"PING"], self.cfg.request_timeout)
             .await
-            .map_err(access_error)?;
-        conn.command(&[b"PING"], self.cfg.request_timeout).await.map(|_| ()).map_err(access_error)
+            .map(|_| ())
+            .map_err(access_error)
     }
 
     fn ttl_ms(&self) -> String {
         self.cfg.job_ttl.as_millis().max(1).to_string()
     }
 
-    fn sign<T: serde::Serialize>(&self, payload: T, what: &str) -> Result<Vec<u8>, LeaseClientError> {
+    fn sign<T: serde::Serialize>(
+        &self,
+        payload: T,
+        what: &str,
+    ) -> Result<Vec<u8>, LeaseClientError> {
         let signed = envelope::sign(payload, &self.cfg.signing_key)
             .map_err(|e| LeaseClientError::Request(format!("failed to sign {what}: {e}")))?;
-        serde_json::to_vec(&signed).map_err(|e| LeaseClientError::Request(format!("failed to serialize {what}: {e}")))
+        serde_json::to_vec(&signed)
+            .map_err(|e| LeaseClientError::Request(format!("failed to serialize {what}: {e}")))
     }
 
     /// Queue one job. The run id is the job id; pass it to [`Self::await_result`].
     pub async fn submit_job(&self, spec: &JobSpec) -> Result<(), LeaseClientError> {
-        spec.validate().map_err(|e| LeaseClientError::Request(format!("invalid job: {e}")))?;
+        spec.validate()
+            .map_err(|e| LeaseClientError::Request(format!("invalid job: {e}")))?;
         let id = spec.job_id.to_string();
         let bytes = self.sign(spec.clone(), "job spec")?;
         let job_key = format!("{}{}", self.cfg.job_key_prefix, id);
-        self.call(&[b"SET", job_key.as_bytes(), &bytes, b"PX", self.ttl_ms().as_bytes()], self.cfg.request_timeout, "set job").await?;
-        self.call(&[b"RPUSH", self.cfg.queue_key().as_bytes(), id.as_bytes()], self.cfg.request_timeout, "rpush queue").await?;
+        self.call(
+            &[
+                b"SET",
+                job_key.as_bytes(),
+                &bytes,
+                b"PX",
+                self.ttl_ms().as_bytes(),
+            ],
+            self.cfg.request_timeout,
+            "set job",
+        )
+        .await?;
+        self.call(
+            &[b"RPUSH", self.cfg.queue_key().as_bytes(), id.as_bytes()],
+            self.cfg.request_timeout,
+            "rpush queue",
+        )
+        .await?;
         Ok(())
     }
 
     /// Poll for one run's result (the job id string), verified, until it appears or `timeout` passes.
-    pub async fn await_result(&self, run_id: &str, poll_interval: Duration, timeout: Duration) -> Result<JobResult, AwaitResultError> {
+    pub async fn await_result(
+        &self,
+        run_id: &str,
+        poll_interval: Duration,
+        timeout: Duration,
+    ) -> Result<JobResult, AwaitResultError> {
         let result_key = format!("{}{}", self.cfg.result_key_prefix, run_id);
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            if let RespReply::Bulk(Some(bytes)) = self.call(&[b"GET", result_key.as_bytes()], self.cfg.request_timeout, "get result").await? {
+            if let RespReply::Bulk(Some(bytes)) = self
+                .call(
+                    &[b"GET", result_key.as_bytes()],
+                    self.cfg.request_timeout,
+                    "get result",
+                )
+                .await?
+            {
                 let signed: envelope::SignedEnvelope<JobResult> = serde_json::from_slice(&bytes)
-                    .map_err(|e| LeaseClientError::MalformedResponse(format!("result parse: {e}")))?;
-                envelope::verify(&signed, &self.cfg.signing_key)
-                    .map_err(|_| LeaseClientError::MalformedResponse(format!("result signature invalid for run {run_id}")))?;
+                    .map_err(|e| {
+                        LeaseClientError::MalformedResponse(format!("result parse: {e}"))
+                    })?;
+                envelope::verify(&signed, &self.cfg.signing_key).map_err(|_| {
+                    LeaseClientError::MalformedResponse(format!(
+                        "result signature invalid for run {run_id}"
+                    ))
+                })?;
                 return Ok(signed.payload);
             }
             if tokio::time::Instant::now() >= deadline {
@@ -228,31 +296,64 @@ impl IotadbLeaseClient {
 
 #[async_trait]
 impl LeaseClient for IotadbLeaseClient {
-    async fn poll_lease(&self, capabilities: &RunnerCapabilities) -> Result<Option<JobLease>, LeaseClientError> {
+    async fn poll_lease(
+        &self,
+        capabilities: &RunnerCapabilities,
+    ) -> Result<Option<JobLease>, LeaseClientError> {
         let block = self.cfg.poll_block_secs.max(1).to_string();
         let reply = self
-            .call(&[b"BLPOP", self.cfg.queue_key().as_bytes(), block.as_bytes()], self.cfg.request_timeout + Duration::from_secs(self.cfg.poll_block_secs.max(1)), "blpop queue")
+            .call(
+                &[b"BLPOP", self.cfg.queue_key().as_bytes(), block.as_bytes()],
+                self.cfg.request_timeout + Duration::from_secs(self.cfg.poll_block_secs.max(1)),
+                "blpop queue",
+            )
             .await?;
         let id = match reply {
             RespReply::Bulk(None) | RespReply::Array(None) => return Ok(None),
             RespReply::Array(Some(items)) => match items.into_iter().nth(1) {
-                Some(RespScalar::Bulk(Some(id))) => String::from_utf8(id).map_err(|e| LeaseClientError::MalformedResponse(format!("job id not utf8: {e}")))?,
-                other => return Err(LeaseClientError::MalformedResponse(format!("BLPOP reply has no job id: {other:?}"))),
+                Some(RespScalar::Bulk(Some(id))) => String::from_utf8(id).map_err(|e| {
+                    LeaseClientError::MalformedResponse(format!("job id not utf8: {e}"))
+                })?,
+                other => {
+                    return Err(LeaseClientError::MalformedResponse(format!(
+                        "BLPOP reply has no job id: {other:?}"
+                    )))
+                }
             },
-            other => return Err(LeaseClientError::MalformedResponse(format!("unexpected BLPOP reply: {other:?}"))),
+            other => {
+                return Err(LeaseClientError::MalformedResponse(format!(
+                    "unexpected BLPOP reply: {other:?}"
+                )))
+            }
         };
         let job_key = format!("{}{}", self.cfg.job_key_prefix, id);
-        let RespReply::Bulk(Some(bytes)) = self.call(&[b"GET", job_key.as_bytes()], self.cfg.request_timeout, "get job").await? else {
-            return Err(LeaseClientError::MalformedResponse(format!("job spec missing or expired for {id}")));
+        let RespReply::Bulk(Some(bytes)) = self
+            .call(
+                &[b"GET", job_key.as_bytes()],
+                self.cfg.request_timeout,
+                "get job",
+            )
+            .await?
+        else {
+            return Err(LeaseClientError::MalformedResponse(format!(
+                "job spec missing or expired for {id}"
+            )));
         };
-        let signed: envelope::SignedEnvelope<JobSpec> =
-            serde_json::from_slice(&bytes).map_err(|e| LeaseClientError::MalformedResponse(format!("job spec parse: {e}")))?;
-        envelope::verify(&signed, &self.cfg.signing_key).map_err(|_| LeaseClientError::MalformedResponse(format!("job spec signature invalid for {id}")))?;
+        let signed: envelope::SignedEnvelope<JobSpec> = serde_json::from_slice(&bytes)
+            .map_err(|e| LeaseClientError::MalformedResponse(format!("job spec parse: {e}")))?;
+        envelope::verify(&signed, &self.cfg.signing_key).map_err(|_| {
+            LeaseClientError::MalformedResponse(format!("job spec signature invalid for {id}"))
+        })?;
         let job = signed.payload;
         if job.job_id.to_string() != id {
-            return Err(LeaseClientError::MalformedResponse(format!("job spec id mismatch for {id}")));
+            return Err(LeaseClientError::MalformedResponse(format!(
+                "job spec id mismatch for {id}"
+            )));
         }
-        self.in_flight.lock().unwrap_or_else(|e| e.into_inner()).insert(job.job_id);
+        self.in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(job.job_id);
         let now = chrono::Utc::now();
         Ok(Some(JobLease {
             lease_id: LeaseId::new(),
@@ -265,15 +366,39 @@ impl LeaseClient for IotadbLeaseClient {
     }
 
     async fn report_result(&self, result: &JobResult) -> Result<(), LeaseClientError> {
-        if !self.in_flight.lock().unwrap_or_else(|e| e.into_inner()).remove(&result.job_id) {
-            return Err(LeaseClientError::Request(format!("report_result for job {} which this worker never claimed", result.job_id)));
+        if !self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&result.job_id)
+        {
+            return Err(LeaseClientError::Request(format!(
+                "report_result for job {} which this worker never claimed",
+                result.job_id
+            )));
         }
         let id = result.job_id.to_string();
         let bytes = self.sign(result.clone(), "job result")?;
         let result_key = format!("{}{}", self.cfg.result_key_prefix, id);
-        self.call(&[b"SET", result_key.as_bytes(), &bytes, b"PX", self.ttl_ms().as_bytes()], self.cfg.request_timeout, "set result").await?;
+        self.call(
+            &[
+                b"SET",
+                result_key.as_bytes(),
+                &bytes,
+                b"PX",
+                self.ttl_ms().as_bytes(),
+            ],
+            self.cfg.request_timeout,
+            "set result",
+        )
+        .await?;
         let job_key = format!("{}{}", self.cfg.job_key_prefix, id);
-        self.call(&[b"DEL", job_key.as_bytes()], self.cfg.request_timeout, "del job").await?;
+        self.call(
+            &[b"DEL", job_key.as_bytes()],
+            self.cfg.request_timeout,
+            "del job",
+        )
+        .await?;
         Ok(())
     }
 }
@@ -304,7 +429,9 @@ mod tests {
     const KEY: &[u8] = b"lease-client-iotadb-test-key";
 
     async fn spawn_iotadb() -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
         let addr = listener.local_addr().expect("addr").to_string();
         drop(listener);
         let state = std::sync::Arc::new(iotadb::resp::new_ephemeral_state());
@@ -341,7 +468,14 @@ mod tests {
     }
 
     fn result(job_id: JobId, lease_id: LeaseId, outcome: JobOutcome) -> JobResult {
-        JobResult { job_id, lease_id, outcome, started_at: chrono::Utc::now(), finished_at: chrono::Utc::now(), output: None }
+        JobResult {
+            job_id,
+            lease_id,
+            outcome,
+            started_at: chrono::Utc::now(),
+            finished_at: chrono::Utc::now(),
+            output: None,
+        }
     }
 
     #[tokio::test]
@@ -352,14 +486,29 @@ mod tests {
         let s = spec();
         producer.submit_job(&s).await.unwrap();
 
-        let lease = worker.poll_lease(&caps()).await.unwrap().expect("a job is queued");
+        let lease = worker
+            .poll_lease(&caps())
+            .await
+            .unwrap()
+            .expect("a job is queued");
         assert_eq!(lease.job, s);
         // The pop is the claim: a second poll finds nothing.
         assert!(worker.poll_lease(&caps()).await.unwrap().is_none());
 
-        let r = result(s.job_id, lease.lease_id, JobOutcome::Failed { exit_code: 7 });
+        let r = result(
+            s.job_id,
+            lease.lease_id,
+            JobOutcome::Failed { exit_code: 7 },
+        );
         worker.report_result(&r).await.unwrap();
-        let got = producer.await_result(&s.job_id.to_string(), Duration::from_millis(50), Duration::from_secs(5)).await.unwrap();
+        let got = producer
+            .await_result(
+                &s.job_id.to_string(),
+                Duration::from_millis(50),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
         assert_eq!(got.outcome, JobOutcome::Failed { exit_code: 7 });
     }
 
@@ -368,7 +517,14 @@ mod tests {
         let addr = spawn_iotadb().await;
         let c = client(&addr, "q", KEY);
         assert!(c.poll_lease(&caps()).await.unwrap().is_none());
-        let err = c.await_result("nope", Duration::from_millis(20), Duration::from_millis(100)).await.unwrap_err();
+        let err = c
+            .await_result(
+                "nope",
+                Duration::from_millis(20),
+                Duration::from_millis(100),
+            )
+            .await
+            .unwrap_err();
         assert!(matches!(err, AwaitResultError::TimedOut(_)));
     }
 
@@ -376,7 +532,10 @@ mod tests {
     async fn a_worker_with_the_wrong_key_refuses_the_spec() {
         let addr = spawn_iotadb().await;
         client(&addr, "q", KEY).submit_job(&spec()).await.unwrap();
-        let err = client(&addr, "q", b"another-key").poll_lease(&caps()).await.unwrap_err();
+        let err = client(&addr, "q", b"another-key")
+            .poll_lease(&caps())
+            .await
+            .unwrap_err();
         assert!(matches!(err, LeaseClientError::MalformedResponse(_)));
     }
 
@@ -387,12 +546,22 @@ mod tests {
         client(&addr, "q", KEY).submit_job(&s).await.unwrap();
         let worker = client(&addr, "q", KEY);
         let lease = worker.poll_lease(&caps()).await.unwrap().unwrap();
-        worker.report_result(&result(s.job_id, lease.lease_id, JobOutcome::Succeeded)).await.unwrap();
+        worker
+            .report_result(&result(s.job_id, lease.lease_id, JobOutcome::Succeeded))
+            .await
+            .unwrap();
         let err = client(&addr, "q", b"another-key")
-            .await_result(&s.job_id.to_string(), Duration::from_millis(20), Duration::from_secs(2))
+            .await_result(
+                &s.job_id.to_string(),
+                Duration::from_millis(20),
+                Duration::from_secs(2),
+            )
             .await
             .unwrap_err();
-        assert!(matches!(err, AwaitResultError::Lease(LeaseClientError::MalformedResponse(_))));
+        assert!(matches!(
+            err,
+            AwaitResultError::Lease(LeaseClientError::MalformedResponse(_))
+        ));
     }
 
     #[tokio::test]
@@ -400,7 +569,10 @@ mod tests {
         let addr = spawn_iotadb().await;
         let c = client(&addr, "q", KEY);
         let s = spec();
-        assert!(c.report_result(&result(s.job_id, LeaseId::new(), JobOutcome::Succeeded)).await.is_err());
+        assert!(c
+            .report_result(&result(s.job_id, LeaseId::new(), JobOutcome::Succeeded))
+            .await
+            .is_err());
     }
 
     #[test]
@@ -417,15 +589,24 @@ mod tests {
 
     #[test]
     fn read_key_file_trims_and_refuses_a_missing_or_empty_file() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".test-data").join(format!("keyfile-{}", std::process::id()));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join(".test-data")
+            .join(format!("keyfile-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("k");
         std::fs::write(&f, "tc_abc\n").unwrap();
         assert_eq!(read_key_file(f.to_str().unwrap()).unwrap(), "tc_abc");
         std::fs::write(&f, " \n").unwrap();
-        assert!(read_key_file(f.to_str().unwrap()).unwrap_err().contains("empty"));
+        assert!(read_key_file(f.to_str().unwrap())
+            .unwrap_err()
+            .contains("empty"));
         let e = read_key_file("/no/such/file").unwrap_err();
-        assert!(e.contains("IOTADB_KEY_FILE") && e.contains("/no/such/file"), "{e}");
+        assert!(
+            e.contains("IOTADB_KEY_FILE") && e.contains("/no/such/file"),
+            "{e}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -451,22 +632,41 @@ mod tests {
         }
 
         fn port() -> u16 {
-            TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+            TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
         }
 
         /// A server whose kleis store holds two keys; returns the server, the good key file and a wrong (unknown) one.
         fn start(tag: &str) -> (Server, String, String) {
-            let server_bin = std::env::var("IOTADB_SERVER_BIN").expect("set IOTADB_SERVER_BIN to a built iotadb-server");
-            let mint_bin = std::env::var("IOTADB_MINT_KEY_BIN").expect("set IOTADB_MINT_KEY_BIN to a built iotadb-mint-key");
-            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".test-data").join(format!("real-{tag}-{}", std::process::id()));
+            let server_bin = std::env::var("IOTADB_SERVER_BIN")
+                .expect("set IOTADB_SERVER_BIN to a built iotadb-server");
+            let mint_bin = std::env::var("IOTADB_MINT_KEY_BIN")
+                .expect("set IOTADB_MINT_KEY_BIN to a built iotadb-mint-key");
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join(".test-data")
+                .join(format!("real-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("kleis")).unwrap();
             let good = dir.join("good.key");
             let out = Command::new(&mint_bin)
-                .args([dir.join("kleis").to_str().unwrap(), "acme", "lease", good.to_str().unwrap()])
+                .args([
+                    dir.join("kleis").to_str().unwrap(),
+                    "acme",
+                    "lease",
+                    good.to_str().unwrap(),
+                ])
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "mint: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "mint: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             let bad = dir.join("bad.key");
             std::fs::write(&bad, "tc_00000000000000000000000000000000").unwrap();
             let (http, resp, pg) = (port(), port(), port());
@@ -483,10 +683,17 @@ mod tests {
             let addr = format!("127.0.0.1:{resp}");
             let deadline = std::time::Instant::now() + Duration::from_secs(20);
             while std::net::TcpStream::connect(&addr).is_err() {
-                assert!(std::time::Instant::now() < deadline, "server did not listen");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "server did not listen"
+                );
                 std::thread::sleep(Duration::from_millis(50));
             }
-            (Server { child, addr, dir }, good.to_str().unwrap().to_string(), bad.to_str().unwrap().to_string())
+            (
+                Server { child, addr, dir },
+                good.to_str().unwrap().to_string(),
+                bad.to_str().unwrap().to_string(),
+            )
         }
 
         #[tokio::test]
@@ -501,24 +708,63 @@ mod tests {
                 other => panic!("expected AuthRequired, got {other:?}"),
             }
             let err = anon.submit_job(&spec()).await.unwrap_err().to_string();
-            assert!(err.contains("requires authentication") && err.contains("IOTADB_KEY_FILE"), "{err}");
+            assert!(
+                err.contains("requires authentication") && err.contains("IOTADB_KEY_FILE"),
+                "{err}"
+            );
 
             // A key kleis does not know: rejected, as such.
-            let wrong = IotadbLeaseClient::new(IotadbConfig::new(&s.addr, "q", KEY.to_vec()).with_key(read_key_file(&bad).unwrap()));
-            assert!(matches!(wrong.check_access().await, Err(AccessError::AuthRejected(_))));
-            assert!(wrong.submit_job(&spec()).await.unwrap_err().to_string().contains("refused this client's key"));
+            let wrong = IotadbLeaseClient::new(
+                IotadbConfig::new(&s.addr, "q", KEY.to_vec())
+                    .with_key(read_key_file(&bad).unwrap()),
+            );
+            assert!(matches!(
+                wrong.check_access().await,
+                Err(AccessError::AuthRejected(_))
+            ));
+            assert!(wrong
+                .submit_job(&spec())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("refused this client's key"));
 
             // The key read from its file: preflight passes and a job makes the full round trip.
             let key = read_key_file(&good).unwrap();
-            let mk = || IotadbLeaseClient::new(IotadbConfig::new(&s.addr, "q", KEY.to_vec()).with_key(key.clone()));
+            let mk = || {
+                IotadbLeaseClient::new(
+                    IotadbConfig::new(&s.addr, "q", KEY.to_vec()).with_key(key.clone()),
+                )
+            };
             let (producer, worker) = (mk(), mk());
-            producer.check_access().await.expect("an authenticated PING");
+            producer
+                .check_access()
+                .await
+                .expect("an authenticated PING");
             let sp = spec();
             producer.submit_job(&sp).await.unwrap();
-            let lease = worker.poll_lease(&caps()).await.unwrap().expect("a job is queued");
+            let lease = worker
+                .poll_lease(&caps())
+                .await
+                .unwrap()
+                .expect("a job is queued");
             assert_eq!(lease.job, sp);
-            worker.report_result(&result(sp.job_id, lease.lease_id, JobOutcome::Failed { exit_code: 3 })).await.unwrap();
-            let got = producer.await_result(&sp.job_id.to_string(), Duration::from_millis(50), Duration::from_secs(5)).await.unwrap();
+            worker
+                .report_result(&result(
+                    sp.job_id,
+                    lease.lease_id,
+                    JobOutcome::Failed { exit_code: 3 },
+                ))
+                .await
+                .unwrap();
+            let got = producer
+                .await_result(
+                    &sp.job_id.to_string(),
+                    Duration::from_millis(50),
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap();
             assert_eq!(got.outcome, JobOutcome::Failed { exit_code: 3 });
         }
     }

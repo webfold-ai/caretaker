@@ -31,7 +31,10 @@ pub struct PreparedJob {
 
 impl PreparedJob {
     pub fn new<T: Send + Sync + 'static>(lease: JobLease, state: T) -> Self {
-        Self { lease, state: Box::new(state) }
+        Self {
+            lease,
+            state: Box::new(state),
+        }
     }
 
     /// Downcast back to the concrete state an executor's own `prepare` stashed. Panics if called
