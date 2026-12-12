@@ -51,6 +51,24 @@ jobs:
       # needs and runs its full test surface there; see scripts/check-ml-gate.sh.
       - run: scripts/check-ml-gate.sh
 
+  model-check:
+    # The everystate model-check gate over caretaker's own state machines (Orca item 129):
+    # the TLA+ spec is emitted from the same model the Mermaid/dot diagrams render, everystate
+    # checks every invariant in every reachable state, and a violation or a check error fails
+    # the job (non-zero exit). Receipts land in .caretaker/model-check/ as artifacts.
+    name: caretakerctl model_check (everystate)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - run: cargo run --locked --bin caretakerctl -- model-check --out .caretaker/model-check
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: model-check-receipts
+          path: .caretaker/model-check/
+
   fmt:
     name: cargo fmt --all
     runs-on: ubuntu-latest
