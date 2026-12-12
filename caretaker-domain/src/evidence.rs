@@ -106,6 +106,10 @@ pub enum EvidenceKind {
     /// `paper/CLAIMS.yaml`: every published claim row carries confidence, recheck triggers and approved
     /// wording (WF-RD-001). Stored as text (`kind TEXT`), so it needs no migration.
     ResearchClaims,
+    /// A review stamp: an approval signal from the forge or a chat reaction (`stamp::ReviewStamp`).
+    /// Advisory only: always recorded as `Neutral`, so it never counts as passed and never satisfies
+    /// a required review. Stored as text (`kind TEXT`), so it needs no migration.
+    ReviewStamp,
 }
 
 /// The status of an evidence run. `Failed` ≠ `InfrastructureError`.

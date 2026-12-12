@@ -27,6 +27,7 @@ pub mod memoryfold;
 pub mod model;
 pub mod proof;
 pub mod queue;
+pub mod routing;
 pub mod sangsec;
 pub mod store;
 

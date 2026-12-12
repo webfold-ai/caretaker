@@ -27,6 +27,7 @@ pub mod qa_store;
 pub mod queue;
 pub mod redact;
 pub mod review;
+pub mod stamp;
 
 pub use change::{
     Change, ChangeKind, ChangeMetadata, ChangeOrigin, MergeState, NativeChangeRef, ProviderRef,
@@ -65,6 +66,10 @@ pub use review::{
     ApprovalGrant, ApprovalKind, FindingDisposition, FindingOrigin, FindingSeverity,
     FormalVerificationReport, FormalVerificationStatus, ReviewFinding, ReviewPath, ReviewPathError,
     ReviewRun, ReviewRunState, ReviewState,
+};
+pub use stamp::{
+    normalize_emoji, ReviewStamp, StampAction, StampActor, StampEmoji, StampError, StampSource,
+    STAMP_EMOJI_NAMES,
 };
 
 /// Marker trait for types that survive `cargo fmt --check` and serialize to

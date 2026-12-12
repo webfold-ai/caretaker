@@ -704,6 +704,7 @@ fn kind_name(kind: EvidenceKind) -> &'static str {
         EvidenceKind::InstalledBinary => "caretaker-installed-binary",
         EvidenceKind::PublishTarball => "caretaker-publish-tarball",
         EvidenceKind::ResearchClaims => "caretaker-research-claims",
+        EvidenceKind::ReviewStamp => "review-stamp",
     }
 }
 

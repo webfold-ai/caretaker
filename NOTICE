@@ -82,6 +82,16 @@ mattzcarey/everystate (MIT): dependency of caretaker-verification (crates.io sem
 state machines. One everystate check runs per process (its "one check per process" rule), under the
 hidden `caretakerctl __model-check-run` subcommand. https://github.com/mattzcarey/everystate
 
+PostHog/stamphog (MIT License)
+  Copyright (c) 2025 PostHog Inc.
+  https://github.com/PostHog/stamphog, read at commit f29ec51055f42f45f24370b5092119cf1e4fb4ca.
+  caretaker-domain/src/stamp.rs and caretaker-review/src/routing.rs reimplement in Rust stamphog's review-stamp
+  signal: who approved which change, the approval-emoji vocabulary (the 20 names of `STAMP_EMOJIS` in
+  convex/slack.ts, names only), its emoji normalisation, its idempotent stamp/withdrawal handling and its
+  "stamps given" ranking, turned into an advisory review-routing input. No stamphog source is included: the
+  TypeScript/Convex application, the Slack bot and the leaderboard UI are not taken. stamphog's licence text is
+  kept unchanged beside the code at caretaker-domain/LICENSE-stamphog.
+
 hegeldev/hegel (MIT, the `hegeltest` crate): dev-dependency of caretaker-verification and caretaker-bump;
 the Hypothesis-style property tests over the state machines' invariants, the changelog guard's skip rules
 and semver monotonicity are written against its generators and `#[hegel::test]` runner.
