@@ -107,8 +107,11 @@ impl std::fmt::Display for Required {
 
 /// The value of the field `names` spell in `document`: keys match in any
 /// case and only values `read` takes count, as upstream's JSON readers
-/// find one. Of several matches the key last in byte order wins, as the
-/// map is key-sorted, where upstream takes the last one written.
+/// find one. Of several matches the key last in byte order wins, where
+/// upstream takes the last one written. The greatest key is chosen
+/// explicitly: the map's iteration order is key order only while no crate
+/// in the build turns on serde_json's `preserve_order` (in the caretaker
+/// workspace one does, and a workspace build unifies the feature).
 pub(super) fn field<'a, T>(
     document: &'a serde_json::Map<String, serde_json::Value>,
     names: &[&str],
@@ -117,8 +120,9 @@ pub(super) fn field<'a, T>(
     document
         .iter()
         .filter(|(key, _)| names.iter().any(|name| key.eq_ignore_ascii_case(name)))
-        .filter_map(|(_, value)| read(value))
-        .next_back()
+        .filter_map(|(key, value)| read(value).map(|found| (key, found)))
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .map(|(_, found)| found)
 }
 
 /// Read `body`. Fields are found as [`field`] finds them, string values
