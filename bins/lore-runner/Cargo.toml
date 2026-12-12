@@ -12,6 +12,10 @@ publish.workspace = true
 name = "lore-runner"
 path = "src/main.rs"
 
+[[bin]]
+name = "lore-submit"
+path = "src/bin/lore-submit.rs"
+
 [dependencies]
 runner-core = { workspace = true }
 runner-protocol = { workspace = true }
@@ -20,6 +24,7 @@ executor-box-slot = { workspace = true }
 executor-buildkit = { workspace = true }
 executor-microvm = { workspace = true }
 lease-client-iotadb = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

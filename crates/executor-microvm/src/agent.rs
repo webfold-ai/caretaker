@@ -55,6 +55,24 @@ pub async fn wait_ready(vsock: &Path, timeout: Duration) -> Result<(), String> {
     Err(format!("guest agent not READY within {timeout:?} (last: {last})"))
 }
 
+/// `{"op":"put","path":"/run/m1/<name>","data":..}`: the guest writes a root-only 0600 file under `/run/m1/`. Secrets
+/// (the per-job git lease) travel this way, never as process environment. `data` is never logged or echoed.
+pub async fn put(vsock: &Path, path: &str, data: &str) -> Result<(), String> {
+    if !path.starts_with("/run/m1/") || path.contains("..") {
+        return Err(format!("put only writes under /run/m1/, got {path:?}"));
+    }
+    let mut r = connect(vsock).await?;
+    let line = format!("{}\n", json!({"op": "put", "path": path, "data": data}));
+    r.get_mut().write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(10), r.read_line(&mut reply))
+        .await
+        .map_err(|_| "put: no reply within 10 s".to_owned())?
+        .map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(reply.trim()).map_err(|e| format!("put reply: {e}"))?;
+    if v["ok"] == true { Ok(()) } else { Err(format!("put refused for {path}: {}", v["error"])) }
+}
+
 pub(crate) fn exec_request(job: &JobSpec) -> Value {
     let cwd = match &job.workdir {
         Some(w) if !w.is_empty() => format!("/work/{w}"),

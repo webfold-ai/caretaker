@@ -44,14 +44,15 @@ async fn call(sock: &Path, method: &str, path: &str, body: &serde_json::Value) -
 }
 
 /// Configure and start a guest from `<img>/{vmlinux,rootfs.squashfs|rootfs.ext4[,cache.img]}`. No NIC.
-pub async fn cold_boot(api: &Path, img: &Path, vsock: &Path, vcpu: u8, mem_mib: u32, work: &Path, home: Option<&Path>) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+pub async fn cold_boot(api: &Path, img: &Path, vsock: &Path, vcpu: u8, mem_mib: u32, work: &Path, home: Option<&Path>, cache: Option<&Path>) -> Result<(), String> {
     use serde_json::json;
     call(api, "PUT", "/machine-config", &json!({"vcpu_count": vcpu, "mem_size_mib": mem_mib})).await?;
     call(api, "PUT", "/boot-source", &json!({"kernel_image_path": img.join("vmlinux"), "boot_args": BOOT_ARGS})).await?;
     let squash = img.join("rootfs.squashfs");
     let (root, ro) = if squash.is_file() { (squash, true) } else { (img.join("rootfs.ext4"), false) };
     call(api, "PUT", "/drives/rootfs", &json!({"drive_id": "rootfs", "path_on_host": root, "is_root_device": true, "is_read_only": ro})).await?;
-    let cache = img.join("cache.img");
+    let cache = cache.map_or_else(|| img.join("cache.img"), Path::to_path_buf);
     if cache.is_file() {
         call(api, "PUT", "/drives/cache", &json!({"drive_id": "cache", "path_on_host": cache, "is_root_device": false, "is_read_only": true})).await?;
     }
@@ -68,7 +69,7 @@ pub async fn cold_boot(api: &Path, img: &Path, vsock: &Path, vcpu: u8, mem_mib: 
 /// Restore a warm snapshot and resume. `vsock_override` re-points the vsock UDS at this job's run dir, and the `work`
 /// (and `home`) drives are re-pointed at this job's files while the VM is still paused (paths baked into the snapshot
 /// belong to another job): load paused, PATCH the drives, then resume. UNVERIFIED live until the 186 snapshot exists.
-pub async fn load_snapshot(api: &Path, state: &Path, mem: &Path, vsock: &Path, work: &Path, home: Option<&Path>) -> Result<(), String> {
+pub async fn load_snapshot(api: &Path, state: &Path, mem: &Path, vsock: &Path, work: &Path, home: Option<&Path>, cache: Option<&Path>) -> Result<(), String> {
     use serde_json::json;
     call(
         api,
@@ -83,6 +84,10 @@ pub async fn load_snapshot(api: &Path, state: &Path, mem: &Path, vsock: &Path, w
     )
     .await?;
     call(api, "PATCH", "/drives/work", &json!({"drive_id": "work", "path_on_host": work})).await?;
+    // The shared compile cache (cargo-reapi store image), read-only; the snapshot must have been taken with a `cache` drive.
+    if let Some(c) = cache {
+        call(api, "PATCH", "/drives/cache", &json!({"drive_id": "cache", "path_on_host": c})).await?;
+    }
     if let Some(h) = home {
         call(api, "PATCH", "/drives/home", &json!({"drive_id": "home", "path_on_host": h})).await?;
     }
