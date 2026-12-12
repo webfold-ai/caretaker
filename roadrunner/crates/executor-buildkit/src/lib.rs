@@ -267,7 +267,6 @@ fn is_sha256(d: &str) -> bool {
 }
 
 /// Turn a finished build's metadata into the job's artifacts.
-#[must_use]
 pub fn artifacts_for(plan: &BuildPlan, meta: &BuildMetadata) -> Result<JobOutput, String> {
     if plan.options.push {
         let digest = meta
