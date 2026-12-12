@@ -25,7 +25,7 @@ change will take effect anywhere.
 | `caretaker-pins` | `caretaker-datasource` | moves every stale `git` dependency pin to what its remote offers, aligns duplicates, refreshes the lock (`check`, `apply`, `sync`) | `fleet-update.sh` stage 1–2 (daily CronJob) |
 | `caretaker-toolchain` | `caretaker-datasource` | makes every compiler pin agree (`rust-toolchain.toml`, Dockerfile, `flake.nix`, workflows) and raises MSRV to what the graph needs | `fleet-update.sh` stage 3 |
 | `caretakers-bump` | `caretaker-bump` | conventional commits → semver bump + `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` + tag (`plan`, `apply`, `tag`) | `fleet-update.sh` stage 4; `semver.yml` gate; `release-on-main.yml` in the crates |
-| `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain`, the `webfold-ml` model/dataset gate, the `model-check` everystate gate (see below), and the remediation libraries `bump`, `drift`, `plan`, `merge` (each with `--dry-run`; see below) | a person, `caretakerctl verify` in CI profiles, the `webfold-ml` gate on a PR, and the `model-check` job in `ci.yml` |
+| `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain`, the `webfold-ml` model/dataset gate, the `model-check` everystate gate (see below), and the remediation libraries `bump`, `drift`, `plan`, `merge` (each with `--dry-run`; see below) | a person, `caretakerctl verify` in CI profiles, and the `webfold-ml` gate on a PR; the `model-check` ci.yml job ships with the work for a maintainer to apply |
 | `caretaker-gate` | `caretaker-gates` | one mechanical gate, run standalone (`build-box`, `profile`) | `caretakerctl verify`, the box |
 | `cargo-slot` | `caretaker-gates` | the build lane: resource gate (disk, memory, swap churn, swap headroom), one flock slot, capped systemd scope; exit 75 = could not start | workers, the box; see the build-slot practice |
 | `spbench` | `caretaker-spbench` | benchmark runner and statistics for wall-clock runs of external commands | a person / `caretaker-harness` |
@@ -77,7 +77,9 @@ checks an external module, which is the mutation-testing face. The projections a
 the model: two runs are byte-identical, receipts included (no timestamps). Hegel-style property tests
 (the `hegeltest` crate, MIT) walk the machines' invariants in `caretaker-verification` and the
 changelog guard's skip rules and semver monotonicity in `caretaker-bump`; they are unit tests, so
-CI's `--lib` run executes them. CI runs the gate itself as the `model-check` job in `ci.yml`.
+CI's `--lib` run executes them. CI runs the gate itself as the `model-check` job in `ci.yml` — the
+job ships with this work for a maintainer to apply, since the agent token set holds no `workflow`
+scope (the same bound the full-suite test switch documents above).
 
 ### Evidence signing key (`caretakers-bump`, `caretakerctl bump`)
 
