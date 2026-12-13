@@ -110,3 +110,11 @@ Apache-2.0: standard Apache License, Version 2.0 — full text at
   (`sandbox/docker.rs`/`CgroupStatsReader`) — real and useful, but a distinct piece of scope not
   needed for `executor-oci`'s first pass; `log-stream`/observability work is where richer
   telemetry belongs when it's built.
+
+## `cargo-remote` — hard fork of `sgeisler/cargo-remote`
+
+Source: <https://github.com/sgeisler/cargo-remote> at `a7680240a11795a1b3f554e9d4fcdd6a6d201fc2`
+License: MIT (the crate stays MIT; `roadrunner/crates/cargo-remote/LICENSE` is the upstream file verbatim)
+Copyright (c) 2018 Sebastian Geisler
+
+What was kept, changed and dropped, file by file: `roadrunner/crates/cargo-remote/UPSTREAM.md`.

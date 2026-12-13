@@ -74,6 +74,7 @@ members = [
     "roadrunner/crates/log-stream",
     "roadrunner/crates/attestation",
     "roadrunner/crates/pipeline-intake",
+    "roadrunner/crates/cargo-remote",
     "roadrunner/bins/lore-runner",
     # saga: the two crates roadrunner's PR intake needs, taken tree-only from webfold-ai/saga v0.1.0
     # (1aeedd937952cfad775b1b47b02ba8678bbff723); see saga/NOTICE.

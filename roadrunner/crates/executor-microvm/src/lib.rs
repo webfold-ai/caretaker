@@ -7,6 +7,13 @@
 //! the guest agent over vsock and streams its output. `cleanup` kills the VMM and removes the run
 //! directory and the lock. The wire contract with the guest image is `deploy/proxmox/MICROVM-CONTRACT.md`.
 //!
+//! With `LORE_MICROVM_CACHE_HARVEST=<root>` a successful source (build) job feeds the shared cargo-reapi store: after
+//! the job result is decided, a detached thread dumps the guest work drive's `/.reapi/upper` with debugfs (never
+//! mounted), keeps only verified entries, merges them into `<root>/store` and moves `<root>/current` to the rebuilt
+//! image ([`harvest`]). It runs in the idle I/O class, has its own budget
+//! (`LORE_MICROVM_CACHE_HARVEST_TIMEOUT_S`, default 5 min), and records its outcome in
+//! `<root>/harvest/<job id>.json` and the log.
+//!
 //! ## Not here yet (named, not hidden)
 //! - `JobSpec::source` is accepted only for repositories mapped in `LORE_MICROVM_SOURCES` (https URL -> caretaker
 //!   `tenant/repo`) and only with `LORE_MICROVM_LEASE_CMD` set: the guest then fetches the pinned commit and pushes
@@ -20,6 +27,7 @@ mod admission;
 mod agent;
 pub mod bridge;
 mod fc_api;
+pub mod harvest;
 
 pub use admission::{lock_owner_exclusive, Admission, AdmissionError, VmClass};
 
@@ -61,6 +69,14 @@ pub struct MicrovmConfig {
     /// The shared compile cache (cargo-reapi store image), attached read-only as drive `cache`. A symlink is resolved
     /// once per job, so a cache rebuilt while the job runs never changes under it. `None` = the image's own `cache.img`.
     pub cache_img: Option<PathBuf>,
+    /// Cache root to harvest into after a successful source (build) job (`LORE_MICROVM_CACHE_HARVEST`): new cargo-reapi
+    /// entries from the guest work drive go into `<root>/store`, and `<root>/current` is moved to the rebuilt image (see
+    /// [`harvest`]). Point `cache_img` at `<root>/current`. `None` = no harvest (the work drive is deleted unread).
+    pub cache_harvest: Option<PathBuf>,
+    /// Budget for one harvest (`LORE_MICROVM_CACHE_HARVEST_TIMEOUT_S`, default [`harvest::DEFAULT_TIMEOUT`]): the
+    /// `debugfs` dump, the merge and the image rebuild share it. It runs after the job result, so this bounds the
+    /// harvest thread, never the job.
+    pub cache_harvest_timeout: Duration,
     /// `<lease_cmd> <tenant> <repo> <wo>` prints a per-job caretaker git lease on stdout (never logged). Required for
     /// source jobs; `None` = source jobs are refused.
     pub lease_cmd: Option<PathBuf>,
@@ -88,6 +104,8 @@ impl Default for MicrovmConfig {
             homes_root: format!("{root}/homes").into(),
             allow_owner_home: false,
             cache_img: None,
+            cache_harvest: None,
+            cache_harvest_timeout: harvest::DEFAULT_TIMEOUT,
             lease_cmd: None,
             sources: Vec::new(),
             admission: Admission {
@@ -158,6 +176,12 @@ impl MicrovmConfig {
         }
         if let Some(v) = var("CACHE_IMG") {
             c.cache_img = Some(v.into());
+        }
+        if let Some(v) = var("CACHE_HARVEST") {
+            c.cache_harvest = Some(v.into());
+        }
+        if let Some(v) = var("CACHE_HARVEST_TIMEOUT_S").and_then(|v| v.parse().ok()) {
+            c.cache_harvest_timeout = Duration::from_secs(v);
         }
         if let Some(v) = var("LEASE_CMD") {
             c.lease_cmd = Some(v.into());
@@ -341,6 +365,8 @@ struct Vm {
     _owner_lock: Option<std::fs::File>,
     /// Set for a source job: the guest fetches, builds and pushes through caretaker.
     source: Option<SourceRun>,
+    /// Set by `run` when a source job succeeded: only then does `cleanup` harvest its cache entries.
+    harvestable: std::sync::atomic::AtomicBool,
 }
 
 /// Which admission class a job is: `M1_VM_CLASS=light` in the job env, otherwise a build VM.
@@ -430,6 +456,7 @@ impl MicrovmExecutor {
             bridge: None,
             _owner_lock: None,
             source: None,
+            harvestable: std::sync::atomic::AtomicBool::new(false),
         };
         // Listen for guest -> caretaker traffic BEFORE the guest can run (it may connect right after resume).
         if let Some(target) = &self.cfg.caretaker_addr {
@@ -617,6 +644,11 @@ impl Executor for MicrovmExecutor {
             agent::Exit::Signal(s) => JobOutcome::Failed { exit_code: 128 + s },
             agent::Exit::TimedOut => JobOutcome::TimedOut,
         };
+        // Only a build run that succeeded may feed the shared cache (an action entry cannot be checked by content).
+        if vm.source.is_some() && outcome.is_success() {
+            vm.harvestable
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         Ok(JobResult {
             job_id: job.job_id,
             lease_id: prepared.lease.lease_id,
@@ -639,10 +671,75 @@ impl Executor for MicrovmExecutor {
             // SAFETY: plain kill(2) on the VMM child we spawned.
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
         }
+        // The VMM is dead, so the work drive is quiescent. The harvest runs AFTER the job result: hand it to a
+        // detached thread with its own budget and idle I/O class, never wait for it here. A failed harvest is
+        // recorded and logged, and never fails the job: the build result is already decided.
+        if let Some(root) = &self.cfg.cache_harvest {
+            let job_id = prepared.lease.job.job_id.to_string();
+            let timeout = self.cfg.cache_harvest_timeout;
+            if vm.harvestable.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Err(e) = start_harvest(&vm.run, root, timeout, &job_id) {
+                    tracing::error!(error = %e, job_id, "cache harvest could not be started");
+                    harvest::record_failed(root, &job_id, &e, timeout);
+                }
+            } else {
+                harvest::record_skipped(root, &job_id, timeout);
+            }
+        }
         std::fs::remove_dir_all(&vm.run).map_err(|e| {
             ExecutorError::CleanupFailed(format!("remove {}: {e}", vm.run.display()))
         })?;
         Ok(())
+    }
+}
+
+/// Hand a successful build's work image to a detached harvest thread. `cleanup` runs before the
+/// job result is reported, so it must never wait for the harvest: the thread gets its own budget
+/// (`LORE_MICROVM_CACHE_HARVEST_TIMEOUT_S`), enters the idle I/O class, and records its outcome
+/// (completed, timed_out, skipped) in `<root>/harvest/<job id>.json` and the log.
+fn start_harvest(run: &Path, root: &Path, timeout: Duration, job_id: &str) -> Result<(), String> {
+    start_harvest_with(run, root, timeout, job_id, harvest::debugfs_dump)
+}
+
+/// [`start_harvest`] with an injectable dump command (tests).
+fn start_harvest_with(
+    run: &Path,
+    root: &Path,
+    timeout: Duration,
+    job_id: &str,
+    dump: impl FnOnce(&Path, &Path) -> std::process::Command + Send + 'static,
+) -> Result<(), String> {
+    let pending = root.join(".pending").join(job_id);
+    std::fs::create_dir_all(&pending).map_err(|e| format!("pending {}: {e}", pending.display()))?;
+    // Move the work image out of the run dir so the run dir can go at once (both live under the
+    // runner root in production, so this is a rename). Another filesystem: harvest in place,
+    // bounded, before returning -- rare, and still recorded.
+    if let Err(e) = std::fs::rename(run.join("work.img"), pending.join("work.img")) {
+        tracing::warn!(error = %e, job_id, "cache harvest: cannot move the work image out of the run dir; harvesting in place");
+        let _ = std::fs::remove_dir_all(&pending);
+        let h = harvest::harvest(&run.join("work.img"), root, &run.join("harvest"), timeout);
+        harvest::record(root, job_id, &h, timeout);
+        return Ok(());
+    }
+    let (thread_root, thread_job, thread_pending) =
+        (root.to_path_buf(), job_id.to_owned(), pending.clone());
+    let spawned = std::thread::Builder::new()
+        .name(format!("harvest-{job_id}"))
+        .spawn(move || {
+            if let Err(e) = harvest::set_idle_io_priority() {
+                tracing::warn!(error = %e, job_id = %thread_job, "cache harvest: cannot enter the idle I/O class");
+            }
+            let (work, stage) = (thread_pending.join("work.img"), thread_pending.join("stage"));
+            harvest::run_job(&work, &thread_root, &stage, timeout, &thread_job, dump(&work, &stage));
+            let _ = std::fs::remove_dir_all(&thread_pending);
+        });
+    match spawned {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::rename(pending.join("work.img"), run.join("work.img"));
+            let _ = std::fs::remove_dir_all(&pending);
+            Err(format!("spawn harvest thread: {e}"))
+        }
     }
 }
 
@@ -1014,5 +1111,55 @@ mod owner_home_tests {
             .map(|e| e.to_string())
             .unwrap_or_default();
         assert!(!err.contains("owner home volume"), "{err}");
+    }
+
+    /// The harvest is handed off, not awaited: cleanup returns while it is still running, and the
+    /// outcome lands in `<root>/harvest/<job id>.json` afterwards.
+    #[test]
+    fn harvest_is_handed_off_and_returns_at_once() {
+        use sha2::{Digest, Sha256};
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.test-data")
+            .join(format!("harvest-async-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (run, root, src) = (d.join("run"), d.join("root"), d.join("upper-src"));
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(src.join("blobs")).unwrap();
+        let blob = format!("{:x}", Sha256::digest(b"async"));
+        std::fs::write(src.join("blobs").join(&blob), b"async").unwrap();
+        std::fs::write(run.join("work.img"), b"the dump command is injected").unwrap();
+        let dump = move |_work: &Path, stage: &Path| {
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c").arg(format!(
+                "sleep 1; mkdir -p {stage} && cp -r {src} {stage}/upper",
+                stage = stage.display(),
+                src = src.display()
+            ));
+            c
+        };
+        let t = Instant::now();
+        start_harvest_with(&run, &root, Duration::from_secs(60), "job-async", dump).unwrap();
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "start_harvest waited {:?}",
+            t.elapsed()
+        );
+        let rec = root.join("harvest/job-async.json");
+        assert!(
+            !rec.exists(),
+            "the harvest finished before the handoff returned"
+        );
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !rec.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+        assert_eq!(v["outcome"], "completed");
+        assert_eq!(
+            v["io_class"], 3,
+            "the harvest thread must run in the idle I/O class: {v}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

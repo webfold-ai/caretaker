@@ -17,7 +17,7 @@ mention, so the map cannot drift silently again.
 
 ## Entry points
 
-Nineteen binaries in fifteen packages (two in `freighter/`, four in `roadrunner/`). "Runs it" is the only column that matters when deciding whether a
+Twenty binaries in sixteen packages (two in `freighter/`, five in `roadrunner/`). "Runs it" is the only column that matters when deciding whether a
 change will take effect anywhere.
 
 | binary | package | what it does | runs it |
@@ -41,6 +41,7 @@ change will take effect anywhere.
 | `lore-submit` | `lore-runner` | submits a job to the queue and waits for its result | a person / CI |
 | `m1-vsock-bridge` | `executor-microvm` (`roadrunner/crates/executor-microvm`) | relays a microVM guest's vsock connections to the caretaker endpoint | the microVM host |
 | `pipeline-intake` | `pipeline-intake` (`roadrunner/crates/pipeline-intake`) | GitHub webhook intake: verify, build via lore-runner, test, deploy, probe, promote (feature `iotadb`) | a deployment |
+| `cargo-remote` | `cargo-remote` (`roadrunner/crates/cargo-remote`) | runs a cargo command on a lore-runner (executor-microvm by default) at the local commit: builds the job spec, submits it, waits, and replays the result | a person / a build lane |
 
 ### `caretakerctl bump | drift | plan | merge`
 

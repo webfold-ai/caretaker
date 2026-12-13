@@ -1,0 +1,37 @@
+[package]
+name = "cargo-remote"
+description = "cargo remote: run a cargo command on a roadrunner lore-runner (executor-microvm by default) at the local commit. Hard fork of sgeisler/cargo-remote (MIT), rewritten on wirefold; see UPSTREAM.md."
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.85"
+# MIT, not the workspace's Apache-2.0: this crate is a derivative of sgeisler/cargo-remote (MIT,
+# Copyright (c) 2018 Sebastian Geisler); LICENSE is the upstream text, unchanged.
+license = "MIT"
+repository = "https://github.com/webfold-ai/roadrunner"
+publish = false
+
+[[bin]]
+name = "cargo-remote"
+path = "src/main.rs"
+
+[dependencies]
+runner-protocol = { path = "../runner-protocol" }
+lease-client-iotadb = { path = "../lease-client-iotadb" }
+async-trait = "0.1"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The same wirefold rev iotadb already pulls into Cargo.lock (28d8757), so no third copy is built.
+# error: #[derive(wirefold::Error)]; validate: wirefold::Validate; serde: the YAML surface for config.
+wirefold = { git = "https://github.com/webfold-ai/wirefold", rev = "28d875794d4541eb952d23984be411348dc3f1c0", default-features = false, features = ["error", "validate", "serde"] }
+
+[dev-dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+tokio = { version = "1", features = ["full"] }
+sha2 = "0.10"
+hex = "0.4"
+# Property tests: the same property under proptest (baseline) and Hegel (tests/properties.rs).
+proptest = { version = "1", default-features = false, features = ["std"] }
+# Hegel's Rust frontend; the engine (hegeltest-c) is an ordinary crate, no download at test time.
+# Needs rustc >= 1.86 (the workspace floor is 1.85; dev-dependency only, the binary does not link it).
+hegeltest = "=0.54.5"
