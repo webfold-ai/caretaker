@@ -20,6 +20,10 @@ pub struct VersionBumpEvent {
     pub commits: u32,
     pub principal: String,
     pub runner: String,
+    /// Set when the bump proceeded under an explicit `--allow-unverified-registry` override so the
+    /// reason is cryptographically signed into the release evidence log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_note: Option<String>,
 }
 
 impl VersionBumpEvent {
@@ -33,7 +37,14 @@ impl VersionBumpEvent {
             commits,
             principal: "release-bot".to_owned(),
             runner: std::env::var("CARETAKER_EVIDENCE_RUNNER").unwrap_or_else(|_| "ci".to_owned()),
+            registry_note: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_registry_note(mut self, note: Option<String>) -> Self {
+        self.registry_note = note;
+        self
     }
 }
 
@@ -46,10 +57,14 @@ pub fn emit_bump(event: &VersionBumpEvent) -> Result<(), String> {
     // override `action = "version_bump"` so the §3.2 query lands
     // cleanly. The schema is documented in docs/COMPLIANCE.md §3.2.
     use caretaker_evidence::AuthorizerVerdictEvent;
+    let detail = match &event.registry_note {
+        Some(note) => format!("from {} to {} ({}); {note}", event.from, event.to, event.bump),
+        None => format!("from {} to {} ({})", event.from, event.to, event.bump),
+    };
     let verdict = AuthorizerVerdictEvent::allow(
         &event.principal,
         "version_bump",
-        format!("from {} to {} ({})", event.from, event.to, event.bump),
+        detail,
         "release_published",
         "caretakers-bump",
         &event.runner,
@@ -81,5 +96,6 @@ mod tests {
         assert_eq!(e.bump, "minor");
         assert_eq!(e.commits, 4);
         assert_eq!(e.principal, "release-bot");
+        assert_eq!(e.registry_note, None);
     }
 }

@@ -7,9 +7,12 @@
 //! 1. Inspect conventional commits since the last release tag.
 //! 2. Decide the next semver bump based on prefix + `BREAKING CHANGE`
 //!    markers in body / footer.
-//! 3. Rewrite `Cargo.toml` + `Cargo.lock` + `CHANGELOG.md`.
-//! 4. Emit a tagged commit.
-//! 5. Emit a §3.2 authorizer-verdict evidence event for the bump.
+//! 3. Check every configured external registry (`.caretaker/release-targets.toml`)
+//!    and refuse to plan or apply while a registry holds a version or tag
+//!    that git history never earned.
+//! 4. Rewrite `Cargo.toml` + `Cargo.lock` + `CHANGELOG.md`.
+//! 5. Emit a tagged commit.
+//! 6. Emit a §3.2 authorizer-verdict evidence event for the bump.
 //!
 //! ## Why not the rest of `release-plz`?
 //!
@@ -31,7 +34,7 @@
 //! ```
 //!
 //! Reference: docs/COMPLIANCE.md §11.4 (semver-driven release), §11.3
-//! (evidence emission).
+//! (evidence emission), docs/RELEASE.md (registry guard).
 
 #![forbid(unsafe_code)]
 // `caretaker-bump` is internal to caretakers; we keep
@@ -49,9 +52,15 @@ pub mod commit;
 pub mod evidence;
 pub mod history;
 pub mod plan;
+pub mod registry;
 pub mod rewrite;
 pub mod version;
 
 pub use commit::{parse_log_range, CommitKind, ConventionalCommit};
 pub use plan::{plan_bump, BumpDecision, BumpPlan};
+pub use registry::{
+    check_registry, check_repo_registry, PublishedInventory, RegistryCheckReport, RegistryGuardError,
+    RegistryKind, RegistryReason, RegistryReceipt, RegistrySource, RegistryStatus, ReleaseTarget,
+    ReleaseTargetsConfig,
+};
 pub use version::{BumpKind, SemVer};

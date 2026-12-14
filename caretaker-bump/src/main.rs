@@ -13,10 +13,14 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 
-use caretaker_bump::apply::{apply, ApplyRequest};
+use caretaker_bump::apply::{apply, ApplyRequest, RegistryGuardOptions};
 use caretaker_bump::commit::ConventionalCommit;
 use caretaker_bump::history::{git_log, latest_tag, release_range};
 use caretaker_bump::plan::{forced_bump_note, plan_bump};
+use caretaker_bump::registry::{
+    check_repo_registry, validate_unverified_allowance, HttpRegistrySource, RegistryCheckReport,
+    RegistryStatus,
+};
 use caretaker_bump::version::SemVer;
 
 #[derive(Debug, Parser)]
@@ -53,6 +57,15 @@ struct Cli {
     /// verified.
     #[arg(long, env = "CARETAKERS_BUMP_SIGNING_KEY_FILE")]
     signing_key_file: Option<PathBuf>,
+
+    /// Path to the release-targets config (defaults to `.caretaker/release-targets.toml` under
+    /// `--repo` if present).
+    #[arg(long)]
+    release_targets: Option<PathBuf>,
+
+    /// Git remote queried via `git ls-remote --tags` when verifying published registry tags.
+    #[arg(long, default_value = "origin")]
+    remote: String,
 
     #[command(subcommand)]
     cmd: Cmd,
@@ -100,6 +113,12 @@ enum Cmd {
         /// Refused: the bump's evidence is committed with the release and is not optional.
         #[arg(long)]
         no_evidence: bool,
+
+        /// Allow `apply` when a configured registry cannot be read (`registry-unverified`).
+        /// Requires a non-blank reason, recorded in the release commit body and signed evidence
+        /// receipt. Never waives `registry-ahead-of-history` or `registry-tag-history-never-earned`.
+        #[arg(long = "allow-unverified-registry", value_name = "REASON")]
+        allow_unverified_registry: Option<String>,
     },
 
     /// Tag an existing commit without rewriting files.
@@ -121,6 +140,7 @@ struct PlanOutput<'a> {
     bump: String,
     commits: usize,
     changelog: &'a str,
+    registry: &'a RegistryCheckReport,
 }
 
 fn main() -> Result<()> {
@@ -151,6 +171,22 @@ fn main() -> Result<()> {
                 .filter(|c| c.scope.as_deref() != Some("meta"))
                 .collect();
             let plan = plan_bump(&cargo_path, from_version, commits)?;
+            let source = HttpRegistrySource::from_env();
+            let registry_report = check_repo_registry(
+                &cli.repo,
+                cli.release_targets.as_deref(),
+                &cli.remote,
+                plan.next,
+                &source,
+                None,
+            )?;
+
+            // Rule (a) / (b): refuse to plan a release while a registry holds a version or tag
+            // history never earned.
+            if registry_report.status == RegistryStatus::Refused {
+                registry_report.enforce_for_plan()?;
+            }
+
             if json {
                 let out = PlanOutput {
                     current: &plan.current,
@@ -158,6 +194,7 @@ fn main() -> Result<()> {
                     bump: format!("{:?}", plan.bump).to_lowercase(),
                     commits: plan.commits.len(),
                     changelog: &plan.changelog,
+                    registry: &registry_report,
                 };
                 println!("{}", serde_json::to_string_pretty(&out)?);
             } else {
@@ -165,11 +202,30 @@ fn main() -> Result<()> {
                 println!("next version:    {}", plan.next);
                 println!("bump:            {}", format!("{:?}", plan.bump).to_lowercase());
                 println!("commits:         {}", plan.commits.len());
+                match registry_report.status {
+                    RegistryStatus::NotConfigured => {}
+                    RegistryStatus::Verified => {
+                        println!(
+                            "registry:        verified ({} target(s))",
+                            registry_report.targets.len()
+                        );
+                    }
+                    RegistryStatus::Unverified => {
+                        println!("registry:        registry-unverified");
+                        for finding in &registry_report.findings {
+                            println!("  {finding}");
+                        }
+                    }
+                    RegistryStatus::Refused => {}
+                }
                 println!();
                 println!("---");
                 println!();
                 print!("{}", plan.changelog);
             }
+            // Rule (c): an unreadable registry is reported as `registry-unverified` above and is
+            // never a pass (exits non-zero).
+            registry_report.enforce_for_plan()?;
         }
         Cmd::Apply {
             auto_push,
@@ -177,6 +233,7 @@ fn main() -> Result<()> {
             reason,
             range,
             no_evidence,
+            allow_unverified_registry,
         } => {
             if no_evidence {
                 anyhow::bail!(
@@ -184,13 +241,15 @@ fn main() -> Result<()> {
                      with the release. To control where it is signed from, set --signing-key-file"
                 );
             }
-            // The rule is checked before anything is read or written.
+            // The rules are checked before anything is read or written.
             let note = forced_bump_note(force.as_deref(), reason.as_deref())?;
+            validate_unverified_allowance(allow_unverified_registry.as_deref())?;
             let from_version = latest_tag(&cli.repo)?;
             let range = release_range(&cli.repo, range)?;
             let log = git_log(&cli.repo, &range)?;
             let commits: Vec<ConventionalCommit> = log;
             let plan = plan_bump(&cargo_path, from_version, commits.clone())?;
+            let history_earned = plan.next;
 
             let final_plan = match force {
                 Some(s) => {
@@ -212,11 +271,22 @@ fn main() -> Result<()> {
                 sign: !cli.no_sign,
                 note: note.as_deref(),
                 signing_key_file: cli.signing_key_file.as_deref(),
+                registry: RegistryGuardOptions {
+                    targets_file: cli.release_targets.as_deref(),
+                    git_remote: &cli.remote,
+                    allow_unverified_reason: allow_unverified_registry.as_deref(),
+                    history_earned: Some(history_earned),
+                    source: None,
+                    remote_tags_override: None,
+                },
             })?;
             println!(
                 "bumped {} {} → {} (tag {})",
                 cli.package, outcome.from, outcome.to, outcome.tag
             );
+            if let Some(reg_line) = outcome.registry.describe() {
+                println!("{reg_line}");
+            }
             if let Some(note) = &outcome.changelog {
                 println!("{note}");
             }

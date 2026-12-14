@@ -19,7 +19,7 @@ The registry (`freighter/`) is versioned separately (2.0.1). No speed or quality
 | Part | Crates | What it does |
 | --- | --- | --- |
 | Review | `caretaker-review`, `caretaker-reviewd` | Diff-pinned review: findings tied to changed lines, an optional model pass through an OpenAI-compatible gateway (suggestions, never proof). Review stamps (who approved what) have a record type that becomes Neutral evidence, and a ranking function for review routing; nothing produces or consumes them yet, and they can never satisfy a required review. |
-| Bump | `caretaker-bump`, `caretaker-datasource` | Conventional commits to a semver bump, `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` and a tag; git pins and toolchain pins moved to what their remotes offer (`caretaker-pins`, `caretaker-toolchain`). |
+| Bump | `caretaker-bump`, `caretaker-datasource` | Conventional commits to a semver bump, `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` and a tag, gated by an anonymous registry guard against Docker Hub, GHCR and crates.io (`docs/RELEASE.md`); git pins and toolchain pins moved to what their remotes offer (`caretaker-pins`, `caretaker-toolchain`). |
 | Drift | `caretaker-drift` | Fleet audit: retired names, README identity, vendored copies, escaping path dependencies, missing licence or security policy. |
 | Planner | `caretaker-planner` | Turns observed dependencies and data sources into versioned, explainable update plans. |
 | Merge | `caretaker-merge`, `caretakerd` | One merge per repository at a time, candidate builds and race control. The forge merge call is the daemon's, behind a human approval. |
@@ -45,6 +45,20 @@ cargo build -p freighter --no-default-features --features filesystem-index-backe
 step fails. See `examples/` for a minimal config and policy bundle, `docs/architecture.md` and
 `docs/CODE-REVIEW-SERVICE.md` for the daemon, and `freighter/README.md` and `freighter/deploy/README.md` for the
 registry.
+
+## Releases
+
+Registry tags are created only by `caretakers-bump apply` (never hand-published ahead of or beside
+git history). For every repository that declares targets in `.caretaker/release-targets.toml`,
+both `plan` and `apply` anonymously read Docker Hub, GHCR and crates.io and fail closed if a
+published version is ahead of git history (`registry-ahead-of-history`), if a published `vX.Y.Z`
+tag has no matching remote git tag (`registry-tag-history-never-earned`), or if a registry cannot
+be read (`registry-unverified`, which `apply` permits only with an explicit
+`--allow-unverified-registry "<reason>"` recorded in the commit and signed evidence receipt).
+
+A registry that is ahead of history is healed only by deleting the offending registry tag — by the
+owner's hand or through the repository's own prune workflow — never by moving or fabricating a git
+tag. See `docs/RELEASE.md` for the configuration schema, rule table and recovery steps.
 
 ## Scope and non-goals
 

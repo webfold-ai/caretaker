@@ -24,7 +24,9 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 
-use caretaker_bump::apply::{apply, ApplyOutcome, ApplyRequest, EvidenceOutcome, SignerReceipt};
+use caretaker_bump::apply::{
+    apply, ApplyOutcome, ApplyRequest, EvidenceOutcome, RegistryGuardOptions, SignerReceipt,
+};
 use caretaker_bump::history::commits_for_plan;
 use caretaker_bump::plan::plan_bump;
 use caretaker_evidence::Signer;
@@ -94,6 +96,7 @@ fn run_apply(dir: &Path, key: Option<&Path>) -> ApplyOutcome {
         sign: false,
         note: None,
         signing_key_file: key,
+        registry: RegistryGuardOptions::default(),
     })
     .unwrap_or_else(|e| panic!("apply failed: {e}"))
 }

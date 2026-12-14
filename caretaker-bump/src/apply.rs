@@ -37,15 +37,53 @@
 //! * A failed *push* is not rolled back: the commit and tag are complete and local, and the error
 //!   ([`ApplyError::PushFailed`]) says so.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-
 
 use crate::changelog;
 use crate::commit::ConventionalCommit;
 use crate::evidence::{emit_bump, install_file_sink, VersionBumpEvent};
 use crate::plan::BumpPlan;
+use crate::registry::{
+    check_repo_registry, validate_unverified_allowance, HttpRegistrySource, RegistryCheckSetupError,
+    RegistryGuardError, RegistryReceipt, RegistrySource,
+};
 use crate::rewrite::{refresh_cargo_lock, rewrite_cargo_toml};
+use crate::version::SemVer;
 use caretaker_evidence::Signer;
+
+/// Registry guard configuration for [`apply`].
+#[derive(Clone, Copy)]
+pub struct RegistryGuardOptions<'a> {
+    /// Explicit path to `.caretaker/release-targets.toml`. When `None`, reads
+    /// `<repo_root>/.caretaker/release-targets.toml` if present.
+    pub targets_file: Option<&'a Path>,
+    /// Git remote queried via `git ls-remote --tags` (default: `"origin"`).
+    pub git_remote: &'a str,
+    /// Explicit allowance reason for an unreadable registry (`registry-unverified`). Recorded in
+    /// the release commit body and signed evidence receipt. Never waives `registry-ahead-of-history`
+    /// or `registry-tag-history-never-earned`.
+    pub allow_unverified_reason: Option<&'a str>,
+    /// Version the git history earned (before any `--force` override). Defaults to `plan.next`.
+    pub history_earned: Option<SemVer>,
+    /// Optional custom [`RegistrySource`] (for tests). Defaults to [`HttpRegistrySource::from_env`].
+    pub source: Option<&'a dyn RegistrySource>,
+    /// Optional pre-fetched remote git tags (for deterministic tests without a git remote).
+    pub remote_tags_override: Option<&'a BTreeSet<String>>,
+}
+
+impl Default for RegistryGuardOptions<'_> {
+    fn default() -> Self {
+        Self {
+            targets_file: None,
+            git_remote: "origin",
+            allow_unverified_reason: None,
+            history_earned: None,
+            source: None,
+            remote_tags_override: None,
+        }
+    }
+}
 
 pub struct ApplyRequest<'a> {
     pub repo_root: &'a Path,
@@ -63,6 +101,8 @@ pub struct ApplyRequest<'a> {
     /// File holding the evidence signing seed (64 hex characters). `None` signs with a key generated
     /// for this bump and thrown away, which the receipt says cannot be verified.
     pub signing_key_file: Option<&'a Path>,
+    /// Registry guard options (reads `.caretaker/release-targets.toml` when present).
+    pub registry: RegistryGuardOptions<'a>,
 }
 
 /// What `Snapshot::restore` did: files it put back, and files it could not.
@@ -139,6 +179,22 @@ impl Snapshot {
 }
 
 pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
+    // Check the registry guard before a single byte is written: a registry holding a version or
+    // tag that history never earned refuses the release even before touching the checkout.
+    validate_unverified_allowance(req.registry.allow_unverified_reason)?;
+    let default_source = HttpRegistrySource::from_env();
+    let source: &dyn RegistrySource = req.registry.source.unwrap_or(&default_source);
+    let history_earned = req.registry.history_earned.unwrap_or(req.plan.next);
+    let registry_report = check_repo_registry(
+        req.repo_root,
+        req.registry.targets_file,
+        req.registry.git_remote,
+        history_earned,
+        source,
+        req.registry.remote_tags_override,
+    )?;
+    let registry_receipt = registry_report.enforce_for_apply(req.registry.allow_unverified_reason)?;
+
     if req.plan.bump == crate::version::BumpKind::None {
         return Err(ApplyError::NothingToDo);
     }
@@ -170,6 +226,7 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
         tag: &tag,
         signer: &signer,
         signer_receipt: &signer_receipt,
+        registry_receipt: &registry_receipt,
     };
     match run_steps(&req, &ctx, &mut committed) {
         Ok(outcome) => finish(&req, outcome, &tag),
@@ -233,6 +290,7 @@ struct StepCtx<'a> {
     tag: &'a str,
     signer: &'a Signer,
     signer_receipt: &'a SignerReceipt,
+    registry_receipt: &'a RegistryReceipt,
 }
 
 fn run_steps(
@@ -240,7 +298,15 @@ fn run_steps(
     ctx: &StepCtx<'_>,
     committed: &mut bool,
 ) -> Result<ApplyOutcome, (&'static str, ApplyError)> {
-    let StepCtx { lock, evidence_path, snapshot, tag, signer, signer_receipt } = *ctx;
+    let StepCtx {
+        lock,
+        evidence_path,
+        snapshot,
+        tag,
+        signer,
+        signer_receipt,
+        registry_receipt,
+    } = *ctx;
     // Step 1: rewrite Cargo.toml.
     let cargo_src = std::fs::read_to_string(req.cargo_toml).map_err(|e| {
         (
@@ -284,7 +350,14 @@ fn run_steps(
 
     // Step 4: the bump's evidence event. Best-effort by design (an unwritable path does not fail a
     // release), but never silent: the outcome carries an `EvidenceReceipt` that says what happened.
-    let written = write_evidence(req, evidence_path, snapshot, signer.clone());
+    let registry_note = registry_receipt.allowance_note();
+    let written = write_evidence(
+        req,
+        evidence_path,
+        snapshot,
+        signer.clone(),
+        registry_note.clone(),
+    );
 
     // Step 5: stage and commit exactly the files this bump changed. The pathspec on `commit` is what
     // keeps anything else in the index out of the release commit.
@@ -317,6 +390,10 @@ fn run_steps(
         commit_msg.push_str("\n\n");
         commit_msg.push_str(note);
     }
+    if let Some(ref reg_note) = registry_note {
+        commit_msg.push_str("\n\n");
+        commit_msg.push_str(reg_note);
+    }
     let mut commit: Vec<&str> = vec!["commit", "-m", &commit_msg, "--"];
     commit.extend(paths.iter().map(String::as_str));
     git_run(req.repo_root, &commit).map_err(|e| ("commit", e))?;
@@ -335,6 +412,7 @@ fn run_steps(
         commit_sha: git_head(req.repo_root).unwrap_or_default(),
         changelog: changelog_note,
         evidence,
+        registry: registry_receipt.clone(),
     })
 }
 
@@ -345,6 +423,7 @@ fn write_evidence(
     path: &Path,
     snapshot: &Snapshot,
     signer: Signer,
+    registry_note: Option<String>,
 ) -> Result<(), String> {
     install_file_sink(path, signer).map_err(|e| format!("{e:#}"))?;
     let event = VersionBumpEvent::new(
@@ -353,7 +432,8 @@ fn write_evidence(
         &req.plan.next.to_string(),
         &format!("{:?}", req.plan.bump).to_lowercase(),
         req.plan.commits.len() as u32,
-    );
+    )
+    .with_registry_note(registry_note);
     emit_bump(&event)?;
     let before = snapshot
         .files
@@ -478,6 +558,8 @@ pub struct ApplyOutcome {
     /// Set when CHANGELOG.md already had a section for the new version: the section was kept
     /// unchanged and this is the operator-facing line saying so.
     pub changelog: Option<String>,
+    /// What the registry guard checked (and any explicit unverified-registry allowance recorded).
+    pub registry: RegistryReceipt,
 }
 
 /// Where the bump's signed evidence event went.
@@ -618,6 +700,12 @@ pub enum ApplyError {
     /// The bump is committed and tagged locally; only the push failed.
     #[error("bump committed and tagged {tag} locally, but the push failed: {cause}")]
     PushFailed { tag: String, cause: String },
+    /// Refused by the registry release guard before anything was written.
+    #[error(transparent)]
+    RegistryGuard(#[from] RegistryGuardError),
+    /// Could not load `.caretaker/release-targets.toml` or read remote git tags.
+    #[error(transparent)]
+    RegistrySetup(#[from] RegistryCheckSetupError),
 }
 
 #[cfg(test)]
@@ -673,6 +761,7 @@ mod tests {
             sign: false,
             note: None,
             signing_key_file: None,
+            registry: RegistryGuardOptions::default(),
         });
         assert!(matches!(commit_msg, Err(ApplyError::NothingToDo)));
     }
@@ -699,6 +788,7 @@ mod evidence_receipt_tests {
             sign: false,
             note: None,
             signing_key_file: None,
+            registry: RegistryGuardOptions::default(),
         }
     }
 
@@ -720,7 +810,7 @@ mod evidence_receipt_tests {
         let req = request(tmp.path(), plan());
         let snap = Snapshot::take(&[]).unwrap();
         // A path whose directory does not exist: the sink cannot open it.
-        let err = write_evidence(&req, &tmp.path().join("no-such-dir").join("evidence.jsonl"), &snap, Signer::generate()).unwrap_err();
+        let err = write_evidence(&req, &tmp.path().join("no-such-dir").join("evidence.jsonl"), &snap, Signer::generate(), None).unwrap_err();
         assert!(!err.is_empty());
     }
 
@@ -731,7 +821,7 @@ mod evidence_receipt_tests {
         let path = tmp.path().join("evidence.jsonl");
         let req = request(tmp.path(), plan());
         let snap = Snapshot::take(&[&path]).unwrap();
-        write_evidence(&req, &path, &snap, Signer::generate()).unwrap();
+        write_evidence(&req, &path, &snap, Signer::generate(), None).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
     }
 
@@ -933,5 +1023,192 @@ mod restore_tests {
         read_only(&f);
         let r = snap.restore();
         assert!(r.restored.is_empty() && r.failed.len() == 1, "{r:?}");
+    }
+}
+
+#[cfg(test)]
+mod registry_guard_apply_tests {
+    use super::*;
+    use crate::history::commits_for_plan;
+    use crate::plan::plan_bump;
+    use crate::registry::{PublishedInventory, RegistryReadError, ReleaseTarget};
+
+    use super::receipt_rows::sink_lock;
+
+    struct StaticSource(Result<PublishedInventory, RegistryReadError>);
+
+    impl RegistrySource for StaticSource {
+        fn fetch_published(&self, _target: &ReleaseTarget) -> Result<PublishedInventory, RegistryReadError> {
+            self.0.clone()
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    fn repo_with_targets() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        git(p, &["init", "-q", "-b", "main"]);
+        git(p, &["config", "user.name", "t"]);
+        git(p, &["config", "user.email", "t@example.invalid"]);
+        git(p, &["config", "commit.gpgsign", "false"]);
+        std::fs::create_dir(p.join("src")).unwrap();
+        std::fs::create_dir(p.join(".caretaker")).unwrap();
+        std::fs::write(p.join("src/lib.rs"), "").unwrap();
+        std::fs::write(
+            p.join("Cargo.toml"),
+            "[package]\nname = \"td\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            p.join("Cargo.lock"),
+            "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n[[package]]\nname = \"td\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(p.join("CHANGELOG.md"), "# Changelog\n").unwrap();
+        std::fs::write(
+            p.join(".caretaker/release-targets.toml"),
+            "[[target]]\nregistry = \"docker.io\"\nrepository = \"webfold/terredactal\"\n",
+        )
+        .unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "feat: init"]);
+        git(p, &["tag", "v0.1.0"]);
+        std::fs::write(p.join("src/lib.rs"), "// fix\n").unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "fix: patch"]);
+        d
+    }
+
+    #[test]
+    fn apply_refuses_registry_ahead_of_history_before_writing_anything() {
+        let d = repo_with_targets();
+        let p = d.path();
+        let before_cargo = std::fs::read(p.join("Cargo.toml")).unwrap();
+        let before_head = git(p, &["rev-parse", "HEAD"]);
+        let before_tags = git(p, &["tag", "-l"]);
+
+        let (from, commits) = commits_for_plan(p, None).unwrap();
+        let cargo = p.join("Cargo.toml");
+        let plan = plan_bump(&cargo, from, commits).unwrap();
+        assert_eq!(plan.next.to_string(), "0.1.1");
+
+        let source = StaticSource(Ok(PublishedInventory::from_tags(["v0.2.0", "v0.1.1", "latest"])));
+        let remote_tags: BTreeSet<String> = ["v0.1.0".to_owned(), "v0.1.1".to_owned()].into_iter().collect();
+        let commits = plan.commits.clone();
+        let err = apply(ApplyRequest {
+            repo_root: p,
+            cargo_toml: &cargo,
+            changelog: &p.join("CHANGELOG.md"),
+            package_name: "td",
+            plan,
+            commits: &commits,
+            auto_push: false,
+            sign: false,
+            note: None,
+            signing_key_file: None,
+            registry: RegistryGuardOptions {
+                source: Some(&source),
+                remote_tags_override: Some(&remote_tags),
+                ..Default::default()
+            },
+        })
+        .unwrap_err();
+
+        assert!(err.to_string().contains("registry-ahead-of-history"), "{err}");
+        assert_eq!(std::fs::read(p.join("Cargo.toml")).unwrap(), before_cargo);
+        assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
+        assert_eq!(git(p, &["tag", "-l"]), before_tags);
+    }
+
+    #[test]
+    fn apply_refuses_unverified_registry_unless_allowance_recorded_in_commit_and_evidence() {
+        let _g = sink_lock();
+        let d = repo_with_targets();
+        let p = d.path();
+        let before_head = git(p, &["rev-parse", "HEAD"]);
+
+        let (from, commits) = commits_for_plan(p, None).unwrap();
+        let cargo = p.join("Cargo.toml");
+        let plan = plan_bump(&cargo, from, commits).unwrap();
+        let source = StaticSource(Err(RegistryReadError::HttpStatus {
+            target: "docker.io/webfold/terredactal".to_owned(),
+            status: 404,
+            detail: "not found".to_owned(),
+        }));
+        let remote_tags: BTreeSet<String> = ["v0.1.0".to_owned()].into_iter().collect();
+
+        // Without allowance: refused before touching anything.
+        let commits_ref = plan.commits.clone();
+        let err = apply(ApplyRequest {
+            repo_root: p,
+            cargo_toml: &cargo,
+            changelog: &p.join("CHANGELOG.md"),
+            package_name: "td",
+            plan: plan.clone(),
+            commits: &commits_ref,
+            auto_push: false,
+            sign: false,
+            note: None,
+            signing_key_file: None,
+            registry: RegistryGuardOptions {
+                source: Some(&source),
+                remote_tags_override: Some(&remote_tags),
+                ..Default::default()
+            },
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("registry-unverified"), "{err}");
+        assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
+
+        // With explicit allowance reason: proceeds and records reason in receipt, commit body, and evidence.jsonl.
+        let outcome = apply(ApplyRequest {
+            repo_root: p,
+            cargo_toml: &cargo,
+            changelog: &p.join("CHANGELOG.md"),
+            package_name: "td",
+            plan,
+            commits: &commits_ref,
+            auto_push: false,
+            sign: false,
+            note: None,
+            signing_key_file: None,
+            registry: RegistryGuardOptions {
+                source: Some(&source),
+                remote_tags_override: Some(&remote_tags),
+                allow_unverified_reason: Some("initial release before hub repository exists"),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+
+        assert_eq!(outcome.tag, "v0.1.1");
+        assert!(matches!(
+            outcome.registry,
+            RegistryReceipt::UnverifiedAllowed { ref reason, .. }
+                if reason == "initial release before hub repository exists"
+        ));
+        let commit_body = git(p, &["log", "-1", "--format=%B"]);
+        assert!(
+            commit_body.contains("registry-unverified allowed: initial release before hub repository exists"),
+            "{commit_body}"
+        );
+        let evidence = std::fs::read_to_string(p.join("evidence.jsonl")).unwrap();
+        assert!(
+            evidence.contains("registry-unverified allowed: initial release before hub repository exists"),
+            "{evidence}"
+        );
     }
 }

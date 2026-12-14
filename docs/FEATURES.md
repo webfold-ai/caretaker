@@ -24,7 +24,7 @@ change will take effect anywhere.
 |---|---|---|---|
 | `caretaker-pins` | `caretaker-datasource` | moves every stale `git` dependency pin to what its remote offers, aligns duplicates, refreshes the lock (`check`, `apply`, `sync`) | `fleet-update.sh` stage 1–2 (daily CronJob) |
 | `caretaker-toolchain` | `caretaker-datasource` | makes every compiler pin agree (`rust-toolchain.toml`, Dockerfile, `flake.nix`, workflows) and raises MSRV to what the graph needs | `fleet-update.sh` stage 3 |
-| `caretakers-bump` | `caretaker-bump` | conventional commits → semver bump + `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` + tag (`plan`, `apply`, `tag`) | `fleet-update.sh` stage 4; `semver.yml` gate; `release-on-main.yml` in the crates |
+| `caretakers-bump` | `caretaker-bump` | conventional commits → semver bump + `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` + tag (`plan`, `apply`, `tag`), with the fail-closed registry guard over `.caretaker/release-targets.toml` (`RELEASE.md`) | `fleet-update.sh` stage 4; `semver.yml` gate; `release-on-main.yml` in the crates |
 | `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain`, the `webfold-ml` model/dataset gate, the `model-check` everystate gate (see below), and the remediation libraries `bump`, `drift`, `plan`, `merge` (each with `--dry-run`; see below) | a person, `caretakerctl verify` in CI profiles, and the `webfold-ml` gate on a PR; the `model-check` ci.yml job ships with the work for a maintainer to apply |
 | `caretaker-gate` | `caretaker-gates` | one mechanical gate, run standalone (`build-box`, `profile`) | `caretakerctl verify`, the box |
 | `cargo-slot` | `caretaker-gates` | the build lane: resource gate (disk, memory, swap churn, swap headroom), one flock slot, capped systemd scope; exit 75 = could not start | workers, the box; see the build-slot practice |
@@ -241,6 +241,7 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 | `PLAN.md` — plan + state | the roadmap behind the code |
 | `roadmap.md` — Roadmap | what is next |
 | `git-pins.md` — pins and versioning | a pin is stale, or a version needs releasing |
+| `RELEASE.md` — release policy and registry guard | configuring `.caretaker/release-targets.toml`, interpreting a registry refusal, or healing a registry ahead of git history |
 | `toolchain.md` — toolchain consistency | a compiler pin disagrees with the graph |
 | `plan-format.md` — Plan format | emitting or consuming a planner plan |
 | `security-policy.md` — Security policy | merge authority, principals, the floor |

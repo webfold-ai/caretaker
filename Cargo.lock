@@ -1315,13 +1315,16 @@ dependencies = [
  "git2",
  "hegeltest",
  "hex",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 1.0.69",
+ "tokio",
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "tracing",
+ "url",
 ]
 
 [[package]]
