@@ -19,9 +19,10 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, ValueEnum};
 
 use caretaker_bump::{
-    apply::{apply, ApplyRequest},
+    apply::{apply, ApplyRequest, RegistryGuardOptions},
     history::commits_for_plan,
     plan::{forced_bump_note, plan_bump},
+    registry::{check_repo_registry, validate_unverified_allowance, HttpRegistrySource, RegistryStatus},
     version::BumpKind,
 };
 use caretaker_datasource::VersionSet;
@@ -91,37 +92,82 @@ pub struct BumpArgs {
     /// Print JSON instead of text.
     #[arg(long)]
     json: bool,
+    /// Path to `.caretaker/release-targets.toml` (defaults to `<repo>/.caretaker/release-targets.toml`
+    /// if present).
+    #[arg(long)]
+    release_targets: Option<PathBuf>,
+    /// Git remote queried via `git ls-remote --tags` when verifying published registry tags.
+    #[arg(long, default_value = "origin")]
+    remote: String,
+    /// Allow applying a bump when a configured registry cannot be read (`registry-unverified`).
+    /// Requires a non-blank reason, recorded in the release commit and signed evidence receipt.
+    /// Never waives `registry-ahead-of-history` or `registry-tag-history-never-earned`.
+    #[arg(long = "allow-unverified-registry", value_name = "REASON")]
+    allow_unverified_registry: Option<String>,
 }
 
 pub fn bump(a: BumpArgs) -> Result<()> {
     let cargo = anchored(&a.repo, &a.cargo_toml);
     let changelog = anchored(&a.repo, &a.changelog);
+    let note = forced_bump_note(a.force.as_deref(), a.reason.as_deref())?;
+    validate_unverified_allowance(a.allow_unverified_registry.as_deref())?;
     let (from, commits) = commits_for_plan(&a.repo, a.range.clone()).context("reading release history")?;
     let mut plan = plan_bump(&cargo, from, commits).context("planning the bump")?;
+    let history_earned = plan.next;
     if let Some(s) = &a.force {
         let kind = BumpKind::parse_forced(s).context("--force must be none, patch, minor or major")?;
         plan = plan.with_forced_bump(kind);
     }
-    let note = forced_bump_note(a.force.as_deref(), a.reason.as_deref())?;
     let bump_word = format!("{:?}", plan.bump).to_lowercase();
-    if a.json {
-        let out = serde_json::json!({
-            "current": plan.current,
-            "next": plan.next,
-            "bump": bump_word,
-            "commits": plan.commits.len(),
-            "changelog": plan.changelog,
-            "dry_run": a.dry_run,
-            "note": note,
-        });
-        println!("{}", serde_json::to_string_pretty(&out)?);
-    } else {
-        println!("current version: {}", plan.current);
-        println!("next version:    {}", plan.next);
-        println!("bump:            {bump_word}");
-        println!("commits:         {}", plan.commits.len());
-    }
     if a.dry_run {
+        let source = HttpRegistrySource::from_env();
+        let registry_report = check_repo_registry(
+            &a.repo,
+            a.release_targets.as_deref(),
+            &a.remote,
+            history_earned,
+            &source,
+            None,
+        )
+        .context("checking configured release registries")?;
+        if registry_report.status == RegistryStatus::Refused {
+            registry_report.enforce_for_plan()?;
+        }
+        if a.json {
+            let out = serde_json::json!({
+                "current": plan.current,
+                "next": plan.next,
+                "bump": bump_word,
+                "commits": plan.commits.len(),
+                "changelog": plan.changelog,
+                "dry_run": a.dry_run,
+                "note": note,
+                "registry": registry_report,
+            });
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        } else {
+            println!("current version: {}", plan.current);
+            println!("next version:    {}", plan.next);
+            println!("bump:            {bump_word}");
+            println!("commits:         {}", plan.commits.len());
+            match registry_report.status {
+                RegistryStatus::NotConfigured => {}
+                RegistryStatus::Verified => {
+                    println!(
+                        "registry:        verified ({} target(s))",
+                        registry_report.targets.len()
+                    );
+                }
+                RegistryStatus::Unverified => {
+                    println!("registry:        registry-unverified");
+                    for finding in &registry_report.findings {
+                        println!("  {finding}");
+                    }
+                }
+                RegistryStatus::Refused => {}
+            }
+        }
+        registry_report.enforce_for_plan()?;
         let refusal = if plan.bump == BumpKind::None {
             " (a real run would refuse: nothing to bump)"
         } else {
@@ -146,13 +192,38 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         sign: !a.no_sign,
         note: note.as_deref(),
         signing_key_file: a.signing_key_file.as_deref(),
+        registry: RegistryGuardOptions {
+            targets_file: a.release_targets.as_deref(),
+            git_remote: &a.remote,
+            allow_unverified_reason: a.allow_unverified_registry.as_deref(),
+            history_earned: Some(history_earned),
+            source: None,
+            remote_tags_override: None,
+        },
     })
     .context("applying the bump")?;
-    println!(
-        "bumped {} {} → {} (tag {})",
-        a.package, outcome.from, outcome.to, outcome.tag
-    );
-    println!("{}", outcome.evidence.describe());
+    if a.json {
+        let out = serde_json::json!({
+            "current": outcome.from,
+            "next": outcome.to,
+            "bump": bump_word,
+            "commits": commits.len(),
+            "dry_run": false,
+            "note": note,
+            "tag": outcome.tag,
+            "registry": outcome.registry,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!(
+            "bumped {} {} → {} (tag {})",
+            a.package, outcome.from, outcome.to, outcome.tag
+        );
+        if let Some(reg_line) = outcome.registry.describe() {
+            println!("{reg_line}");
+        }
+        println!("{}", outcome.evidence.describe());
+    }
     if !outcome.evidence.is_verifiable() {
         eprintln!("warning: {}", outcome.evidence.describe());
     }

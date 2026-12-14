@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "caretakers' internal replacement for release-plz: conventional-commit → semver bump + Cargo.toml/lockfile/CHANGELOG.md rewriting + git tag."
+description = "caretakers' internal replacement for release-plz: conventional-commit → semver bump + Cargo.toml/lockfile/CHANGELOG.md rewrite + git tag + registry guard."
 keywords = ["semver", "release", "conventional-commits", "git-cliff"]
 categories = ["development-tools"]
 publish = false
@@ -28,6 +28,9 @@ chrono = { workspace = true }
 tracing = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
 blake3 = "1.5"
 hex = { workspace = true }

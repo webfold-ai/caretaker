@@ -4,6 +4,7 @@
 //! These lived in the `caretakers-bump` binary's `main.rs`. They are here so that the binary and
 //! `caretakerctl bump` call one copy.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
@@ -18,6 +19,8 @@ pub enum HistoryError {
     Spawn { what: &'static str, error: String },
     #[error("git log {range} failed: {stderr}")]
     Log { range: String, stderr: String },
+    #[error("git ls-remote --tags {remote} failed: {stderr}")]
+    RemoteTags { remote: String, stderr: String },
     #[error("latest tag {tag:?} is not a version: {source}")]
     Tag {
         tag: String,
@@ -67,6 +70,48 @@ pub fn latest_tag(repo_root: &Path) -> Result<Option<SemVer>, HistoryError> {
             .map(Some)
             .map_err(|source| HistoryError::Tag { tag, source }),
     }
+}
+
+/// Parse `git ls-remote --tags` stdout into tag names (peeling `^{}` suffixes on annotated tags).
+pub fn parse_ls_remote_tags(stdout: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for line in stdout.lines() {
+        let Some((_, ref_name)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(tag) = ref_name.trim().strip_prefix("refs/tags/") else {
+            continue;
+        };
+        let peeled = tag.strip_suffix("^{}").unwrap_or(tag);
+        if !peeled.is_empty() {
+            out.insert(peeled.to_owned());
+        }
+    }
+    out
+}
+
+/// List every tag currently on `remote` via `git ls-remote --tags <remote>`.
+///
+/// Fails closed if the remote cannot be reached or does not exist; never silently falls back to an
+/// empty set or local tags.
+#[instrument(err)]
+pub fn remote_git_tags(repo_root: &Path, remote: &str) -> Result<BTreeSet<String>, HistoryError> {
+    let out = Command::new("git")
+        .args(["ls-remote", "--tags", remote])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| HistoryError::Spawn {
+            what: "ls-remote",
+            error: e.to_string(),
+        })?;
+    if !out.status.success() {
+        return Err(HistoryError::RemoteTags {
+            remote: remote.to_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        });
+    }
+    Ok(parse_ls_remote_tags(&String::from_utf8_lossy(&out.stdout)))
 }
 
 /// The conventional commits in `range`, newest first.
@@ -170,5 +215,38 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         git(tmp.path(), &["init", "-q", "-b", "main"]);
         assert!(git_log(tmp.path(), "no-such-ref..HEAD").is_err());
+    }
+
+    #[test]
+    fn parse_ls_remote_tags_peels_annotated_tags() {
+        let raw = "aaa\trefs/tags/v0.1.0\nbbb\trefs/tags/v0.1.0^{}\nccc\trefs/tags/v0.1.1\n";
+        let tags = parse_ls_remote_tags(raw);
+        assert_eq!(
+            tags.into_iter().collect::<Vec<_>>(),
+            vec!["v0.1.0".to_owned(), "v0.1.1".to_owned()]
+        );
+    }
+
+    #[test]
+    fn remote_git_tags_reads_local_bare_remote_and_fails_on_missing_remote() {
+        let remote = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        git(remote.path(), &["init", "-q", "--bare"]);
+        git(work.path(), &["init", "-q", "-b", "main"]);
+        git(
+            work.path(),
+            &["remote", "add", "origin", remote.path().to_str().unwrap()],
+        );
+        git(
+            work.path(),
+            &["commit", "-q", "--allow-empty", "-m", "feat: init"],
+        );
+        git(work.path(), &["tag", "-a", "v0.1.0", "-m", "release 0.1.0"]);
+        git(work.path(), &["push", "-q", "origin", "main", "--tags"]);
+
+        let tags = remote_git_tags(work.path(), "origin").unwrap();
+        assert!(tags.contains("v0.1.0"));
+        assert!(!tags.contains("v0.2.0"));
+        assert!(remote_git_tags(work.path(), "no-such-remote").is_err());
     }
 }
