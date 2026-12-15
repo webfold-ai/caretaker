@@ -30,16 +30,28 @@ tag_prefix = "freighter-"
 [[target]]
 registry = "crates.io"
 repository = "caretaker"
+
+[[target]]
+registry = "private"
+registry_name = "freighter"
+api = "cargo"          # or "oci"
+repository = "pii-core"
 ```
 
-Supported registries (all read anonymously — no registry credentials are required or read by
-`caretaker-bump`):
+Public registries are read anonymously. A private registry target names its registry
+(`registry_name`) and the API surface it is read through (`api`: the Cargo sparse index or the
+OCI distribution API). Its address is deployment configuration, never a repository file:
+`CARETAKERS_BUMP_REGISTRY_<NAME>_INDEX_URL` (Cargo), `..._URL` (OCI) and `..._TOKEN_FILE` (the
+path of a 0400 credential - a path, never a token value). A private target is fail-closed: an
+unset endpoint or a 401/403 reports `registry-unverified` and names the credential slot; it is
+never a pass.
 
-| `registry` | Anonymous read endpoint |
+| `registry` | Read endpoint |
 |---|---|
 | `docker.io` | Docker Hub public tags API (`GET /v2/repositories/<repo>/tags`) |
 | `ghcr.io` | Anonymous pull token (`GET /token?service=ghcr.io&scope=repository:<repo>:pull`) + OCI `GET /v2/<repo>/tags/list` |
 | `crates.io` | Public crate metadata (`GET /api/v1/crates/<crate>`) |
+| `private` | The named registry: Cargo sparse index at `CARETAKERS_BUMP_REGISTRY_<NAME>_INDEX_URL`, or OCI `GET /v2/<repo>/tags/list` at `..._URL`; credential by file path in `..._TOKEN_FILE` |
 
 `tag_prefix` is optional for multi-package repositories whose tags share a prefix (for example
 `freighter-v2.0.1`). Repositories without `.caretaker/release-targets.toml` have no external

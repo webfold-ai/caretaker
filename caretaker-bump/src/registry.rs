@@ -9,6 +9,17 @@
 //! repository = "webfold/terredactal"
 //! ```
 //!
+//! A private registry is a named target with an API surface (the Cargo sparse index or the OCI
+//! distribution API). The registry's address is deployment configuration, never written here:
+//!
+//! ```toml
+//! [[target]]
+//! registry = "private"
+//! registry_name = "freighter"
+//! api = "cargo"
+//! repository = "pii-core"
+//! ```
+//!
 //! Rules are fail-closed with named reasons:
 //! - (a) `registry-ahead-of-history`: a published semver version is strictly greater than the
 //!   version git history earned.
@@ -46,7 +57,10 @@ const USER_AGENT: &str = concat!(
     " (https://github.com/webfold-ai/caretaker)"
 );
 
-/// Supported public release registries read anonymously by the guard.
+/// Supported release registries read by the guard.
+///
+/// `Private` is a named registry whose address comes from deployment configuration (the
+/// environment), never from a repository file; its API surface is [`PrivateRegistryApi`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum RegistryKind {
     #[serde(rename = "docker.io", alias = "dockerhub", alias = "docker-hub")]
@@ -55,6 +69,8 @@ pub enum RegistryKind {
     Ghcr,
     #[serde(rename = "crates.io", alias = "crates-io")]
     CratesIo,
+    #[serde(rename = "private")]
+    Private,
 }
 
 impl RegistryKind {
@@ -63,7 +79,33 @@ impl RegistryKind {
             Self::DockerHub => "docker.io",
             Self::Ghcr => "ghcr.io",
             Self::CratesIo => "crates.io",
+            Self::Private => "private",
         }
+    }
+}
+
+/// The API surface a private registry target is read through: the Cargo sparse index or the OCI
+/// distribution API. Both live on the same named registry (e.g. `freighter`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PrivateRegistryApi {
+    #[serde(rename = "cargo")]
+    Cargo,
+    #[serde(rename = "oci")]
+    Oci,
+}
+
+impl PrivateRegistryApi {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cargo => "cargo",
+            Self::Oci => "oci",
+        }
+    }
+}
+
+impl fmt::Display for PrivateRegistryApi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -83,6 +125,14 @@ pub struct ReleaseTarget {
     /// When omitted, standard `vX.Y.Z` tags are inspected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tag_prefix: Option<String>,
+    /// Name of the private registry (e.g. `freighter`); required with, and only valid with,
+    /// `registry = "private"`. The registry's address is deployment configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_name: Option<String>,
+    /// API surface of a private registry target; required with, and only valid with,
+    /// `registry = "private"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<PrivateRegistryApi>,
 }
 
 impl ReleaseTarget {
@@ -91,6 +141,24 @@ impl ReleaseTarget {
             registry,
             repository: repository.into(),
             tag_prefix: None,
+            registry_name: None,
+            api: None,
+        }
+    }
+
+    /// A private-registry target: a named registry (e.g. `freighter`) and the API surface it is
+    /// read through. The registry's address is deployment configuration, not part of the target.
+    pub fn private(
+        registry_name: impl Into<String>,
+        api: PrivateRegistryApi,
+        repository: impl Into<String>,
+    ) -> Self {
+        Self {
+            registry: RegistryKind::Private,
+            repository: repository.into(),
+            tag_prefix: None,
+            registry_name: Some(registry_name.into()),
+            api: Some(api),
         }
     }
 
@@ -100,7 +168,13 @@ impl ReleaseTarget {
     }
 
     pub fn display_id(&self) -> String {
-        format!("{}/{}", self.registry, self.repository)
+        match (self.registry, self.registry_name.as_deref(), self.api) {
+            (RegistryKind::Private, Some(name), Some(api)) => {
+                format!("{name}/{api}/{}", self.repository)
+            }
+            (RegistryKind::Private, Some(name), None) => format!("{name}/{}", self.repository),
+            _ => format!("{}/{}", self.registry, self.repository),
+        }
     }
 
     /// Docker Hub repository path (`library/<name>` when no namespace is given).
@@ -130,25 +204,74 @@ impl ReleaseTarget {
             });
         }
         match self.registry {
-            RegistryKind::CratesIo if repo.contains('/') => {
-                return Err(TargetConfigError::InvalidTarget {
-                    target: self.display_id(),
-                    reason: "crates.io repository must be a bare crate name without `/`".to_owned(),
-                });
+            RegistryKind::Private => {
+                let Some(name) = self.registry_name.as_deref() else {
+                    return Err(TargetConfigError::InvalidTarget {
+                        target: self.display_id(),
+                        reason: "private registry target requires `registry_name` (e.g. \"freighter\")"
+                            .to_owned(),
+                    });
+                };
+                if name.is_empty()
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                {
+                    return Err(TargetConfigError::InvalidTarget {
+                        target: self.display_id(),
+                        reason: "registry_name must be non-empty ASCII letters, digits, `-`, `_` or `.`"
+                            .to_owned(),
+                    });
+                }
+                match self.api {
+                    None => {
+                        return Err(TargetConfigError::InvalidTarget {
+                            target: self.display_id(),
+                            reason: "private registry target requires `api` = \"cargo\" or \"oci\""
+                                .to_owned(),
+                        });
+                    }
+                    Some(PrivateRegistryApi::Cargo) if repo.contains('/') => {
+                        return Err(TargetConfigError::InvalidTarget {
+                            target: self.display_id(),
+                            reason: "cargo private registry repository must be a bare crate name without `/`"
+                                .to_owned(),
+                        });
+                    }
+                    Some(PrivateRegistryApi::Cargo | PrivateRegistryApi::Oci) => {}
+                }
             }
-            RegistryKind::Ghcr if !repo.contains('/') => {
-                return Err(TargetConfigError::InvalidTarget {
-                    target: self.display_id(),
-                    reason: "ghcr.io repository must include owner/name".to_owned(),
-                });
+            kind => {
+                if self.registry_name.is_some() || self.api.is_some() {
+                    return Err(TargetConfigError::InvalidTarget {
+                        target: self.display_id(),
+                        reason: format!(
+                            "`registry_name` and `api` are only valid for registry = \"private\", not {kind}"
+                        ),
+                    });
+                }
+                match kind {
+                    RegistryKind::CratesIo if repo.contains('/') => {
+                        return Err(TargetConfigError::InvalidTarget {
+                            target: self.display_id(),
+                            reason: "crates.io repository must be a bare crate name without `/`".to_owned(),
+                        });
+                    }
+                    RegistryKind::Ghcr if !repo.contains('/') => {
+                        return Err(TargetConfigError::InvalidTarget {
+                            target: self.display_id(),
+                            reason: "ghcr.io repository must include owner/name".to_owned(),
+                        });
+                    }
+                    RegistryKind::DockerHub if repo.split('/').count() > 2 => {
+                        return Err(TargetConfigError::InvalidTarget {
+                            target: self.display_id(),
+                            reason: "docker.io repository must be `name` or `namespace/name`".to_owned(),
+                        });
+                    }
+                    _ => {}
+                }
             }
-            RegistryKind::DockerHub if repo.split('/').count() > 2 => {
-                return Err(TargetConfigError::InvalidTarget {
-                    target: self.display_id(),
-                    reason: "docker.io repository must be `name` or `namespace/name`".to_owned(),
-                });
-            }
-            _ => {}
         }
         if let Some(prefix) = &self.tag_prefix {
             if prefix.is_empty() || prefix.chars().any(char::is_whitespace) {
@@ -1278,12 +1401,346 @@ impl RegistrySource for CratesIoSource {
     }
 }
 
-/// Composite anonymous HTTP registry source dispatching Docker Hub, GHCR, and crates.io targets.
+/// Deployment configuration for one named private registry. The address is internal
+/// infrastructure, so it comes from the environment, never from a repository file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrivateRegistryEndpoint {
+    /// Cargo sparse index root (e.g. the value cargo's `[registries.<name>] index` uses); a
+    /// `sparse+https://` prefix is accepted and stripped.
+    pub cargo_index_url: Option<String>,
+    /// OCI Distribution API base URL (`/v2/...` is appended).
+    pub oci_url: Option<String>,
+    /// Path to a credential file (mode 0400) holding the registry token for the guard's read. A
+    /// path, never a value: the token is read at request time and never logged.
+    pub token_file: Option<PathBuf>,
+}
+
+/// Environment prefix for a named private registry: `freighter` ->
+/// `CARETAKERS_BUMP_REGISTRY_FREIGHTER_`, with `INDEX_URL`, `URL` and `TOKEN_FILE` suffixes.
+pub fn private_registry_env_prefix(name: &str) -> String {
+    format!("CARETAKERS_BUMP_REGISTRY_{}_", registry_env_name(name))
+}
+
+/// Upper-case environment form of a registry name (`freighter` -> `FREIGHTER`).
+fn registry_env_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Reader for `registry = "private"` targets: a named registry whose address is deployment
+/// configuration. It never carries a token value; `..._TOKEN_FILE` is a path to a 0400 credential
+/// read at request time and never logged.
+#[derive(Debug, Clone)]
+pub struct PrivateRegistrySource {
+    timeout: Duration,
+    endpoints: BTreeMap<String, PrivateRegistryEndpoint>,
+}
+
+impl Default for PrivateRegistrySource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PrivateRegistrySource {
+    pub fn new() -> Self {
+        Self {
+            timeout: DEFAULT_HTTP_TIMEOUT,
+            endpoints: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Inject an endpoint (tests and embedded callers); wins over the environment.
+    pub fn with_endpoint(mut self, name: impl Into<String>, endpoint: PrivateRegistryEndpoint) -> Self {
+        self.endpoints.insert(name.into(), endpoint);
+        self
+    }
+
+    fn endpoint_for(&self, name: &str) -> PrivateRegistryEndpoint {
+        if let Some(endpoint) = self.endpoints.get(name) {
+            return endpoint.clone();
+        }
+        let prefix = private_registry_env_prefix(name);
+        let env = |suffix: &str| {
+            std::env::var(format!("{prefix}{suffix}"))
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        PrivateRegistryEndpoint {
+            cargo_index_url: env("INDEX_URL"),
+            oci_url: env("URL"),
+            token_file: env("TOKEN_FILE").map(PathBuf::from),
+        }
+    }
+
+    fn token(
+        &self,
+        endpoint: &PrivateRegistryEndpoint,
+        target_id: &str,
+    ) -> Result<Option<String>, RegistryReadError> {
+        let Some(path) = &endpoint.token_file else {
+            return Ok(None);
+        };
+        let token = std::fs::read_to_string(path).map_err(|e| RegistryReadError::Network {
+            target: target_id.to_owned(),
+            detail: format!("could not read the credential file at {}: {e}", path.display()),
+        })?;
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(RegistryReadError::Network {
+                target: target_id.to_owned(),
+                detail: format!("the credential file at {} is empty", path.display()),
+            });
+        }
+        Ok(Some(token.to_owned()))
+    }
+
+    fn fetch_cargo(
+        &self,
+        target: &ReleaseTarget,
+        base: &str,
+        token: Option<String>,
+    ) -> Result<PublishedInventory, RegistryReadError> {
+        let target_id = target.display_id();
+        let base = base.strip_prefix("sparse+").unwrap_or(base);
+        let base = if base.ends_with('/') {
+            base.to_owned()
+        } else {
+            format!("{base}/")
+        };
+        let url = Url::parse(&base)
+            .and_then(|b| b.join(&cargo_sparse_index_path(&target.repository)))
+            .map_err(|e| RegistryReadError::Parse {
+                target: target_id.clone(),
+                detail: format!("invalid cargo sparse index URL: {e}"),
+            })?;
+        let timeout = self.timeout;
+        let tid = target_id.clone();
+        let registry_name = target
+            .registry_name
+            .clone()
+            .unwrap_or_else(|| "private".to_owned());
+        run_async(
+            async move {
+                let client = build_http_client(timeout, &tid)?;
+                let mut req = client.get(url).header(reqwest::header::ACCEPT, "text/plain");
+                if let Some(token) = token.as_deref() {
+                    // Cargo's registry auth is the token in the Authorization header, bare (no
+                    // Bearer scheme); the OCI surface below is the one that uses Bearer.
+                    req = req.header(reqwest::header::AUTHORIZATION, token);
+                }
+                let resp = req.send().await.map_err(|e| map_reqwest_error(&tid, &e))?;
+                let status = resp.status();
+                if !status.is_success() {
+                    let body = resp.text().await.unwrap_or_default();
+                    return Err(RegistryReadError::HttpStatus {
+                        target: tid,
+                        status: status.as_u16(),
+                        detail: private_registry_error_detail(status.as_u16(), &body, &registry_name),
+                    });
+                }
+                let body = resp.text().await.map_err(|e| RegistryReadError::Network {
+                    target: tid.clone(),
+                    detail: format!("failed to read the cargo sparse index body: {e}"),
+                })?;
+                let mut versions = Vec::new();
+                for line in body.lines().filter(|line| !line.trim().is_empty()) {
+                    let entry: CargoIndexEntry =
+                        serde_json::from_str(line).map_err(|e| RegistryReadError::Parse {
+                            target: tid.clone(),
+                            detail: format!("failed to parse a cargo sparse index line: {e}"),
+                        })?;
+                    versions.push(entry.vers);
+                }
+                Ok(PublishedInventory::from_versions(versions))
+            },
+            &target_id,
+        )
+    }
+
+    fn fetch_oci(
+        &self,
+        target: &ReleaseTarget,
+        base_url: &str,
+        token: Option<String>,
+    ) -> Result<PublishedInventory, RegistryReadError> {
+        let target_id = target.display_id();
+        let base = Url::parse(base_url).map_err(|e| RegistryReadError::Parse {
+            target: target_id.clone(),
+            detail: format!("invalid private registry OCI URL: {e}"),
+        })?;
+        let initial_url = base
+            .join(&format!("/v2/{}/tags/list?n=100", target.repository))
+            .map_err(|e| RegistryReadError::Parse {
+                target: target_id.clone(),
+                detail: format!("invalid OCI tags URL: {e}"),
+            })?;
+        let timeout = self.timeout;
+        let tid = target_id.clone();
+        let prefix = target.tag_prefix.clone().unwrap_or_default();
+        let registry_name = target
+            .registry_name
+            .clone()
+            .unwrap_or_else(|| "private".to_owned());
+        run_async(
+            async move {
+                let client = build_http_client(timeout, &tid)?;
+                let mut next_url = Some(initial_url);
+                let mut tags = Vec::new();
+                let mut pages = 0usize;
+                while let Some(url) = next_url.take() {
+                    if pages >= MAX_PAGINATION_PAGES {
+                        return Err(RegistryReadError::Parse {
+                            target: tid,
+                            detail: format!(
+                                "private registry tag pagination exceeded {MAX_PAGINATION_PAGES} pages"
+                            ),
+                        });
+                    }
+                    pages += 1;
+                    let mut req = client
+                        .get(url)
+                        .header(reqwest::header::ACCEPT, "application/json");
+                    if let Some(token) = token.as_deref() {
+                        req = req.bearer_auth(token);
+                    }
+                    let resp = req.send().await.map_err(|e| map_reqwest_error(&tid, &e))?;
+                    let status = resp.status();
+                    if !status.is_success() {
+                        let body = resp.text().await.unwrap_or_default();
+                        return Err(RegistryReadError::HttpStatus {
+                            target: tid,
+                            status: status.as_u16(),
+                            detail: private_registry_error_detail(status.as_u16(), &body, &registry_name),
+                        });
+                    }
+                    let link_header = resp
+                        .headers()
+                        .get(reqwest::header::LINK)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    let page: OciTagsListResponse =
+                        resp.json().await.map_err(|e| RegistryReadError::Parse {
+                            target: tid.clone(),
+                            detail: format!("failed to parse OCI tags/list JSON: {e}"),
+                        })?;
+                    if let Some(page_tags) = page.tags {
+                        tags.extend(page_tags);
+                    }
+                    if let Some(next_str) = link_header.as_deref().and_then(parse_link_next) {
+                        let resolved = base.join(&next_str).map_err(|e| RegistryReadError::Parse {
+                            target: tid.clone(),
+                            detail: format!("invalid OCI Link URL {next_str:?}: {e}"),
+                        })?;
+                        ensure_same_origin(&base, &resolved, &tid)?;
+                        next_url = Some(resolved);
+                    }
+                }
+                Ok(PublishedInventory::from_tags_with_prefix(tags, &prefix))
+            },
+            &target_id,
+        )
+    }
+}
+
+impl RegistrySource for PrivateRegistrySource {
+    fn fetch_published(&self, target: &ReleaseTarget) -> Result<PublishedInventory, RegistryReadError> {
+        let target_id = target.display_id();
+        if target.registry != RegistryKind::Private {
+            return Err(RegistryReadError::UnsupportedRegistry {
+                target: target_id,
+                detail: "PrivateRegistrySource only handles registry = \"private\" targets".to_owned(),
+            });
+        }
+        let name = target
+            .registry_name
+            .as_deref()
+            .ok_or_else(|| RegistryReadError::UnsupportedRegistry {
+                target: target_id.clone(),
+                detail: "private registry target has no registry_name".to_owned(),
+            })?;
+        let api = target.api.ok_or_else(|| RegistryReadError::UnsupportedRegistry {
+            target: target_id.clone(),
+            detail: "private registry target has no api (cargo or oci)".to_owned(),
+        })?;
+        let endpoint = self.endpoint_for(name);
+        let prefix = private_registry_env_prefix(name);
+        let token = self.token(&endpoint, &target_id)?;
+        match api {
+            PrivateRegistryApi::Cargo => {
+                let Some(base) = endpoint.cargo_index_url.as_deref() else {
+                    return Err(RegistryReadError::UnsupportedRegistry {
+                        target: target_id,
+                        detail: format!(
+                            "private registry `{name}` has no Cargo index configured; set {prefix}INDEX_URL"
+                        ),
+                    });
+                };
+                self.fetch_cargo(target, base, token)
+            }
+            PrivateRegistryApi::Oci => {
+                let Some(base) = endpoint.oci_url.as_deref() else {
+                    return Err(RegistryReadError::UnsupportedRegistry {
+                        target: target_id,
+                        detail: format!(
+                            "private registry `{name}` has no OCI URL configured; set {prefix}URL"
+                        ),
+                    });
+                };
+                self.fetch_oci(target, base, token)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CargoIndexEntry {
+    vers: String,
+}
+
+/// Sparse-index path for a crate name (Cargo's registry index layout).
+fn cargo_sparse_index_path(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    match name.len() {
+        1 => format!("1/{name}"),
+        2 => format!("2/{name}"),
+        3 => format!("3/{}/{name}", &name[..1]),
+        _ => format!("{}/{}/{name}", &name[..2], &name[2..4]),
+    }
+}
+
+/// A 401/403 names the concrete credential slot; the token value is never echoed.
+fn private_registry_error_detail(status: u16, body: &str, registry_name: &str) -> String {
+    if status == 401 || status == 403 {
+        let env = registry_env_name(registry_name);
+        return format!(
+            "authentication required for registry `{registry_name}`: set CARGO_REGISTRIES_{env}_CREDENTIAL_PROVIDER for cargo, or CARETAKERS_BUMP_REGISTRY_{env}_TOKEN_FILE for the guard; the token is never read from the repository"
+        );
+    }
+    truncate_detail(body)
+}
+
+/// Composite HTTP registry source dispatching Docker Hub, GHCR, crates.io and named private
+/// registry targets.
 #[derive(Debug, Clone)]
 pub struct HttpRegistrySource {
     pub docker_hub: DockerHubSource,
     pub ghcr: GhcrSource,
     pub crates_io: CratesIoSource,
+    pub private: PrivateRegistrySource,
 }
 
 impl Default for HttpRegistrySource {
@@ -1298,6 +1755,7 @@ impl HttpRegistrySource {
             docker_hub: DockerHubSource::new(),
             ghcr: GhcrSource::new(),
             crates_io: CratesIoSource::new(),
+            private: PrivateRegistrySource::new(),
         }
     }
 
@@ -1328,6 +1786,7 @@ impl HttpRegistrySource {
         self.docker_hub = self.docker_hub.with_timeout(timeout);
         self.ghcr = self.ghcr.with_timeout(timeout);
         self.crates_io = self.crates_io.with_timeout(timeout);
+        self.private = self.private.with_timeout(timeout);
         self
     }
 }
@@ -1338,6 +1797,7 @@ impl RegistrySource for HttpRegistrySource {
             RegistryKind::DockerHub => self.docker_hub.fetch_published(target),
             RegistryKind::Ghcr => self.ghcr.fetch_published(target),
             RegistryKind::CratesIo => self.crates_io.fetch_published(target),
+            RegistryKind::Private => self.private.fetch_published(target),
         }
     }
 }
@@ -1773,6 +2233,85 @@ repository = "caretaker"
         assert!(load_release_targets(tmp.path(), Some(Path::new("missing.toml"))).is_err());
     }
 
+    /// Schema parse (red-then-green: the private fields were rejected before this kind existed)
+    /// and one plan emitted with the target named.
+    #[test]
+    fn private_registry_target_parses_and_plans_with_its_name() {
+        let toml = r#"
+[[target]]
+registry = "private"
+registry_name = "freighter"
+api = "cargo"
+repository = "pii-core"
+
+[[target]]
+registry = "private"
+registry_name = "freighter"
+api = "oci"
+repository = "webfold/pii-svc"
+"#;
+        let cfg = parse_release_targets(toml, ".caretaker/release-targets.toml").unwrap();
+        assert_eq!(cfg.targets.len(), 2);
+        assert_eq!(cfg.targets[0].registry, RegistryKind::Private);
+        assert_eq!(cfg.targets[0].registry_name.as_deref(), Some("freighter"));
+        assert_eq!(cfg.targets[0].api, Some(PrivateRegistryApi::Cargo));
+        assert_eq!(cfg.targets[1].api, Some(PrivateRegistryApi::Oci));
+        assert_eq!(cfg.targets[0].display_id(), "freighter/cargo/pii-core");
+        assert_eq!(cfg.targets[1].display_id(), "freighter/oci/webfold/pii-svc");
+
+        // One plan emitted, naming the private target.
+        let source =
+            FakeRegistrySource::default().with_versions(RegistryKind::Private, "pii-core", &["0.1.0"]);
+        let report = check_registry(
+            std::slice::from_ref(&cfg.targets[0]),
+            v("0.1.1"),
+            &tag_set(&[]),
+            &source,
+        );
+        assert_eq!(report.status, RegistryStatus::Verified);
+        assert_eq!(report.targets.len(), 1);
+        assert_eq!(
+            report.targets[0].target.registry_name.as_deref(),
+            Some("freighter")
+        );
+        assert_eq!(report.targets[0].target.display_id(), "freighter/cargo/pii-core");
+        assert!(report.enforce_for_plan().is_ok());
+    }
+
+    #[test]
+    fn private_registry_target_requires_name_and_api_and_rejects_them_elsewhere() {
+        for bad in [
+            "[[target]]\nregistry = \"private\"\napi = \"cargo\"\nrepository = \"pii-core\"\n",
+            "[[target]]\nregistry = \"private\"\nregistry_name = \"freighter\"\nrepository = \"pii-core\"\n",
+            "[[target]]\nregistry = \"private\"\nregistry_name = \"../freighter\"\napi = \"cargo\"\nrepository = \"pii-core\"\n",
+            "[[target]]\nregistry = \"private\"\nregistry_name = \"freighter\"\napi = \"npm\"\nrepository = \"pii-core\"\n",
+            "[[target]]\nregistry = \"private\"\nregistry_name = \"freighter\"\napi = \"cargo\"\nrepository = \"org/pii-core\"\n",
+            "[[target]]\nregistry = \"docker.io\"\nregistry_name = \"freighter\"\nrepository = \"webfold/terredactal\"\n",
+            "[[target]]\nregistry = \"docker.io\"\napi = \"oci\"\nrepository = \"webfold/terredactal\"\n",
+        ] {
+            assert!(parse_release_targets(bad, "x").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn private_registry_source_without_an_endpoint_is_unverified_not_a_pass() {
+        let target = ReleaseTarget::private("unconfigured", PrivateRegistryApi::Cargo, "demo");
+        let source =
+            PrivateRegistrySource::new().with_endpoint("unconfigured", PrivateRegistryEndpoint::default());
+        let err = source.fetch_published(&target).unwrap_err();
+        let RegistryReadError::UnsupportedRegistry { detail, .. } = err else {
+            panic!("expected UnsupportedRegistry, got {err:?}");
+        };
+        assert!(
+            detail.contains("CARETAKERS_BUMP_REGISTRY_UNCONFIGURED_INDEX_URL"),
+            "{detail}"
+        );
+        assert_eq!(
+            private_registry_env_prefix("freighter"),
+            "CARETAKERS_BUMP_REGISTRY_FREIGHTER_"
+        );
+    }
+
     #[test]
     fn link_header_parser_extracts_next_relation() {
         assert_eq!(
@@ -1786,8 +2325,123 @@ repository = "caretaker"
         assert_eq!(parse_link_next(r#"</only-prev>; rel="prev""#), None);
     }
 
-    /// Tiny deterministic HTTP server on 127.0.0.1:0 so real Docker Hub, GHCR, and crates.io HTTP
-    /// adapters are tested end-to-end without touching the internet.
+    #[test]
+    fn private_registry_cargo_index_adapter_reads_versions() {
+        let (base, handle) = spawn_http_mock(1, |path, _req| match path {
+            "/index/de/mo/demo" => (
+                200,
+                vec![],
+                "{\"name\":\"demo\",\"vers\":\"0.1.0\"}\n{\"name\":\"demo\",\"vers\":\"0.1.1\"}\n".to_owned(),
+            ),
+            other => (404, vec![], format!("unexpected {other}")),
+        });
+        let src = PrivateRegistrySource::new().with_endpoint(
+            "freighter",
+            PrivateRegistryEndpoint {
+                cargo_index_url: Some(format!("{base}/index/")),
+                ..Default::default()
+            },
+        );
+        let target = ReleaseTarget::private("freighter", PrivateRegistryApi::Cargo, "demo");
+        let inv = src.fetch_published(&target).unwrap();
+        assert_eq!(inv.versions, vec!["0.1.0", "0.1.1"]);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn private_registry_oci_adapter_reads_tags_and_versions() {
+        let (base, handle) = spawn_http_mock(1, |path, _req| match path {
+            "/v2/webfold/sentryfold/tags/list?n=100" => (
+                200,
+                vec![],
+                r#"{"name":"webfold/sentryfold","tags":["v0.1.1","latest"]}"#.to_owned(),
+            ),
+            other => (404, vec![], format!("unexpected {other}")),
+        });
+        let src = PrivateRegistrySource::new().with_endpoint(
+            "freighter",
+            PrivateRegistryEndpoint {
+                oci_url: Some(base),
+                ..Default::default()
+            },
+        );
+        let target = ReleaseTarget::private("freighter", PrivateRegistryApi::Oci, "webfold/sentryfold");
+        let inv = src.fetch_published(&target).unwrap();
+        assert_eq!(inv.tags, vec!["v0.1.1", "latest"]);
+        assert_eq!(inv.versions, vec!["0.1.1"]);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn private_registry_401_names_the_credential_slot_without_echoing_a_token() {
+        let (base, handle) = spawn_http_mock(1, |_path, _req| {
+            (
+                401,
+                vec![],
+                r#"{"errors":[{"message":"auth required"}]}"#.to_owned(),
+            )
+        });
+        let src = PrivateRegistrySource::new().with_endpoint(
+            "freighter",
+            PrivateRegistryEndpoint {
+                oci_url: Some(base),
+                ..Default::default()
+            },
+        );
+        let target = ReleaseTarget::private("freighter", PrivateRegistryApi::Oci, "webfold/sentryfold");
+        let err = src.fetch_published(&target).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("401"), "{msg}");
+        assert!(
+            msg.contains("CARGO_REGISTRIES_FREIGHTER_CREDENTIAL_PROVIDER"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("CARETAKERS_BUMP_REGISTRY_FREIGHTER_TOKEN_FILE"),
+            "{msg}"
+        );
+        assert!(!msg.contains("auth required"), "{msg}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn private_registry_reads_the_token_file_and_sends_cargo_a_bare_authorization() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let token_path = dir.path().join("freighter-cargo-token");
+        std::fs::write(&token_path, "test-token-not-a-secret\n").unwrap();
+        std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o400)).unwrap();
+
+        let (base, handle) = spawn_http_mock(1, |path, req| {
+            assert_eq!(path, "/index/de/mo/demo");
+            assert!(
+                req.to_ascii_lowercase()
+                    .contains("authorization: test-token-not-a-secret"),
+                "the cargo index must receive the bare token: {req}"
+            );
+            assert!(
+                !req.to_ascii_lowercase().contains("bearer "),
+                "cargo does not use a Bearer scheme: {req}"
+            );
+            (200, vec![], "{\"name\":\"demo\",\"vers\":\"0.1.0\"}\n".to_owned())
+        });
+        let src = PrivateRegistrySource::new().with_endpoint(
+            "freighter",
+            PrivateRegistryEndpoint {
+                cargo_index_url: Some(format!("{base}/index/")),
+                token_file: Some(token_path),
+                ..Default::default()
+            },
+        );
+        let target = ReleaseTarget::private("freighter", PrivateRegistryApi::Cargo, "demo");
+        let inv = src.fetch_published(&target).unwrap();
+        assert_eq!(inv.versions, vec!["0.1.0"]);
+        handle.join().unwrap();
+    }
+
+    /// Tiny deterministic HTTP server on 127.0.0.1:0 so real Docker Hub, GHCR, crates.io and
+    /// private-registry HTTP adapters are tested end-to-end without touching the internet.
     fn spawn_http_mock<F>(expected_requests: usize, handler: F) -> (String, std::thread::JoinHandle<()>)
     where
         F: Fn(&str, &str) -> (u16, Vec<(&'static str, String)>, String) + Send + 'static,
