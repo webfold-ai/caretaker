@@ -2,7 +2,8 @@
 
 The rule in [git-pins.md](git-pins.md) - a repository that releases is consumed by `tag = "vX.Y.Z"`,
 never by a `rev` - was applied to the fleet's crates bottom-up in December 2026 (Orca item 426).
-Twenty-five releases are recorded below (5 + 5 + 7 + 6 + 1 + 1 rows). Every one was cut with
+Twenty-six releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 rows), with the two consumer
+re-pins round 6 made beside its second release. Every one was cut with
 `caretakers-bump`: `plan` recorded, `apply --no-sign` (the owner's ruling: unsigned annotated tags
 until a signing key exists; the evidence key is generated per bump and not kept, so each receipt
 says it cannot be verified), gated in a fresh build container before the push (`cargo build
@@ -72,6 +73,20 @@ signing key exists.
 |---|---|---|---|---|---|---|
 | cast | 0.1.0 (tag v0.1.1 existed, never bumped) | **0.2.0** | v0.2.0 (a998d227 -> fa2f9e75c3ef663f8246ceb7219328f5b0588bde = main fa2f9e7) | build ok; lib 225 / 0 / 4 | build ok; lib 225 / 0 / 4; doc-tests 2 / 5, identical at the base a4df964 (the pre-existing `castfold` / `crate::model` references) | cut with caretakers-bump: `plan` read 0.1.0 -> 0.2.0 (minor, 3 commits; the `test(linear):` squash adds no bump) and the apply was `--no-sign` - the annotated tag unsigned per the owner's ladder word; `linear::tests::merge_is_exact` now asserts the measured bound route (fold state 1e-12 relative, solved map 1e-4, recorded in the test with its reason) after PR #6 merged ac13d0b9; main and the tag pushed in one session (Orca item 563) |
 
+The rest of round 6 (Orca item 426): iotadb's patch - the one-line re-pin of statfold from the
+revision to the tag that names the same commit - and the two consumers that followed it, caretaker
+and webfold. Every gate ran as a non-root user in one fresh build container (iotadb at
+`--memory 20000`; the lake-profile fixture re-derivation passes at both commits); "main before the
+release" is iotadb's main cfffd0d6. For the two consumers the "main" column is the source ids
+(`cargo metadata --locked`, default graph / full lock) and the gates at main, the "release commit"
+column the same at the re-pinned head.
+
+| repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
+|---|---|---|---|---|---|---|
+| iotadb | 0.3.0 | **0.3.1** | v0.3.1 (5b0cd052 -> c6813d716f24557fb320775e2380622d335ab74d = main c6813d71) | build rc 0; lib 1,491 / 0 / 9; `iotadb-codeindex` 13 / 0 over 4 result lines | build rc 0; lib 1,491 / 0 / 9; `iotadb-codeindex` 13 / 0 | statfold rev f7fda2a6 -> tag v0.1.0 (the annotated tag of 2026-12-10 that names exactly the pinned commit): one manifest line and the lock's source id, re-pin commit 4c105b6d; `plan` read `bump: patch` (the `deps(statfold):` subject; the two squash subjects since v0.3.0, `chore(bench):` and `docs:`, add no bump), the apply `--no-sign` with no force, and the release wrote its own CHANGELOG section (0.3.1), which round 5's forced bump could not; release commit c6813d71, main and the tag pushed in one session |
+| caretaker (this repository; PR #111, merged as caretaker main 3a99d9db at 20:43:47Z) | iotadb rev 0a773cb5 (two manifests), wirefold rev 28d8757 | **iotadb v0.3.1, wirefold v0.2.1** | v0.3.1 (c6813d71), v0.2.1 (2e453229), consumed | iotadb 1/1/1 (revision), wirefold 3/3/4, apeiron 3/3/4, transport 1/1/2; 24 revision sources, lock 923; check / clippy -D warnings / fmt rc 0; caretaker-ml 11 / 0 / 0 + 7 / 0 / 0; 16 packages 288 / 9 / 3 over 39 result lines (the nine: `executor-oci`'s docker-backed rows, no daemon in the container) | iotadb 1/1/1 (tag), statfold 1/1/1 (tag v0.1.0), servelet x5 at tag v0.1.1; wirefold 3/3/4, apeiron 4/4/5, transport 1/1/2 - the surviving copies enter through the root workspace's `sangsec` revision and telos-policy's own lock (below); 15 revision sources, lock 890; check / clippy / fmt rc 0; caretaker-ml 11 / 0 / 0 + 7 / 0 / 0; 287 / 10 / 3 (the same nine, plus the `executor-microvm` admission flake: two tests of that suite, `live_charges_are_summed_from_the_ledger_and_stop_admission_at_the_budget` and `agent_entries_are_written_and_counted_in_the_ledger`, size a charge from one `MemAvailable` read while `admit` re-reads it (`admission.rs:214`; the assertions at `:587` and `:749`); measured twice - 3 of 18 and 2 of 18 full-suite runs by the writer, 3 of 42 and 0 of 42 by the independent review, base then head - and alone 3 / 3 at both commits) | the three revision pins in `caretaker-ml`, `lease-client-iotadb` (a dev-dependency) and `cargo-remote` to tags; caretaker's own source is untouched and every public signature caretaker calls is unchanged between the revision and the tag, although iotadb changed 13 files under `src/validation/` and `src/resp.rs` on the way (+4,449 / -367; 390 files in the whole tree): of the 22 `pub` item lines of `src/resp.rs` 20 are verbatim and two (`serve`, `pg_serve`) are rustfmt reflows with the same parameters and return type, and under `src/validation` only two `pub fn` signatures differ, both reflows too (`profile_diff_with_threshold`, `from_rows`), so the suites are identical apart from that admission flake |
+| webfold (PR #313, merged as webfold main ea1b0f77 at 20:43:55Z) | iotadb / kleis / iotadb-bm25 tag v0.3.0 | **tag v0.3.1** | v0.3.1 (c6813d71), consumed | revision sources 1 (statfold rev f7fda2a6, through iotadb's manifest); 535 lock packages, every first-party crate one source; check / clippy -D warnings / fmt rc 0; webfold-core 341 / 0 / 0, webfold-seo 1,790 / 0 / 4, webfold-wizard 56 / 0 / 0, webfold-view 614 / 1 / 3, webfold 2,246 / 27 / 16 over 113 result lines | revision sources **0** (statfold 0/0/1 at tag v0.1.0); 535 lock packages, no registry version moved, eight registry crates with a target-specific edge re-resolved among copies the lock already held; check / clippy / fmt rc 0; the five suites identical to main by count and by failing + ignored name | five pin lines in three manifests, the root crate's requirement 0.3.0 -> 0.3.1; iotadb-log resolves at the same source |
+
 ## Refusals, verbatim
 
 - Round 1, transport: `bump failed at step refresh Cargo.lock: rewrite error: cargo update: cargo update failed for transport 0.2.0` - the workspace members did not share one version; fixed in round 2 by one workspace version, then released.
@@ -81,6 +96,9 @@ signing key exists.
 - Round 4, iotadb (the servelet move): `error[E0277]: the trait bound `servelet_core::HeaderValue: From<&str>` is not satisfied` (and `From<std::string::String>`), 58 errors from `src/s3.rs:298` on: `error: could not compile `iotadb` (lib) due to 58 previous errors`. servelet v0.1.1 constructs `HeaderValue` through its checked constructor only; moving iotadb's servelet pins is a source migration, and another change (the dependency reduction in progress on iotadb) was active on that source, so the move was not forced. iotadb's servelet pins stayed at rev 098a594 in round 4.
 - Round 5, iotadb (the plan): `Error: no bumps in plan — nothing to do`. The only commit since v0.2.2 was the squash merge of PR #44, whose subject `iotadb: drop six application dependencies and the duplicated mechanisms behind them` uses the repository's own prefix where the planner reads a conventional type; an unknown type is a chore, so `plan` printed `bump: none` and `next version: 0.2.2`. The change is breaking in 0.x (`MemCube::new` takes the injected redactor, the RRSI checks moved to `rrsi::contract`, six dependencies removed), so the coordinator forced the minor through the tool's own recorded path - `apply --no-sign --force minor --reason …`, the reason written into the release commit body - on the owner's ladder order (e14305). Not a hand-cut tag.
 - Round 5, iotadb (the lock refresh, resolved in the same session): `error: failed to select a version for the requirement `iotadb = "^0.2.0"` / candidate versions found which didn't match: 0.3.0 / [...] / required by package `iotadb-codeindex v0.1.0 [...]`` - the two elided fragments carry only a build-checkout path - `Error: bump failed at step `refresh Cargo.lock`: rewrite error: cargo update: cargo update failed: cargo update failed for iotadb 0.3.0; restored Cargo.toml byte-identically`. The workspace member `codeindex` was the one member that required the root crate with a version range (`"0.2.0"`, a caret); every patch release satisfied it, a minor cannot. Resolved by one alignment commit (`codeindex`'s requirement to `0.3.0`) made in the same session as the release and never pushed alone - the shape of round 1's transport refusal.
+- Round 6, iotadb (the apply's flag, resolved in the same session): `error: unexpected argument '--no-sign' found` - `--no-sign` is the tool's top-level option and was given after the subcommand; nothing was applied, and `--package iotadb --no-sign apply` is the form.
+- Round 6, caretaker (the lock refresh, resolved in the same session): `error: specification `wirefold` is ambiguous` - four wirefold 0.1.0 revision sources in the lock; the changed manifests force wirefold's re-resolution, so `cargo update -p iotadb` alone was the refresh.
+- Round 6, the gate's user (an environment finding, recorded so no lane re-learns it): run as root, iotadb's two blob GC review rows report `this row needs a non-root user: the directory permission did not stop a write` and the codeindex tests' scratch root is left owned by root (`create scratch: Os { code: 13, kind: PermissionDenied, message: "Permission denied" }`); every round-6 gate ran as a non-root user, and both read as they do in CI (lib 1,491 / 0 / 9, codeindex 13 / 0).
 
 ## What the ladder left, and why
 
@@ -90,15 +108,20 @@ Measured in the consumer after round 5 (webfold PR #312 at 17645621, `cargo meta
 kleis and iotadb-bm25 1/1 (all four at v0.3.0), servelet x5 0/1 at v0.1.1 (602 -> 535 lock packages).
 No first-party crate has more than one source id in the default graph or in the full lock.
 
-- The one revision pin left in webfold's lock is `statfold`, through iotadb's manifest - and that
-  revision is a release: statfold's annotated tag v0.1.0 (tagged 2026-12-10) dereferences to exactly
-  the commit iotadb pins. Under git-pins.md's `--prefer-tags` rule what remains is iotadb's one-line
-  re-pin from the revision to `tag = "v0.1.0"` - the same commit, a patch release of iotadb, then
-  webfold's re-pin - not a wait for a tag (round 6).
-- caretaker's own three revision pins, all members of its root workspace: `caretaker-ml/Cargo.toml`
-  (iotadb rev 0a773cb5), `roadrunner/crates/lease-client-iotadb/Cargo.toml` (iotadb rev 0a773cb5,
-  a dev-dependency) and `roadrunner/crates/cargo-remote/Cargo.toml` (wirefold rev 28d87579) -
-  round 6, in this repository.
+- Resolved in round 6: the one revision pin left in webfold's lock was `statfold`, through iotadb's
+  manifest, and that revision was already a release (statfold's annotated tag v0.1.0 of 2026-12-10
+  names exactly the pinned commit). iotadb v0.3.1 re-pins it to the tag and webfold consumes v0.3.1
+  (the row above): revision sources in webfold's lock 1 -> **0**, every first-party crate one source
+  in the default graph and the full lock.
+- Resolved in round 6, in this repository (PR #111): caretaker's own three revision pins
+  (`caretaker-ml/Cargo.toml` and `roadrunner/crates/lease-client-iotadb/Cargo.toml` on iotadb rev
+  0a773cb5, `roadrunner/crates/cargo-remote/Cargo.toml` on wirefold rev 28d8757) name release tags.
+  iotadb is one source here now; wirefold and apeiron are not yet, and two pins that are not those
+  manifests' keep them so: the root workspace's `sangsec` (talon rev ce8732be, used by
+  caretaker-review and caretaker-worker; talon's tag v0.1.2 is 26 commits ahead of it with source
+  changes in the crates that use it, so it is an upgrade to gate, not a pin move) and `telos-policy`
+  (telos tag v0.1.0, whose own manifest pins apeiron rev 85b404b8 and transport rev 74e3ce1b, the
+  latter pulling relayfold -> wirefold rev 98df8bfb -> apeiron rev 1c3d4a1d) - telos's own.
 - Fifteen other repositories pin iotadb or one of its members by revision on their default branches
   (the consumers scan), a bump in any of them being that repository's own change, not this ladder's:
   - the root crate: omnigenous (its root `Cargo.toml` and its training-pipeline member crate's
@@ -113,3 +136,6 @@ No first-party crate has more than one source id in the default graph or in the 
     fleet-daemon, forecast-research, guardfold, hosting-core, hosting-runtime, ptyktos-experiments,
     seed-format, superdocuments (an excluded bench workspace), telos, webfold-research, webfold-sdk,
     webfold-wizard (archived), webfold-workshop, workflow-worker, workorder-types.
+- iotadb's own lock carries five revision sources outside the ladder's four crates: `caretaker-harness`
+  (the `sim` member's pin of this repository at rev d993c1e6) and `iceberg` (three crates) and
+  `lakekeeper-io` (`iotadb-catalog`'s pins of lakekeeper) - each its own member's change.
