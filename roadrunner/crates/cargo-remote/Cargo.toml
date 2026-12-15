@@ -21,9 +21,9 @@ async-trait = "0.1"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# The same wirefold rev iotadb already pulls into Cargo.lock (28d8757), so no third copy is built.
+# The same wirefold release tag iotadb already pulls into Cargo.lock (v0.2.1), so no second copy is built.
 # error: #[derive(wirefold::Error)]; validate: wirefold::Validate; serde: the YAML surface for config.
-wirefold = { git = "https://github.com/webfold-ai/wirefold", rev = "28d875794d4541eb952d23984be411348dc3f1c0", default-features = false, features = ["error", "validate", "serde"] }
+wirefold = { git = "https://github.com/webfold-ai/wirefold", tag = "v0.2.1", default-features = false, features = ["error", "validate", "serde"] }
 
 [dev-dependencies]
 chrono = { version = "0.4", features = ["serde"] }
