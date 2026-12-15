@@ -59,8 +59,9 @@ pub mod version;
 pub use commit::{parse_log_range, CommitKind, ConventionalCommit};
 pub use plan::{plan_bump, BumpDecision, BumpPlan};
 pub use registry::{
-    check_registry, check_repo_registry, PublishedInventory, RegistryCheckReport, RegistryGuardError,
-    RegistryKind, RegistryReason, RegistryReceipt, RegistrySource, RegistryStatus, ReleaseTarget,
-    ReleaseTargetsConfig,
+    check_registry, check_repo_registry, private_registry_env_prefix, HttpRegistrySource, PrivateRegistryApi,
+    PrivateRegistryEndpoint, PrivateRegistrySource, PublishedInventory, RegistryCheckReport,
+    RegistryGuardError, RegistryKind, RegistryReason, RegistryReceipt, RegistrySource, RegistryStatus,
+    ReleaseTarget, ReleaseTargetsConfig,
 };
 pub use version::{BumpKind, SemVer};
