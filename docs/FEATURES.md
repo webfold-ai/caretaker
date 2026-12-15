@@ -180,7 +180,7 @@ Two environment lists decide the scope:
 * `FLEET_RELEASE_REPOS` — repositories whose default branch should carry a tag. Tagging writes only the
   tag, so this can be the whole fleet.
 
-Documentation: [`git-pins.md`](git-pins.md) (pins + bump), [`toolchain.md`](toolchain.md) (stage 3).
+Documentation: [`git-pins.md`](git-pins.md) (pins + bump), [`tag-ladder-2026-12.md`](tag-ladder-2026-12.md) (the 2026-12 ladder's evidence table), [`toolchain.md`](toolchain.md) (stage 3).
 
 ### The same release, without the box
 
@@ -241,6 +241,7 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 | `PLAN.md` — plan + state | the roadmap behind the code |
 | `roadmap.md` — Roadmap | what is next |
 | `git-pins.md` — pins and versioning | a pin is stale, or a version needs releasing |
+| `tag-ladder-2026-12.md` — the 2026-12 tag ladder | a rung's gate counts or a refusal is questioned | 
 | `RELEASE.md` — release policy and registry guard | configuring `.caretaker/release-targets.toml`, interpreting a registry refusal, or healing a registry ahead of git history |
 | `toolchain.md` — toolchain consistency | a compiler pin disagrees with the graph |
 | `plan-format.md` — Plan format | emitting or consuming a planner plan |
