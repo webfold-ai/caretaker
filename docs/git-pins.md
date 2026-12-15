@@ -8,6 +8,9 @@ a deleted branch, or a repository that had moved kept "working" until it stopped
 
 Two tools close that, and one script chains them.
 
+The fleet-wide pass that applied this rule in December 2026 - every rung, its gate counts and
+every refusal verbatim - is recorded in [tag-ladder-2026-12.md](tag-ladder-2026-12.md).
+
 ## What a pin should say
 
 A `rev` is the form that neither floats nor moves, so it is the one to reach for last:
