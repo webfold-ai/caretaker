@@ -69,21 +69,37 @@ the previous tag v0.2.2; the release commit is the tree the tag points to.
 - Round 3 and round 4, cast: `merged solve must match the union solve: 0.051504863891750574 vs 0.05149996839463711` (`linear::tests::merge_is_exact`, tolerance 1e-6). Round 4 measured the base: at cast's main with no bump the test fails three of three times with exactly those values, so it is cast's own test (float summation order between the merged shards and the union fold), not the bump's. The rung stays skipped.
 - Round 4, iotadb (the servelet move): `error[E0277]: the trait bound `servelet_core::HeaderValue: From<&str>` is not satisfied` (and `From<std::string::String>`), 58 errors from `src/s3.rs:298` on: `error: could not compile `iotadb` (lib) due to 58 previous errors`. servelet v0.1.1 constructs `HeaderValue` through its checked constructor only; moving iotadb's servelet pins is a source migration, and another change (the dependency reduction in progress on iotadb) was active on that source, so the move was not forced. iotadb's servelet pins stayed at rev 098a594 in round 4.
 - Round 5, iotadb (the plan): `Error: no bumps in plan — nothing to do`. The only commit since v0.2.2 was the squash merge of PR #44, whose subject `iotadb: drop six application dependencies and the duplicated mechanisms behind them` uses the repository's own prefix where the planner reads a conventional type; an unknown type is a chore, so `plan` printed `bump: none` and `next version: 0.2.2`. The change is breaking in 0.x (`MemCube::new` takes the injected redactor, the RRSI checks moved to `rrsi::contract`, six dependencies removed), so the coordinator forced the minor through the tool's own recorded path - `apply --no-sign --force minor --reason …`, the reason written into the release commit body - on the owner's ladder order (e14305). Not a hand-cut tag.
-- Round 5, iotadb (the lock refresh, resolved in the same session): `error: failed to select a version for the requirement `iotadb = "^0.2.0"` / candidate versions found which didn't match: 0.3.0 / required by package `iotadb-codeindex v0.1.0`` - `Error: bump failed at step `refresh Cargo.lock`: rewrite error: cargo update: cargo update failed: cargo update failed for iotadb 0.3.0; restored Cargo.toml byte-identically`. The workspace member `codeindex` was the one member that required the root crate with a version range (`"0.2.0"`, a caret); every patch release satisfied it, a minor cannot. Resolved by one alignment commit (`codeindex`'s requirement to `0.3.0`) made in the same session as the release and never pushed alone - the shape of round 1's transport refusal.
+- Round 5, iotadb (the lock refresh, resolved in the same session): `error: failed to select a version for the requirement `iotadb = "^0.2.0"` / candidate versions found which didn't match: 0.3.0 / [...] / required by package `iotadb-codeindex v0.1.0 [...]`` - the two elided fragments carry only a build-checkout path - `Error: bump failed at step `refresh Cargo.lock`: rewrite error: cargo update: cargo update failed: cargo update failed for iotadb 0.3.0; restored Cargo.toml byte-identically`. The workspace member `codeindex` was the one member that required the root crate with a version range (`"0.2.0"`, a caret); every patch release satisfied it, a minor cannot. Resolved by one alignment commit (`codeindex`'s requirement to `0.3.0`) made in the same session as the release and never pushed alone - the shape of round 1's transport refusal.
 
 ## What the ladder left, and why
 
 Measured in the consumer after round 5 (webfold PR #312 at 17645621, `cargo metadata
 --locked`, default graph / full lock, same container, main 897de16d -> the re-pinned branch): apeiron
-1/2 -> **1/1**, wirefold 1/2 -> **1/1**, wirefold_derive 0/2 -> **0/1**, iotadb / kleis / iotadb-bm25
-/ iotadb-log 1/1 at v0.3.0, servelet x5 0/1 at v0.1.1 (602 -> 535 lock packages). No first-party crate
-has more than one source id in the default graph or in the full lock.
+1/2 -> **1/1**, wirefold 1/2 -> **1/1**, wirefold_derive 0/2 -> **0/1**, iotadb and iotadb-log 0/1,
+kleis and iotadb-bm25 1/1 (all four at v0.3.0), servelet x5 0/1 at v0.1.1 (602 -> 535 lock packages).
+No first-party crate has more than one source id in the default graph or in the full lock.
 
-- The one revision pin left in webfold's lock is `statfold`, through iotadb's manifest; it releases
-  no tag yet, which is the `branch`/`rev` case in git-pins.md until it does.
+- The one revision pin left in webfold's lock is `statfold`, through iotadb's manifest - and that
+  revision is a release: statfold's annotated tag v0.1.0 (tagged 2026-12-10) dereferences to exactly
+  the commit iotadb pins. Under git-pins.md's `--prefer-tags` rule what remains is iotadb's one-line
+  re-pin from the revision to `tag = "v0.1.0"` - the same commit, a patch release of iotadb, then
+  webfold's re-pin - not a wait for a tag (round 6).
+- caretaker's own three revision pins, all members of its root workspace: `caretaker-ml/Cargo.toml`
+  (iotadb rev 0a773cb5), `roadrunner/crates/lease-client-iotadb/Cargo.toml` (iotadb rev 0a773cb5,
+  a dev-dependency) and `roadrunner/crates/cargo-remote/Cargo.toml` (wirefold rev 28d87579) -
+  round 6, in this repository.
 - cast: its `linear::tests::merge_is_exact` fails at its own main; the rung is cast's to fix before
-  it is released (Orca item 563).
-- The repositories outside webfold that still consume iotadb by revision on their default branches -
-  omnigenous, nexus, and caretaker's roadrunner crates and caretaker-ml - and 30 other repositories
-  that pin one of iotadb, transport, wirefold or apeiron by revision: a bump there is each
-  repository's own change, not this ladder's.
+  it is released (Orca item 563, in flight).
+- Fifteen other repositories pin iotadb or one of its members by revision on their default branches
+  (the consumers scan), a bump in any of them being that repository's own change, not this ladder's:
+  - the root crate: omnigenous (`Cargo.toml`, `webtrainer-pipeline/Cargo.toml`), nexus, memorybench,
+    peregrine-harness, inventoryfold, lexigraph-docs (`lexigraph-docs-cli`), domain-ontologies,
+    web-search-bench (two lane engines), agent-evals (`memoryfold`, iotadb's earlier name);
+  - `kleis`: memorybench, peregrine-harness, peregrine-agent-api (`service`), webfold-saas-api,
+    ai-gateway (a `[patch]` entry);
+  - `iotadb-log`: peregrine-agent-api (`service`), relayfold (`relayfold-control`), saga
+    (`fleet-lease-store`, `runnerd`), webfold-saas-api (`webfold-fleet`), webfold-webgui;
+  - and seventeen more pin transport, wirefold or apeiron by revision: Galvanize, difffold,
+    fleet-daemon, forecast-research, guardfold, hosting-core, hosting-runtime, ptyktos-experiments,
+    seed-format, superdocuments (an excluded bench workspace), telos, webfold-research, webfold-sdk,
+    webfold-wizard (archived), webfold-workshop, workflow-worker, workorder-types.
