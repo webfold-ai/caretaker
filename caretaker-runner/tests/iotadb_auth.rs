@@ -24,7 +24,11 @@ impl Drop for Server {
 }
 
 fn port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 fn spec() -> JobSpec {
@@ -53,10 +57,19 @@ async fn no_key_fails_loudly_an_unknown_key_is_refused_and_the_file_key_submits(
     std::fs::create_dir_all(dir.join("kleis")).unwrap();
     let good = dir.join("good.key");
     let out = Command::new(&mint_bin)
-        .args([dir.join("kleis").to_str().unwrap(), "acme", "runner", good.to_str().unwrap()])
+        .args([
+            dir.join("kleis").to_str().unwrap(),
+            "acme",
+            "runner",
+            good.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "mint: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "mint: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let (http, resp, pg) = (port(), port(), port());
     let child = Command::new(&server_bin)
         .args([http.to_string(), resp.to_string(), pg.to_string()])
@@ -68,7 +81,11 @@ async fn no_key_fails_loudly_an_unknown_key_is_refused_and_the_file_key_submits(
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn iotadb-server");
-    let s = Server { child, addr: format!("127.0.0.1:{resp}"), dir };
+    let s = Server {
+        child,
+        addr: format!("127.0.0.1:{resp}"),
+        dir,
+    };
     let deadline = Instant::now() + Duration::from_secs(20);
     while std::net::TcpStream::connect(&s.addr).is_err() {
         assert!(Instant::now() < deadline, "server did not listen");
@@ -78,10 +95,18 @@ async fn no_key_fails_loudly_an_unknown_key_is_refused_and_the_file_key_submits(
     // No key.
     let anon = IotadbPort::new(s.addr.clone(), "q", b"sign".to_vec());
     let err = anon.submit(&spec()).await.unwrap_err().to_string();
-    assert!(err.contains("requires authentication") && err.contains("IOTADB_KEY_FILE"), "{err}");
+    assert!(
+        err.contains("requires authentication") && err.contains("IOTADB_KEY_FILE"),
+        "{err}"
+    );
 
     // A key kleis does not know.
-    let wrong = IotadbPort::with_iotadb_key(s.addr.clone(), "q", b"sign".to_vec(), Some("tc_00000000000000000000000000000000".into()));
+    let wrong = IotadbPort::with_iotadb_key(
+        s.addr.clone(),
+        "q",
+        b"sign".to_vec(),
+        Some("tc_00000000000000000000000000000000".into()),
+    );
     let err = wrong.submit(&spec()).await.unwrap_err().to_string();
     assert!(err.contains("refused this client's key"), "{err}");
 

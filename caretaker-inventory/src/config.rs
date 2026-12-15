@@ -309,7 +309,8 @@ mod tests {
 
     #[test]
     fn parse_round_trip() {
-        let s = r#"{"repositories":[{"forge":"github","namespace":"webfold-ai","name":"x","tier":"tier-0"}]}"#;
+        let s =
+            r#"{"repositories":[{"forge":"github","namespace":"webfold-ai","name":"x","tier":"tier-0"}]}"#;
         let cfg: InventoryConfig = serde_json::from_str(s).unwrap();
         assert_eq!(cfg.repositories.len(), 1);
         assert_eq!(cfg.repositories[0].tier, "tier-0");

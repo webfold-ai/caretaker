@@ -119,10 +119,23 @@ impl Thresholds {
 /// One failing condition, with the numbers that failed it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
-    Disk { free_mb: u64, min_mb: u64 },
-    Memory { available_mb: u64, min_mb: u64 },
-    SwapChurn { kb_s: f64, max_kb_s: f64 },
-    SwapNearlyFull { used_mb: u64, total_mb: u64, ceiling_mb: u64 },
+    Disk {
+        free_mb: u64,
+        min_mb: u64,
+    },
+    Memory {
+        available_mb: u64,
+        min_mb: u64,
+    },
+    SwapChurn {
+        kb_s: f64,
+        max_kb_s: f64,
+    },
+    SwapNearlyFull {
+        used_mb: u64,
+        total_mb: u64,
+        ceiling_mb: u64,
+    },
 }
 
 impl fmt::Display for Block {
@@ -152,10 +165,16 @@ impl fmt::Display for Block {
 pub fn evaluate(r: &Readings, t: &Thresholds) -> Vec<Block> {
     let mut blocks = Vec::new();
     if r.disk_free_mb < t.min_disk_mb {
-        blocks.push(Block::Disk { free_mb: r.disk_free_mb, min_mb: t.min_disk_mb });
+        blocks.push(Block::Disk {
+            free_mb: r.disk_free_mb,
+            min_mb: t.min_disk_mb,
+        });
     }
     if r.mem_available_mb < t.min_mem_mb {
-        blocks.push(Block::Memory { available_mb: r.mem_available_mb, min_mb: t.min_mem_mb });
+        blocks.push(Block::Memory {
+            available_mb: r.mem_available_mb,
+            min_mb: t.min_mem_mb,
+        });
     }
     let ceiling_mb = t.swap_ceiling_mb(r.swap_total_mb);
     if r.swap_used_mb > ceiling_mb {
@@ -166,7 +185,10 @@ pub fn evaluate(r: &Readings, t: &Thresholds) -> Vec<Block> {
         });
     }
     if r.swap_churn_kb_s > t.max_churn_kb_s {
-        blocks.push(Block::SwapChurn { kb_s: r.swap_churn_kb_s, max_kb_s: t.max_churn_kb_s });
+        blocks.push(Block::SwapChurn {
+            kb_s: r.swap_churn_kb_s,
+            max_kb_s: t.max_churn_kb_s,
+        });
     }
     blocks
 }
@@ -182,9 +204,16 @@ pub fn parse_meminfo(text: &str) -> Result<(u64, u64, u64), SlotError> {
         text.lines()
             .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
             .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
-            .ok_or(SlotError::Missing { what: key, source_name: "/proc/meminfo" })
+            .ok_or(SlotError::Missing {
+                what: key,
+                source_name: "/proc/meminfo",
+            })
     };
-    Ok((kb("MemAvailable")? / 1024, kb("SwapTotal")? / 1024, kb("SwapFree")? / 1024))
+    Ok((
+        kb("MemAvailable")? / 1024,
+        kb("SwapTotal")? / 1024,
+        kb("SwapFree")? / 1024,
+    ))
 }
 
 /// `(pswpin, pswpout)` page counters from `/proc/vmstat` text.
@@ -195,7 +224,10 @@ pub fn parse_vmstat(text: &str) -> Result<(u64, u64), SlotError> {
                 let mut it = l.split_whitespace();
                 (it.next()? == key).then(|| it.next()?.parse::<u64>().ok())?
             })
-            .ok_or(SlotError::Missing { what: key, source_name: "/proc/vmstat" })
+            .ok_or(SlotError::Missing {
+                what: key,
+                source_name: "/proc/vmstat",
+            })
     };
     Ok((get("pswpin")?, get("pswpout")?))
 }
@@ -253,43 +285,70 @@ mod tests {
             (
                 // the incident: 14 GB parked in swap, almost no movement. The old gate refused this.
                 "stale swap, low churn passes",
-                Readings { swap_used_mb: 14_000, swap_churn_kb_s: 40.0, ..healthy() },
+                Readings {
+                    swap_used_mb: 14_000,
+                    swap_churn_kb_s: 40.0,
+                    ..healthy()
+                },
                 vec![],
             ),
             (
                 "thrashing blocks",
-                Readings { swap_used_mb: 9_000, swap_churn_kb_s: 30_000.0, ..healthy() },
+                Readings {
+                    swap_used_mb: 9_000,
+                    swap_churn_kb_s: 30_000.0,
+                    ..healthy()
+                },
                 vec!["churn"],
             ),
             (
                 "low disk blocks",
-                Readings { disk_free_mb: 7_999, ..healthy() },
+                Readings {
+                    disk_free_mb: 7_999,
+                    ..healthy()
+                },
                 vec!["disk"],
             ),
             (
                 "low mem blocks",
-                Readings { mem_available_mb: 3_799, ..healthy() },
+                Readings {
+                    mem_available_mb: 3_799,
+                    ..healthy()
+                },
                 vec!["mem"],
             ),
             (
                 // total 16109 - 768 = 15341 MB ceiling
                 "swap nearly full blocks",
-                Readings { swap_used_mb: 15_342, ..healthy() },
+                Readings {
+                    swap_used_mb: 15_342,
+                    ..healthy()
+                },
                 vec!["swapfull"],
             ),
             (
                 "swap at the ceiling passes",
-                Readings { swap_used_mb: 15_341, ..healthy() },
+                Readings {
+                    swap_used_mb: 15_341,
+                    ..healthy()
+                },
                 vec![],
             ),
             (
                 "disk and mem exactly at the minimum pass",
-                Readings { disk_free_mb: 8_000, mem_available_mb: 3_800, ..healthy() },
+                Readings {
+                    disk_free_mb: 8_000,
+                    mem_available_mb: 3_800,
+                    ..healthy()
+                },
                 vec![],
             ),
             (
                 "churn exactly at the maximum passes",
-                Readings { swap_churn_kb_s: 2_048.0, ..healthy() },
+                Readings {
+                    swap_churn_kb_s: 2_048.0,
+                    ..healthy()
+                },
                 vec![],
             ),
             (
@@ -311,16 +370,29 @@ mod tests {
 
     #[test]
     fn explicit_swap_cap_replaces_the_derived_ceiling() {
-        let t = Thresholds { max_swap_mb: Some(15_500), ..Thresholds::default() };
-        let r = Readings { swap_used_mb: 15_474, ..healthy() };
+        let t = Thresholds {
+            max_swap_mb: Some(15_500),
+            ..Thresholds::default()
+        };
+        let r = Readings {
+            swap_used_mb: 15_474,
+            ..healthy()
+        };
         assert!(evaluate(&r, &t).is_empty());
-        let r = Readings { swap_used_mb: 15_501, ..healthy() };
+        let r = Readings {
+            swap_used_mb: 15_501,
+            ..healthy()
+        };
         assert_eq!(kinds(&evaluate(&r, &t)), vec!["swapfull"]);
     }
 
     #[test]
     fn wait_line_states_the_condition_and_the_numbers() {
-        let r = Readings { disk_free_mb: 5_000, swap_churn_kb_s: 9_000.0, ..healthy() };
+        let r = Readings {
+            disk_free_mb: 5_000,
+            swap_churn_kb_s: 9_000.0,
+            ..healthy()
+        };
         let line = describe(&evaluate(&r, &Thresholds::default()));
         assert!(line.contains("free disk 5000 MB < 8000 MB"), "{line}");
         assert!(line.contains("swap churn 9000 KB/s > 2048 KB/s"), "{line}");
@@ -353,7 +425,13 @@ mod tests {
         );
         assert_eq!(Thresholds::from_env(|_| None).unwrap(), Thresholds::default());
         let bad = Thresholds::from_env(|k| (k == "CARGO_SLOT_WAIT_S").then(|| "soon".to_owned()));
-        assert!(matches!(bad, Err(SlotError::BadEnv { name: "CARGO_SLOT_WAIT_S", .. })));
+        assert!(matches!(
+            bad,
+            Err(SlotError::BadEnv {
+                name: "CARGO_SLOT_WAIT_S",
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -362,7 +440,10 @@ mod tests {
         assert_eq!(parse_meminfo(text).unwrap(), (5202, 16107, 996));
         assert!(matches!(
             parse_meminfo("MemTotal: 1 kB\n"),
-            Err(SlotError::Missing { what: "MemAvailable", .. })
+            Err(SlotError::Missing {
+                what: "MemAvailable",
+                ..
+            })
         ));
     }
 

@@ -56,12 +56,12 @@ jobs:
       - name: Install cyclonedx-bom
         run: cargo install --locked cargo-cyclonedx
       - name: Generate CycloneDX SBOM
-        run: cargo cyclonedx --format json --output-filename webfold-coding-agent.sbom.json
+        run: cargo cyclonedx --format json --override-filename caretaker.sbom
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: webfold-coding-agent-sbom
-          path: webfold-coding-agent.sbom.json
+          name: caretaker-sbom
+          path: caretaker.sbom.json
           retention-days: 90
 
   # caretakers-specific bridge — the cross-repo compliance signal that
@@ -83,10 +83,10 @@ jobs:
             echo "{"
             echo "  \"event\": \"webfold.supply_chain.audit\","
             echo "  \"ts\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\","
-            echo "  \"repo\": \"webfold-ai/webfold-coding-agent\","
+            echo "  \"repo\": \"webfold-ai/caretaker\","
             echo "  \"audit\": \"${{ needs.audit.result }}\","
             echo "  \"deny\": \"${{ needs.deny.result }}\","
-            echo "  \"sbom_path\": \"webfold-coding-agent.sbom.json\""
+            echo "  \"sbom_path\": \"caretaker.sbom.json\""
             echo "}"
           } > evidence/supply-chain.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

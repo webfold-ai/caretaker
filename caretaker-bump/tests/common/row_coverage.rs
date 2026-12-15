@@ -27,7 +27,10 @@ fn called_rows(text: &str) -> BTreeSet<String> {
     let mut rest = text;
     while let Some(i) = rest.find("::row_") {
         let after = &rest[i + 2..];
-        let ident: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        let ident: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
         if after[ident.len()..].starts_with('(') {
             out.insert(ident);
         }
@@ -45,7 +48,11 @@ pub fn row_every_shared_row_has_a_wrapper_in_both_places() {
             rows.extend(defined_rows(&std::fs::read_to_string(&path).unwrap()));
         }
     }
-    assert!(rows.len() >= 6, "found only {} row bodies; has tests/common moved? {rows:?}", rows.len());
+    assert!(
+        rows.len() >= 6,
+        "found only {} row bodies; has tests/common moved? {rows:?}",
+        rows.len()
+    );
 
     // Check both wrapper files and report every problem at once, not just the first file's.
     let mut problems = Vec::new();
@@ -58,10 +65,16 @@ pub fn row_every_shared_row_has_a_wrapper_in_both_places() {
         }
         let orphans: Vec<&String> = called.difference(&rows).collect();
         if !orphans.is_empty() {
-            problems.push(format!("{wrapper} calls row bodies that do not exist: {orphans:?}"));
+            problems.push(format!(
+                "{wrapper} calls row bodies that do not exist: {orphans:?}"
+            ));
         }
         if called.len() != rows.len() {
-            problems.push(format!("{wrapper}: {} wrappers for {} row bodies", called.len(), rows.len()));
+            problems.push(format!(
+                "{wrapper}: {} wrappers for {} row bodies",
+                called.len(),
+                rows.len()
+            ));
         }
     }
     assert!(
@@ -74,8 +87,16 @@ pub fn row_every_shared_row_has_a_wrapper_in_both_places() {
 
 /// The scanner itself, on text, so a broken scanner cannot make the row above vacuous.
 pub fn row_the_row_scanner_finds_definitions_and_calls() {
-    let defs = defined_rows("pub fn row_a() {}\nfn row_private() {}\npub fn other() {}\npub fn row_b(x: &str) {}\n");
-    assert_eq!(defs.into_iter().collect::<Vec<_>>(), vec!["row_a".to_owned(), "row_b".to_owned()]);
-    let calls = called_rows("m::row_a();\n  n::row_b(\"x\");\n// see m::row_c in the docs\nlet f = m::row_d;\n");
-    assert_eq!(calls.into_iter().collect::<Vec<_>>(), vec!["row_a".to_owned(), "row_b".to_owned()]);
+    let defs =
+        defined_rows("pub fn row_a() {}\nfn row_private() {}\npub fn other() {}\npub fn row_b(x: &str) {}\n");
+    assert_eq!(
+        defs.into_iter().collect::<Vec<_>>(),
+        vec!["row_a".to_owned(), "row_b".to_owned()]
+    );
+    let calls =
+        called_rows("m::row_a();\n  n::row_b(\"x\");\n// see m::row_c in the docs\nlet f = m::row_d;\n");
+    assert_eq!(
+        calls.into_iter().collect::<Vec<_>>(),
+        vec!["row_a".to_owned(), "row_b".to_owned()]
+    );
 }

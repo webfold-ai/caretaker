@@ -158,7 +158,9 @@ impl Snapshot {
                 Some(b) => std::fs::write(path, b),
                 None => std::fs::remove_file(path),
             };
-            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let name = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             match r {
                 Ok(()) => report.restored.push(name),
                 Err(e) => report.failed.push(format!("{} ({e})", path.display())),
@@ -212,11 +214,12 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
 
     // The key is chosen before a byte is written: a configured key that cannot be loaded stops the
     // bump here, rather than quietly signing with a throwaway one.
-    let (signer, signer_receipt) = select_signer(req.signing_key_file).map_err(|cause| ApplyError::RolledBack {
-        step: "signer",
-        cause,
-        restored: "nothing had been written".to_owned(),
-    })?;
+    let (signer, signer_receipt) =
+        select_signer(req.signing_key_file).map_err(|cause| ApplyError::RolledBack {
+            step: "signer",
+            cause,
+            restored: "nothing had been written".to_owned(),
+        })?;
 
     let mut committed = false;
     let ctx = StepCtx {
@@ -330,8 +333,12 @@ fn run_steps(
     })?;
 
     // Step 2: Cargo.lock bump.
-    refresh_cargo_lock(req.cargo_toml, req.package_name, req.plan.next)
-        .map_err(|e| ("refresh Cargo.lock", ApplyError::Rewrite(format!("cargo update: {e}"))))?;
+    refresh_cargo_lock(req.cargo_toml, req.package_name, req.plan.next).map_err(|e| {
+        (
+            "refresh Cargo.lock",
+            ApplyError::Rewrite(format!("cargo update: {e}")),
+        )
+    })?;
 
     // Step 3: prepend to CHANGELOG.md if present, or create one. A section for the planned
     // version that is already there is kept, not duplicated.
@@ -463,7 +470,11 @@ fn git_takes(req: &ApplyRequest<'_>, path: &Path) -> Result<bool, ApplyError> {
 
 /// The files the commit may contain: the manifest and changelog always, the lockfile when it
 /// changed and git would take it (a repository that ignores `Cargo.lock` does not get it forced in).
-fn changed_paths(req: &ApplyRequest<'_>, lock: &Path, snapshot: &Snapshot) -> Result<Vec<String>, ApplyError> {
+fn changed_paths(
+    req: &ApplyRequest<'_>,
+    lock: &Path,
+    snapshot: &Snapshot,
+) -> Result<Vec<String>, ApplyError> {
     let mut out = vec![
         req.cargo_toml.to_string_lossy().into_owned(),
         req.changelog.to_string_lossy().into_owned(),
@@ -500,7 +511,12 @@ fn undo_git(
         git_run(req.repo_root, &["reset", "--soft", orig_head])?;
     }
     let mut unstage: Vec<String> = vec!["reset".into(), "-q".into(), orig_head.into(), "--".into()];
-    unstage.extend(snapshot.files.iter().map(|(p, _)| p.to_string_lossy().into_owned()));
+    unstage.extend(
+        snapshot
+            .files
+            .iter()
+            .map(|(p, _)| p.to_string_lossy().into_owned()),
+    );
     let args: Vec<&str> = unstage.iter().map(String::as_str).collect();
     git_run(req.repo_root, &args)
 }
@@ -615,7 +631,10 @@ impl EvidenceReceipt {
                 format!("evidence: {} (committed in the release commit)", p.display())
             }
             EvidenceOutcome::IgnoredNotCommitted(p) => {
-                format!("evidence: {} written but NOT committed: git ignores it", p.display())
+                format!(
+                    "evidence: {} written but NOT committed: git ignores it",
+                    p.display()
+                )
             }
             EvidenceOutcome::NotWritten(why) => format!("evidence: NOT WRITTEN: {why}"),
         };
@@ -793,7 +812,11 @@ mod evidence_receipt_tests {
     }
 
     fn plan() -> BumpPlan {
-        let current = SemVer { major: 0, minor: 1, patch: 0 };
+        let current = SemVer {
+            major: 0,
+            minor: 1,
+            patch: 0,
+        };
         BumpPlan {
             current,
             next: current.bump(BumpKind::Patch),
@@ -810,7 +833,14 @@ mod evidence_receipt_tests {
         let req = request(tmp.path(), plan());
         let snap = Snapshot::take(&[]).unwrap();
         // A path whose directory does not exist: the sink cannot open it.
-        let err = write_evidence(&req, &tmp.path().join("no-such-dir").join("evidence.jsonl"), &snap, Signer::generate(), None).unwrap_err();
+        let err = write_evidence(
+            &req,
+            &tmp.path().join("no-such-dir").join("evidence.jsonl"),
+            &snap,
+            Signer::generate(),
+            None,
+        )
+        .unwrap_err();
         assert!(!err.is_empty());
     }
 
@@ -826,15 +856,23 @@ mod evidence_receipt_tests {
     }
 
     fn receipt(outcome: EvidenceOutcome, signer: SignerReceipt) -> EvidenceReceipt {
-        EvidenceReceipt { outcome, signer: Some(signer) }
+        EvidenceReceipt {
+            outcome,
+            signer: Some(signer),
+        }
     }
 
     fn stable() -> SignerReceipt {
-        SignerReceipt::Stable { key_id: "ed25519:abcd".into(), key_file: PathBuf::from("/k/seed") }
+        SignerReceipt::Stable {
+            key_id: "ed25519:abcd".into(),
+            key_file: PathBuf::from("/k/seed"),
+        }
     }
 
     fn ephemeral() -> SignerReceipt {
-        SignerReceipt::Ephemeral { key_id: "ed25519:dead".into() }
+        SignerReceipt::Ephemeral {
+            key_id: "ed25519:dead".into(),
+        }
     }
 
     #[test]
@@ -859,7 +897,10 @@ mod evidence_receipt_tests {
 
         let e = receipt(EvidenceOutcome::Committed(p), ephemeral());
         let d = e.describe();
-        assert!(d.contains("ed25519:dead") && d.contains("not kept") && d.contains("CANNOT be verified"), "{d}");
+        assert!(
+            d.contains("ed25519:dead") && d.contains("not kept") && d.contains("CANNOT be verified"),
+            "{d}"
+        );
         assert!(d.contains(SIGNING_KEY_ENV), "it must say how to fix it: {d}");
         // Committed but signed by a throwaway key is not verifiable evidence.
         assert!(e.is_committed() && !e.is_verifiable());
@@ -881,7 +922,10 @@ mod evidence_receipt_tests {
         let d = r.describe();
         assert_eq!(d, "evidence: NOT WRITTEN: disk full", "{d}");
         for forbidden in ["signed by", "verify", "ed25519", "key"] {
-            assert!(!d.contains(forbidden), "a not-written receipt must not mention `{forbidden}`: {d}");
+            assert!(
+                !d.contains(forbidden),
+                "a not-written receipt must not mention `{forbidden}`: {d}"
+            );
         }
         assert!(!r.is_committed() && !r.is_verifiable());
     }
@@ -893,7 +937,11 @@ mod evidence_receipt_tests {
         write_key(&key, &("00".repeat(31) + "07\n"));
         let (_, r1) = select_signer(Some(&key)).unwrap();
         let (_, r2) = select_signer(Some(&key)).unwrap();
-        assert_eq!(r1.key_id(), r2.key_id(), "a configured key is the same every time");
+        assert_eq!(
+            r1.key_id(),
+            r2.key_id(),
+            "a configured key is the same every time"
+        );
         assert!(r1.is_verifiable());
         let (_, e1) = select_signer(None).unwrap();
         let (_, e2) = select_signer(None).unwrap();
@@ -982,7 +1030,10 @@ mod restore_tests {
     #[test]
     fn an_unchanged_read_only_file_is_left_alone_not_reported_as_a_failed_restore() {
         let tmp = tempfile::tempdir().unwrap();
-        if !mode_guard::require_enforced_modes(tmp.path(), "an_unchanged_read_only_file_is_left_alone_not_reported_as_a_failed_restore") {
+        if !mode_guard::require_enforced_modes(
+            tmp.path(),
+            "an_unchanged_read_only_file_is_left_alone_not_reported_as_a_failed_restore",
+        ) {
             return;
         }
         let f = tmp.path().join("Cargo.toml");
@@ -1013,7 +1064,10 @@ mod restore_tests {
     #[test]
     fn a_file_that_changed_and_cannot_be_written_back_is_a_real_failure() {
         let tmp = tempfile::tempdir().unwrap();
-        if !mode_guard::require_enforced_modes(tmp.path(), "a_file_that_changed_and_cannot_be_written_back_is_a_real_failure") {
+        if !mode_guard::require_enforced_modes(
+            tmp.path(),
+            "a_file_that_changed_and_cannot_be_written_back_is_a_real_failure",
+        ) {
             return;
         }
         let f = tmp.path().join("f");

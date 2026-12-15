@@ -73,4 +73,9 @@ allow-git = [
     "https://github.com/webfold-ai/tokenizer",
     "https://github.com/webfold-ai/transport",
     "https://github.com/Ptyktos/relayfold",
+    "https://github.com/webfold-ai/aim",
+    "https://github.com/webfold-ai/iotadb",
+    "https://github.com/webfold-ai/servelet",
+    "https://github.com/webfold-ai/statfold",
+    "https://github.com/webfold-ai/terredactal",
 ]

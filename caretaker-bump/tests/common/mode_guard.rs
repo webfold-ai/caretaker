@@ -101,9 +101,15 @@ pub fn row_when_modes_are_not_enforced_the_guard_skips_visibly_and_says_why() {
     let ModeGuard::Skip(why) = mode_guard(false, Some(0), false) else {
         panic!("a run where modes are not enforced must skip, not run and not stay silent");
     };
-    assert_eq!(why, "file modes not enforced for uid 0: mode-dependent rows skipped");
+    assert_eq!(
+        why,
+        "file modes not enforced for uid 0: mode-dependent rows skipped"
+    );
     let line = skip_line("some_row", &why);
-    assert_eq!(line, "SKIPPED some_row: file modes not enforced for uid 0: mode-dependent rows skipped");
+    assert_eq!(
+        line,
+        "SKIPPED some_row: file modes not enforced for uid 0: mode-dependent rows skipped"
+    );
     // Enforced modes: run the row.
     assert_eq!(mode_guard(true, Some(1000), false), ModeGuard::Run);
     assert_eq!(mode_guard(true, Some(1000), true), ModeGuard::Run);
@@ -113,9 +119,14 @@ pub fn row_when_a_run_requires_the_mode_rows_a_skip_is_a_failure_not_a_green() {
     let ModeGuard::Fail(why) = mode_guard(false, Some(0), true) else {
         panic!("with {REQUIRE_ENV} set, not being able to run the mode rows must fail");
     };
-    assert!(why.contains("file modes not enforced for uid 0") && why.contains(REQUIRE_ENV), "{why}");
+    assert!(
+        why.contains("file modes not enforced for uid 0") && why.contains(REQUIRE_ENV),
+        "{why}"
+    );
     // An unknown uid is reported as unknown, not as 0.
-    let ModeGuard::Skip(why) = mode_guard(false, None, false) else { panic!() };
+    let ModeGuard::Skip(why) = mode_guard(false, None, false) else {
+        panic!()
+    };
     assert!(why.contains("uid unknown"), "{why}");
 }
 
@@ -159,14 +170,21 @@ fn run_child(child_row: &str, force: bool, require: Option<&str>) -> std::proces
 pub fn row_the_guard_really_prints_skipped_and_really_fails_when_required(child_row: &str) {
     let bare = child_row.rsplit("::").next().unwrap();
     let text = |o: &std::process::Output| {
-        format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+        format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
     };
 
     // 1. Forced unenforced, not required: the row passes AND says it skipped, on the real stderr.
     let o = run_child(child_row, true, None);
     let all = text(&o);
     assert!(o.status.success(), "a forced skip must not fail the run:\n{all}");
-    assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"), "the child must have run exactly that row:\n{all}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("1 passed"),
+        "the child must have run exactly that row:\n{all}"
+    );
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(
         err.contains(&format!("SKIPPED {bare}: file modes not enforced for uid"))
@@ -177,17 +195,29 @@ pub fn row_the_guard_really_prints_skipped_and_really_fails_when_required(child_
     // 2. Forced unenforced AND required: the same row must FAIL, naming why, not pass hollow.
     let o = run_child(child_row, true, Some("1"));
     let all = text(&o);
-    assert!(!o.status.success(), "with {REQUIRE_ENV}=1 a skip must fail the run:\n{all}");
     assert!(
-        all.contains(&format!("{REQUIRE_ENV} is set, so skipping is a failure")) && all.contains("file modes not enforced"),
+        !o.status.success(),
+        "with {REQUIRE_ENV}=1 a skip must fail the run:\n{all}"
+    );
+    assert!(
+        all.contains(&format!("{REQUIRE_ENV} is set, so skipping is a failure"))
+            && all.contains("file modes not enforced"),
         "the failure must say why:\n{all}"
     );
 
     // 3. `0` and empty mean "not required": still a skip, still visible.
     for v in ["0", ""] {
         let o = run_child(child_row, true, Some(v));
-        assert!(o.status.success(), "{REQUIRE_ENV}={v:?} must not require the rows:\n{}", text(&o));
-        assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("SKIPPED {bare}")), "{}", text(&o));
+        assert!(
+            o.status.success(),
+            "{REQUIRE_ENV}={v:?} must not require the rows:\n{}",
+            text(&o)
+        );
+        assert!(
+            String::from_utf8_lossy(&o.stderr).contains(&format!("SKIPPED {bare}")),
+            "{}",
+            text(&o)
+        );
     }
 
     // 4. Negative control: not forced, and not root, the row RUNS and prints no skip. (As uid 0 it would
@@ -197,6 +227,9 @@ pub fn row_the_guard_really_prints_skipped_and_really_fails_when_required(child_
         let all = text(&o);
         assert!(o.status.success(), "{all}");
         assert!(String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{all}");
-        assert!(!String::from_utf8_lossy(&o.stderr).contains("SKIPPED"), "a row that ran must not claim a skip:\n{all}");
+        assert!(
+            !String::from_utf8_lossy(&o.stderr).contains("SKIPPED"),
+            "a row that ran must not claim a skip:\n{all}"
+        );
     }
 }

@@ -35,8 +35,8 @@ use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 use tracing::instrument;
 
-use caretaker_cargo::SemVer;
 use crate::gitref::{parse_tag, tag_prefix, GitRefDatasource, RemoteRefs};
+use caretaker_cargo::SemVer;
 
 /// What went wrong reading or writing a manifest.
 #[derive(Debug, Error)]
@@ -399,11 +399,9 @@ pub fn decide(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
                     // A live branch is left to float, unless `--prefer-tags` and its tip is released:
                     // then the pin stops tracking a branch and names a version.
                     if policy.prefer_tags {
-                        if let Some((to, why)) = promote_to_release(
-                            pin,
-                            refs,
-                            refs.branches.get(value).map(String::as_str),
-                        ) {
+                        if let Some((to, why)) =
+                            promote_to_release(pin, refs, refs.branches.get(value).map(String::as_str))
+                        {
                             return Verdict::Stale { to, why };
                         }
                     }
@@ -1255,18 +1253,17 @@ mod tests {
         match decide(&pin(RefKind::Branch, Some("main")), &refs(), &policy) {
             Verdict::Stale { to, why } => {
                 assert_eq!((to.kind, to.value.as_str()), (RefKind::Tag, "v0.2.0"));
-                assert!(to.commit.is_some(), "the tag's commit is what --update-lock needs");
+                assert!(
+                    to.commit.is_some(),
+                    "the tag's commit is what --update-lock needs"
+                );
                 assert!(why.contains("v0.2.0"), "{why}");
             }
             other => panic!("{other:?}"),
         }
         // Without the flag it floats, exactly as before.
         assert_eq!(
-            decide(
-                &pin(RefKind::Branch, Some("main")),
-                &refs(),
-                &Policy::default()
-            ),
+            decide(&pin(RefKind::Branch, Some("main")), &refs(), &Policy::default()),
             Verdict::Floating
         );
     }
@@ -1811,12 +1808,7 @@ patched = { git = "URL", rev = "1234567" }
             prefer_tags: true,
             ..Policy::default()
         };
-        let plan = resolve(
-            scan_manifest(&path).unwrap(),
-            &GitRefDatasource::new(),
-            &policy,
-        )
-        .await;
+        let plan = resolve(scan_manifest(&path).unwrap(), &GitRefDatasource::new(), &policy).await;
         apply(&plan).unwrap();
         let after = std::fs::read_to_string(&path).unwrap();
         let line = after.lines().find(|l| l.starts_with("branchy")).unwrap();

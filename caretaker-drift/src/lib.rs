@@ -116,8 +116,19 @@ pub struct Finding {
 }
 
 impl Finding {
-    fn new(code: &'static str, severity: Severity, path: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self { code, severity, path: path.into(), line: None, detail: detail.into() }
+    fn new(
+        code: &'static str,
+        severity: Severity,
+        path: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            code,
+            severity,
+            path: path.into(),
+            line: None,
+            detail: detail.into(),
+        }
     }
 
     fn at(mut self, line: usize) -> Self {
@@ -243,7 +254,12 @@ pub fn check_metadata(description: Option<&str>, topics: &[String], repo_name: &
         Some(_) => {}
     }
     if topics.is_empty() {
-        out.push(Finding::new("DRIFT008", Severity::Warn, ".", "no repository topics"));
+        out.push(Finding::new(
+            "DRIFT008",
+            Severity::Warn,
+            ".",
+            "no repository topics",
+        ));
     }
     out
 }
@@ -261,7 +277,12 @@ fn read_readme(root: &Path) -> Result<Option<(String, String)>, DriftError> {
 /// `DRIFT002`: the first H1 must name the repository.
 fn check_readme_title(repo_name: &str, path: &str, text: &str, out: &mut Vec<Finding>) {
     let Some(h1) = text.lines().find(|l| l.trim_start().starts_with("# ")) else {
-        out.push(Finding::new("DRIFT002", Severity::Error, path, "the README has no `# ` title"));
+        out.push(Finding::new(
+            "DRIFT002",
+            Severity::Error,
+            path,
+            "the README has no `# ` title",
+        ));
         return;
     };
     let title = normalise_identity(h1.trim_start().trim_start_matches("# "));
@@ -290,7 +311,10 @@ fn normalise_identity(s: &str) -> String {
         .split(':')
         .next()
         .unwrap_or(s);
-    head.trim().trim_matches('`').trim_matches('*').to_ascii_lowercase()
+    head.trim()
+        .trim_matches('`')
+        .trim_matches('*')
+        .to_ascii_lowercase()
 }
 
 /// `DRIFT003`: every `github.com/<owner>/<repo>/{actions,badge}` must be this repository.
@@ -319,11 +343,7 @@ fn check_retired_names(root: &Path, cfg: &DriftConfig, out: &mut Vec<Finding>) -
     // Case-sensitive on purpose. The retired names are crate and module names,
     // which are lower-case in code; `Amazon Bedrock` and `BedrockConverseRequest`
     // are the AWS product and its wire shapes, and are not drift.
-    let names: Vec<(String, String)> = cfg
-        .retired_names
-        .iter()
-        .map(|n| (n.clone(), n.clone()))
-        .collect();
+    let names: Vec<(String, String)> = cfg.retired_names.iter().map(|n| (n.clone(), n.clone())).collect();
     for rel in walk(root, root)? {
         if cfg.allow.contains(&rel) {
             continue;
@@ -331,7 +351,9 @@ fn check_retired_names(root: &Path, cfg: &DriftConfig, out: &mut Vec<Finding>) -
         if OUTPUT_FILES.iter().any(|o| rel == *o) {
             continue;
         }
-        let Some(ext) = Path::new(&rel).extension().and_then(|e| e.to_str()) else { continue };
+        let Some(ext) = Path::new(&rel).extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
         if !TEXT_EXTS.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
             continue;
         }
@@ -372,7 +394,9 @@ fn check_vendored_crates(root: &Path, cfg: &DriftConfig, out: &mut Vec<Finding>)
             continue;
         }
         let text = read_to_string(&root.join(&rel))?;
-        let Ok(value) = text.parse::<toml::Value>() else { continue };
+        let Ok(value) = text.parse::<toml::Value>() else {
+            continue;
+        };
         let Some(name) = value
             .get("package")
             .and_then(|p| p.get("name"))
@@ -383,7 +407,10 @@ fn check_vendored_crates(root: &Path, cfg: &DriftConfig, out: &mut Vec<Finding>)
         if cfg.published_crates.contains(name) {
             // Two ways this is not a copy: it is the root package, or it is the
             // repository's own crate (caretaker/caretaker, guardfold/guardfold).
-            let is_root = Path::new(&rel).parent().map(|p| p.as_os_str().is_empty()).unwrap_or(false);
+            let is_root = Path::new(&rel)
+                .parent()
+                .map(|p| p.as_os_str().is_empty())
+                .unwrap_or(false);
             let is_own_crate = name.eq_ignore_ascii_case(&cfg.repo_name);
             let exempt = cfg.allow.contains(&rel);
             if !is_root && !is_own_crate && !exempt {
@@ -410,11 +437,15 @@ fn check_escaping_path_deps(root: &Path, out: &mut Vec<Finding>) -> Result<(), D
             continue;
         }
         let text = read_to_string(&root.join(&rel))?;
-        let Ok(value) = text.parse::<toml::Value>() else { continue };
+        let Ok(value) = text.parse::<toml::Value>() else {
+            continue;
+        };
         let dir = Path::new(&rel).parent().unwrap_or(Path::new("")).to_path_buf();
         for table in dep_tables(&value) {
             for (dep, spec) in table {
-                let Some(p) = spec.get("path").and_then(|p| p.as_str()) else { continue };
+                let Some(p) = spec.get("path").and_then(|p| p.as_str()) else {
+                    continue;
+                };
                 if escapes(&dir, p) {
                     let needle = format!("\"{p}\"");
                     let line = text.lines().position(|l| l.contains(&needle)).map(|i| i + 1);
@@ -466,7 +497,9 @@ fn escapes(manifest_dir: &Path, path: &str) -> bool {
 
 /// `DRIFT006`: the root is a repository, not a worktree.
 fn check_root_hygiene(root: &Path, out: &mut Vec<Finding>) -> Result<(), DriftError> {
-    let Ok(entries) = std::fs::read_dir(root) else { return Ok(()) };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Ok(());
+    };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if !entry.path().is_file() {
@@ -501,7 +534,9 @@ fn check_root_hygiene(root: &Path, out: &mut Vec<Finding>) -> Result<(), DriftEr
 }
 
 fn looks_like_ci(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
     text.contains("runs-on:") || text.contains("jobs:")
 }
 
@@ -530,9 +565,15 @@ fn walk(root: &Path, dir: &Path) -> Result<Vec<String>, DriftError> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(cur) = stack.pop() {
-        let entries = std::fs::read_dir(&cur).map_err(|source| DriftError::Io { path: cur.clone(), source })?;
+        let entries = std::fs::read_dir(&cur).map_err(|source| DriftError::Io {
+            path: cur.clone(),
+            source,
+        })?;
         for entry in entries {
-            let entry = entry.map_err(|source| DriftError::Io { path: cur.clone(), source })?;
+            let entry = entry.map_err(|source| DriftError::Io {
+                path: cur.clone(),
+                source,
+            })?;
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if path.is_dir() {
@@ -549,7 +590,10 @@ fn walk(root: &Path, dir: &Path) -> Result<Vec<String>, DriftError> {
 }
 
 fn read_to_string(path: &Path) -> Result<String, DriftError> {
-    std::fs::read_to_string(path).map_err(|source| DriftError::Io { path: path.to_path_buf(), source })
+    std::fs::read_to_string(path).map_err(|source| DriftError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 /// Read `drift-allow.txt` if present: one repository-relative path per line,

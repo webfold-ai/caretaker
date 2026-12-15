@@ -17,20 +17,29 @@ use caretaker_domain::{
     identifier::{ChangeId, RepositoryId},
     queue::MergeMethod,
 };
-use caretaker_merge::candidate::{
-    CandidateEngine, CandidateError, CandidateRequest, CandidateState,
-};
+use caretaker_merge::candidate::{CandidateEngine, CandidateError, CandidateRequest, CandidateState};
 use caretaker_merge::RepositoryQueue;
 use tempfile::TempDir;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .current_dir(dir)
         .output()
         .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
 }
 
@@ -92,7 +101,10 @@ fn snapshot(dir: &Path) -> BTreeMap<String, String> {
             } else {
                 let mut h = DefaultHasher::new();
                 std::fs::read(&path).unwrap().hash(&mut h);
-                out.insert(path.strip_prefix(root).unwrap().display().to_string(), format!("{:x}", h.finish()));
+                out.insert(
+                    path.strip_prefix(root).unwrap().display().to_string(),
+                    format!("{:x}", h.finish()),
+                );
             }
         }
     }
@@ -100,7 +112,10 @@ fn snapshot(dir: &Path) -> BTreeMap<String, String> {
     walk(dir, dir, &mut out);
     // `git status` may refresh the index once; read it twice and keep the second.
     git(dir, &["status", "--porcelain=v2", "--branch", "-uall"]);
-    out.insert("<status>".into(), git(dir, &["status", "--porcelain=v2", "--branch", "-uall"]));
+    out.insert(
+        "<status>".into(),
+        git(dir, &["status", "--porcelain=v2", "--branch", "-uall"]),
+    );
     out.insert("<HEAD>".into(), git(dir, &["rev-parse", "HEAD"]));
     out.insert("<branch>".into(), git(dir, &["symbolic-ref", "HEAD"]));
     out.insert("<refs>".into(), git(dir, &["for-each-ref"]));
@@ -137,27 +152,56 @@ async fn every_method_builds_in_a_worktree_outside_the_checkout_and_leaves_it_un
     let f = fixture(false);
     let cands = tempfile::tempdir().unwrap();
     let before = snapshot(f.work.path());
-    for method in [MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase, MergeMethod::FastForward] {
+    for method in [
+        MergeMethod::Merge,
+        MergeMethod::Squash,
+        MergeMethod::Rebase,
+        MergeMethod::FastForward,
+    ] {
         let out = engine(cands.path())
             .prepare_candidate(request(f.work.path(), &f, method))
             .await
             .unwrap_or_else(|e| panic!("{method:?}: {e}"));
-        assert_eq!(out.candidate.state, CandidateState::Built, "{method:?}: {}", out.stderr);
+        assert_eq!(
+            out.candidate.state,
+            CandidateState::Built,
+            "{method:?}: {}",
+            out.stderr
+        );
 
         // Outside the checkout, and a worktree of its own.
         let wt = canon(&out.worktree);
-        assert!(!wt.starts_with(canon(f.work.path())), "{method:?}: {wt:?} is inside the checkout");
-        assert!(wt.starts_with(canon(cands.path())), "{method:?}: {wt:?} is not under the candidates root");
+        assert!(
+            !wt.starts_with(canon(f.work.path())),
+            "{method:?}: {wt:?} is inside the checkout"
+        );
+        assert!(
+            wt.starts_with(canon(cands.path())),
+            "{method:?}: {wt:?} is not under the candidates root"
+        );
         assert_eq!(canon(Path::new(&git(&wt, &["rev-parse", "--show-toplevel"]))), wt);
         // It really holds the merged change: b.txt exists there, and its HEAD is the candidate.
         assert!(wt.join("b.txt").is_file(), "{method:?}: change not in candidate");
-        assert_eq!(git(&wt, &["rev-parse", "HEAD"]), out.candidate.candidate_sha.clone().unwrap());
+        assert_eq!(
+            git(&wt, &["rev-parse", "HEAD"]),
+            out.candidate.candidate_sha.clone().unwrap()
+        );
 
         // The parent: same branch, same HEAD, byte-identical status and files.
-        assert_eq!(snapshot(f.work.path()), before, "{method:?} changed the parent checkout");
+        assert_eq!(
+            snapshot(f.work.path()),
+            before,
+            "{method:?} changed the parent checkout"
+        );
         assert_eq!(git(f.work.path(), &["rev-parse", "HEAD"]), f.target);
-        assert!(!f.work.path().join("b.txt").exists(), "{method:?}: the change leaked into the parent tree");
-        assert!(!f.work.path().join(".caretaker").exists(), "{method:?}: wrote .caretaker into the parent");
+        assert!(
+            !f.work.path().join("b.txt").exists(),
+            "{method:?}: the change leaked into the parent tree"
+        );
+        assert!(
+            !f.work.path().join(".caretaker").exists(),
+            "{method:?}: wrote .caretaker into the parent"
+        );
         // git knows it as a linked worktree of the parent.
         assert!(git(f.work.path(), &["worktree", "list", "--porcelain"]).contains(wt.to_str().unwrap()));
     }
@@ -187,7 +231,10 @@ async fn a_repo_root_inside_a_checkout_is_refused_with_the_parent_untouched() {
         .prepare_candidate(request(&f.work.path().join("sub"), &f, MergeMethod::Merge))
         .await
         .unwrap_err();
-    assert!(matches!(err, CandidateError::RepoRootNotToplevel { .. }), "{err:?}");
+    assert!(
+        matches!(err, CandidateError::RepoRootNotToplevel { .. }),
+        "{err:?}"
+    );
     assert_eq!(snapshot(f.work.path()), before);
     assert!(is_empty_dir(cands.path()), "a refusal must create nothing");
 }
@@ -219,8 +266,14 @@ async fn a_candidates_root_inside_the_checkout_is_refused_and_not_created() {
         .prepare_candidate(request(f.work.path(), &f, MergeMethod::Merge))
         .await
         .unwrap_err();
-    assert!(matches!(err, CandidateError::CandidateDirInsideCheckout { .. }), "{err:?}");
-    assert!(!f.work.path().join(".caretaker").exists(), "the refusal created the directory it refused");
+    assert!(
+        matches!(err, CandidateError::CandidateDirInsideCheckout { .. }),
+        "{err:?}"
+    );
+    assert!(
+        !f.work.path().join(".caretaker").exists(),
+        "the refusal created the directory it refused"
+    );
     assert_eq!(snapshot(f.work.path()), before);
 }
 
@@ -232,7 +285,10 @@ async fn a_candidates_root_inside_some_other_checkout_is_refused() {
         .prepare_candidate(request(f.work.path(), &f, MergeMethod::Merge))
         .await
         .unwrap_err();
-    assert!(matches!(err, CandidateError::CandidateDirInsideCheckout { .. }), "{err:?}");
+    assert!(
+        matches!(err, CandidateError::CandidateDirInsideCheckout { .. }),
+        "{err:?}"
+    );
     assert!(!other.work.path().join("cands").exists());
 }
 
@@ -247,7 +303,10 @@ async fn a_symlink_into_the_checkout_does_not_launder_the_candidates_root() {
         .prepare_candidate(request(f.work.path(), &f, MergeMethod::Merge))
         .await
         .unwrap_err();
-    assert!(matches!(err, CandidateError::CandidateDirInsideCheckout { .. }), "{err:?}");
+    assert!(
+        matches!(err, CandidateError::CandidateDirInsideCheckout { .. }),
+        "{err:?}"
+    );
     assert_eq!(snapshot(f.work.path()), before);
 }
 
@@ -260,7 +319,10 @@ async fn a_directory_already_at_the_candidate_path_that_is_not_our_worktree_is_r
         .await
         .unwrap();
     // Put somebody's directory where the candidate would go.
-    git(f.work.path(), &["worktree", "remove", "--force", first.worktree.to_str().unwrap()]);
+    git(
+        f.work.path(),
+        &["worktree", "remove", "--force", first.worktree.to_str().unwrap()],
+    );
     std::fs::create_dir_all(&first.worktree).unwrap();
     put(&first.worktree, "precious.txt", "not ours\n");
     let err = engine(cands.path())
@@ -268,5 +330,8 @@ async fn a_directory_already_at_the_candidate_path_that_is_not_our_worktree_is_r
         .await
         .unwrap_err();
     assert!(matches!(err, CandidateError::IsolationNotProven(_)), "{err:?}");
-    assert!(first.worktree.join("precious.txt").is_file(), "the refusal deleted a directory it does not own");
+    assert!(
+        first.worktree.join("precious.txt").is_file(),
+        "the refusal deleted a directory it does not own"
+    );
 }
