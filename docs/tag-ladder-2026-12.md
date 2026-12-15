@@ -1,8 +1,8 @@
-# The 2026-12 tag ladder (rounds 1-5)
+# The 2026-12 tag ladder (rounds 1-6)
 
 The rule in [git-pins.md](git-pins.md) - a repository that releases is consumed by `tag = "vX.Y.Z"`,
 never by a `rev` - was applied to the fleet's crates bottom-up in December 2026 (Orca item 426).
-Twenty-four releases are recorded below (5 + 5 + 7 + 6 + 1 rows). Every one was cut with
+Twenty-five releases are recorded below (5 + 5 + 7 + 6 + 1 + 1 rows). Every one was cut with
 `caretakers-bump`: `plan` recorded, `apply --no-sign` (the owner's ruling: unsigned annotated tags
 until a signing key exists; the evidence key is generated per bump and not kept, so each receipt
 says it cannot be verified), gated in a fresh build container before the push (`cargo build
@@ -61,12 +61,23 @@ the previous tag v0.2.2; the release commit is the tree the tag points to.
 |---|---|---|---|---|---|---|---|
 | iotadb | 0.2.2 | **0.3.0** | v0.3.0 (e15d6a33) | build rc 0; lib 1,488 / 0 / 9; `search_authorization` 0 / 3 (red by design); kleis 167 / 0 over 7 result lines; `cargo test --workspace` 2,159 / 9 / 36 over 169 result lines | build rc 0; lib 1,491 / 0 / 9; `search_authorization` 0 / 3 (the same three); kleis 170 / 0; `cargo test --workspace` 2,166 / 7 / 36 over 169 result lines (base's failing set less the two iotadb-server tests that pass here) | build rc 0; lib 1,491 / 0 / 9; `search_authorization` 0 / 3; kleis 170 / 0; `iotadb-codeindex` 13 / 0 | servelet rev 098a594 -> v0.1.1 (the checked-`HeaderValue` migration) and six application dependencies dropped (the dependency reduction merged as iotadb PR #44); one alignment commit, `codeindex`'s `iotadb` requirement `0.2.0` -> `0.3.0`, travelling with the release; the plan read `bump: none` and the unforced apply refused (below), so the minor was forced through the tool's own recorded path |
 
+## Round 6
+
+cast, released after item 563's bound merged into its main. The gates ran on the build box (never
+the workstation); "main before the release" is cast's main ac13d0b and the release commit is the
+tree the tag points to. The tag is annotated and unsigned - the ladder's owner ruling until a
+signing key exists.
+
+| repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
+|---|---|---|---|---|---|---|
+| cast | 0.1.0 (tag v0.1.1 existed, never bumped) | **0.2.0** | v0.2.0 (a998d227 -> fa2f9e75c3ef663f8246ceb7219328f5b0588bde = main fa2f9e7) | build ok; lib 225 / 0 / 4 | build ok; lib 225 / 0 / 4; doc-tests 2 / 5, identical at the base a4df964 (the pre-existing `castfold` / `crate::model` references) | cut with caretakers-bump: `plan` read 0.1.0 -> 0.2.0 (minor, 3 commits; the `test(linear):` squash adds no bump) and the apply was `--no-sign` - the annotated tag unsigned per the owner's ladder word; `linear::tests::merge_is_exact` now asserts the measured bound route (fold state 1e-12 relative, solved map 1e-4, recorded in the test with its reason) after PR #6 merged ac13d0b9; main and the tag pushed in one session (Orca item 563) |
+
 ## Refusals, verbatim
 
 - Round 1, transport: `bump failed at step refresh Cargo.lock: rewrite error: cargo update: cargo update failed for transport 0.2.0` - the workspace members did not share one version; fixed in round 2 by one workspace version, then released.
 - Round 2, wirefold (resolved in the same round): `candidate versions found which didn't match: 0.2.0 ... required by package wirefold_facet v0.1.0 ... cargo update failed for wirefold 0.2.0`.
 - Round 3, transport: `error: failed to get `saga-pipeline` as a dependency of package `edge-lb v0.5.0`` / `Caused by: failed to acquire username/password from local configuration` - a private git dependency over HTTPS; resolved in round 4 without any credential in the container by fetching git dependencies over SSH through a forwarded agent (a git `insteadOf` rewrite plus cargo's `git-fetch-with-cli`; the manifest and the lock are unchanged by it).
-- Round 3 and round 4, cast: `merged solve must match the union solve: 0.051504863891750574 vs 0.05149996839463711` (`linear::tests::merge_is_exact`, tolerance 1e-6). Round 4 measured the base: at cast's main with no bump the test fails three of three times with exactly those values, so it is cast's own test (float summation order between the merged shards and the union fold), not the bump's. The rung stays skipped.
+- Round 3 and round 4, cast (resolved in round 6 - v0.2.0 released): `merged solve must match the union solve: 0.051504863891750574 vs 0.05149996839463711` (`linear::tests::merge_is_exact`, tolerance 1e-6). Round 4 measured the base: at cast's main with no bump the test fails three of three times with exactly those values, so it is cast's own test (float summation order between the merged shards and the union fold), not the bump's. The rung stayed skipped until round 6.
 - Round 4, iotadb (the servelet move): `error[E0277]: the trait bound `servelet_core::HeaderValue: From<&str>` is not satisfied` (and `From<std::string::String>`), 58 errors from `src/s3.rs:298` on: `error: could not compile `iotadb` (lib) due to 58 previous errors`. servelet v0.1.1 constructs `HeaderValue` through its checked constructor only; moving iotadb's servelet pins is a source migration, and another change (the dependency reduction in progress on iotadb) was active on that source, so the move was not forced. iotadb's servelet pins stayed at rev 098a594 in round 4.
 - Round 5, iotadb (the plan): `Error: no bumps in plan — nothing to do`. The only commit since v0.2.2 was the squash merge of PR #44, whose subject `iotadb: drop six application dependencies and the duplicated mechanisms behind them` uses the repository's own prefix where the planner reads a conventional type; an unknown type is a chore, so `plan` printed `bump: none` and `next version: 0.2.2`. The change is breaking in 0.x (`MemCube::new` takes the injected redactor, the RRSI checks moved to `rrsi::contract`, six dependencies removed), so the coordinator forced the minor through the tool's own recorded path - `apply --no-sign --force minor --reason …`, the reason written into the release commit body - on the owner's ladder order (e14305). Not a hand-cut tag.
 - Round 5, iotadb (the lock refresh, resolved in the same session): `error: failed to select a version for the requirement `iotadb = "^0.2.0"` / candidate versions found which didn't match: 0.3.0 / [...] / required by package `iotadb-codeindex v0.1.0 [...]`` - the two elided fragments carry only a build-checkout path - `Error: bump failed at step `refresh Cargo.lock`: rewrite error: cargo update: cargo update failed: cargo update failed for iotadb 0.3.0; restored Cargo.toml byte-identically`. The workspace member `codeindex` was the one member that required the root crate with a version range (`"0.2.0"`, a caret); every patch release satisfied it, a minor cannot. Resolved by one alignment commit (`codeindex`'s requirement to `0.3.0`) made in the same session as the release and never pushed alone - the shape of round 1's transport refusal.
@@ -88,8 +99,6 @@ No first-party crate has more than one source id in the default graph or in the 
   (iotadb rev 0a773cb5), `roadrunner/crates/lease-client-iotadb/Cargo.toml` (iotadb rev 0a773cb5,
   a dev-dependency) and `roadrunner/crates/cargo-remote/Cargo.toml` (wirefold rev 28d87579) -
   round 6, in this repository.
-- cast: its `linear::tests::merge_is_exact` fails at its own main; the rung is cast's to fix before
-  it is released (Orca item 563, in flight).
 - Fifteen other repositories pin iotadb or one of its members by revision on their default branches
   (the consumers scan), a bump in any of them being that repository's own change, not this ladder's:
   - the root crate: omnigenous (its root `Cargo.toml` and its training-pipeline member crate's
