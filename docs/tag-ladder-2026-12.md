@@ -92,7 +92,8 @@ No first-party crate has more than one source id in the default graph or in the 
   it is released (Orca item 563, in flight).
 - Fifteen other repositories pin iotadb or one of its members by revision on their default branches
   (the consumers scan), a bump in any of them being that repository's own change, not this ladder's:
-  - the root crate: omnigenous (`Cargo.toml`, `webtrainer-pipeline/Cargo.toml`), nexus, memorybench,
+  - the root crate: omnigenous (its root `Cargo.toml` and its training-pipeline member crate's
+    manifest), nexus, memorybench,
     peregrine-harness, inventoryfold, lexigraph-docs (`lexigraph-docs-cli`), domain-ontologies,
     web-search-bench (two lane engines), agent-evals (`memoryfold`, iotadb's earlier name);
   - `kleis`: memorybench, peregrine-harness, peregrine-agent-api (`service`), webfold-saas-api,
