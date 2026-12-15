@@ -45,8 +45,8 @@ pub const ENV_KEY_FILE: &str = "IOTADB_KEY_FILE";
 
 /// Read an iotaDB key from `path`: the file's trimmed content, which must not be empty. The key is never echoed.
 pub fn read_key_file(path: &str) -> Result<String, String> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| format!("{ENV_KEY_FILE}: cannot read {path}: {e}"))?;
+    let raw =
+        std::fs::read_to_string(path).map_err(|e| format!("{ENV_KEY_FILE}: cannot read {path}: {e}"))?;
     let key = raw.trim();
     if key.is_empty() {
         return Err(format!("{ENV_KEY_FILE}: {path} is empty"));

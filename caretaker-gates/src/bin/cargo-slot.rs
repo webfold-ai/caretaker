@@ -23,8 +23,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use caretaker_gates::build_slot::{
-    churn_kb_s, describe, evaluate, parse_df_avail_mb, parse_meminfo, parse_vmstat, Readings,
-    SlotError, Thresholds, EXIT_NOT_STARTED, LOCK_PATH,
+    churn_kb_s, describe, evaluate, parse_df_avail_mb, parse_meminfo, parse_vmstat, Readings, SlotError,
+    Thresholds, EXIT_NOT_STARTED, LOCK_PATH,
 };
 
 const POLL: Duration = Duration::from_secs(30);
@@ -168,8 +168,14 @@ fn run() -> Result<u8, String> {
     let status = Command::new("systemd-run")
         .args(["--user", "--scope", "--quiet"])
         .args([
-            "-p", "MemoryMax=3500M", "-p", "MemoryHigh=3000M", "-p", "MemorySwapMax=256M",
-            "-p", "CPUWeight=20",
+            "-p",
+            "MemoryMax=3500M",
+            "-p",
+            "MemoryHigh=3000M",
+            "-p",
+            "MemorySwapMax=256M",
+            "-p",
+            "CPUWeight=20",
         ])
         .args(["nice", "-n", "15", "timeout", "-k", "30", "5400"])
         .arg(cargo_path())

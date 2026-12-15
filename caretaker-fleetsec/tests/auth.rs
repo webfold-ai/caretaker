@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use caretaker_fleetsec::{RespStore, Store, StoreError};
 
 fn dir(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("fleetsec-auth-{name}-{}", std::process::id()));
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("fleetsec-auth-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -69,8 +70,13 @@ fn noauth_is_auth_required_wrongpass_is_auth_rejected_and_neither_echoes_the_key
     assert!(matches!(err, StoreError::AuthRequired(_)), "{err:?}");
     assert!(err.to_string().contains("IOTADB_KEY_FILE"), "{err}");
 
-    let (addr, _) = scripted(vec![b"-WRONGPASS invalid username-password pair or user is disabled.\r\n"]);
-    let err = RespStore::new(addr).with_key("tc_secret_value").get("k").unwrap_err();
+    let (addr, _) = scripted(vec![
+        b"-WRONGPASS invalid username-password pair or user is disabled.\r\n",
+    ]);
+    let err = RespStore::new(addr)
+        .with_key("tc_secret_value")
+        .get("k")
+        .unwrap_err();
     assert!(matches!(err, StoreError::AuthRejected(_)), "{err:?}");
     assert!(!err.to_string().contains("tc_secret_value"), "{err}");
     assert!(
@@ -85,8 +91,13 @@ fn a_key_file_is_read_and_a_missing_or_empty_one_fails_every_command_without_con
     let f = d.join("k");
     std::fs::write(&f, "tc_abc\n").unwrap();
     let (addr, seen) = scripted(vec![b"+OK\r\n", b"+OK\r\n"]);
-    RespStore::new(addr).with_key_file(f.to_str().unwrap()).set("a", "b").unwrap();
-    assert!(String::from_utf8(seen.lock().unwrap()[0].clone()).unwrap().contains("tc_abc"));
+    RespStore::new(addr)
+        .with_key_file(f.to_str().unwrap())
+        .set("a", "b")
+        .unwrap();
+    assert!(String::from_utf8(seen.lock().unwrap()[0].clone())
+        .unwrap()
+        .contains("tc_abc"));
 
     // An unreachable address: a config error must win over (and never reach) the network.
     for (name, content) in [("empty", Some("  \n")), ("missing", None)] {
@@ -116,7 +127,11 @@ impl Drop for Server {
 }
 
 fn port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 fn start_real(tag: &str) -> (Server, String) {
@@ -126,10 +141,19 @@ fn start_real(tag: &str) -> (Server, String) {
     std::fs::create_dir_all(d.join("kleis")).unwrap();
     let good = d.join("good.key");
     let out = Command::new(&mint_bin)
-        .args([d.join("kleis").to_str().unwrap(), "acme", "fleetsec", good.to_str().unwrap()])
+        .args([
+            d.join("kleis").to_str().unwrap(),
+            "acme",
+            "fleetsec",
+            good.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "mint: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "mint: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let (http, resp, pg) = (port(), port(), port());
     let child = Command::new(&server_bin)
         .args([http.to_string(), resp.to_string(), pg.to_string()])
@@ -176,7 +200,13 @@ fn against_the_real_server_no_key_fails_loudly_a_wrong_key_is_rejected_and_the_f
     assert_eq!(st.get("fleetsec:probe").unwrap(), Some("v1".to_string()));
     st.rpush("fleetsec:list", "a").unwrap();
     st.rpush("fleetsec:list", "b").unwrap();
-    assert_eq!(st.lrange_all("fleetsec:list").unwrap(), vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(
+        st.lrange_all("fleetsec:list").unwrap(),
+        vec!["a".to_string(), "b".to_string()]
+    );
     st.hset("fleetsec:h", "f", "x").unwrap();
-    assert_eq!(st.hgetall("fleetsec:h").unwrap(), vec![("f".to_string(), "x".to_string())]);
+    assert_eq!(
+        st.hgetall("fleetsec:h").unwrap(),
+        vec![("f".to_string(), "x".to_string())]
+    );
 }

@@ -335,11 +335,22 @@ mod force_rule_tests {
     #[test]
     fn a_forced_bump_needs_a_real_reason_and_a_reason_needs_a_force() {
         assert_eq!(forced_bump_note(None, None), Ok(None));
-        assert_eq!(forced_bump_note(Some("major"), None), Err(ForceError::MissingReason));
-        assert_eq!(forced_bump_note(Some("major"), Some(" \t")), Err(ForceError::BlankReason));
-        assert_eq!(forced_bump_note(None, Some("why")), Err(ForceError::ReasonWithoutForce));
         assert_eq!(
-            forced_bump_note(Some("minor"), Some("  api break  ")).unwrap().as_deref(),
+            forced_bump_note(Some("major"), None),
+            Err(ForceError::MissingReason)
+        );
+        assert_eq!(
+            forced_bump_note(Some("major"), Some(" \t")),
+            Err(ForceError::BlankReason)
+        );
+        assert_eq!(
+            forced_bump_note(None, Some("why")),
+            Err(ForceError::ReasonWithoutForce)
+        );
+        assert_eq!(
+            forced_bump_note(Some("minor"), Some("  api break  "))
+                .unwrap()
+                .as_deref(),
             Some("forced minor bump: api break")
         );
     }

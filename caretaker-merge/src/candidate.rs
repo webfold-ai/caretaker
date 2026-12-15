@@ -275,7 +275,11 @@ impl CandidateEngine {
         .status
         .success();
         let wt = worktree.to_string_lossy().into_owned();
-        let at = if have_target { req.target_sha.as_str() } else { "HEAD" };
+        let at = if have_target {
+            req.target_sha.as_str()
+        } else {
+            "HEAD"
+        };
         let added = run_git(&source, &["worktree", "add", "--detach", &wt, at]).await?;
         if !added.status.success() {
             return Err(CandidateError::Worktree(
@@ -307,11 +311,8 @@ impl CandidateEngine {
         let msg = merge_message(&req.change_id);
         let merge_output = match req.method {
             MergeMethod::Merge => {
-                run_git_as_caretaker(
-                    &worktree,
-                    &["merge", "--no-ff", "-m", &msg, &req.change_head_sha],
-                )
-                .await?
+                run_git_as_caretaker(&worktree, &["merge", "--no-ff", "-m", &msg, &req.change_head_sha])
+                    .await?
             }
             MergeMethod::Squash => {
                 let squashed =
@@ -528,7 +529,13 @@ pub fn default_candidates_root() -> CandidateResult<PathBuf> {
 fn path_safe(s: &str) -> String {
     let t: String = s
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if t.is_empty() {
         "_".to_owned()
@@ -618,9 +625,16 @@ async fn prove_candidate_dir(source: &Path, root: &Path, change_id: &ChangeId) -
     }
     // A leftover candidate from an earlier run is itself a linked worktree; judge where it sits by
     // its parent, and let the caller decide whether it is ours to reuse.
-    let probe = if dir.exists() { dir.parent().unwrap_or(&existing).to_path_buf() } else { existing };
+    let probe = if dir.exists() {
+        dir.parent().unwrap_or(&existing).to_path_buf()
+    } else {
+        existing
+    };
     if let Some(top) = git_toplevel(&probe).await? {
-        return Err(CandidateError::CandidateDirInsideCheckout { dir: resolved, toplevel: top });
+        return Err(CandidateError::CandidateDirInsideCheckout {
+            dir: resolved,
+            toplevel: top,
+        });
     }
     Ok(resolved)
 }
@@ -651,7 +665,11 @@ async fn prove_worktree_isolated(source: &Path, worktree: &Path) -> CandidateRes
     let wt_git = git_dir(wt.clone(), "--absolute-git-dir").await?;
     let src_git = git_dir(source.to_path_buf(), "--absolute-git-dir").await?;
     if wt_git == src_git {
-        return not(format!("{} shares the source's git dir {}", wt.display(), src_git.display()));
+        return not(format!(
+            "{} shares the source's git dir {}",
+            wt.display(),
+            src_git.display()
+        ));
     }
     let wt_common = git_dir(wt.clone(), "--git-common-dir").await?;
     let src_common = git_dir(source.to_path_buf(), "--git-common-dir").await?;

@@ -47,14 +47,12 @@ jobs:
         run: cargo build --release -p caretaker-bump
 
       - name: Compute the owed bump
-        id: plan
         if: steps.skip.outputs.result != 'true'
         run: |
           set -euo pipefail
           ./target/release/caretakers-bump --package caretaker plan \
             --range "$(git describe --tags --abbrev=0 2>/dev/null || echo HEAD~50)..HEAD" \
             --json > plan.json
-          echo "plan=$(cat plan.json)" >> "$GITHUB_OUTPUT"
 
       - name: Enforce
         if: steps.skip.outputs.result != 'true'

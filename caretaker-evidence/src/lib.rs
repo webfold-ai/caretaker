@@ -286,7 +286,9 @@ impl Signer {
     /// The error never echoes the input.
     pub fn from_seed_hex(seed_hex: &str) -> Result<Self, EvidenceError> {
         let bad = || EvidenceError::Internal("signing seed must be 64 hex characters (32 bytes)".to_owned());
-        let bytes = hex_decode(seed_hex.trim()).filter(|b| b.len() == 32).ok_or_else(bad)?;
+        let bytes = hex_decode(seed_hex.trim())
+            .filter(|b| b.len() == 32)
+            .ok_or_else(bad)?;
         let seed = ed25519_compact::Seed::from_slice(&bytes).map_err(|_| bad())?;
         Ok(Self::from_keypair(ed25519_compact::KeyPair::from_seed(seed)))
     }
@@ -315,7 +317,8 @@ impl Signer {
         }
         let text = std::fs::read_to_string(path)
             .map_err(|e| EvidenceError::Internal(format!("signing key file {shown}: {e}")))?;
-        Self::from_seed_hex(&text).map_err(|e| EvidenceError::Internal(format!("signing key file {shown}: {e}")))
+        Self::from_seed_hex(&text)
+            .map_err(|e| EvidenceError::Internal(format!("signing key file {shown}: {e}")))
     }
 
     /// Sign an event. The signature is computed over the canonical
@@ -1224,12 +1227,27 @@ mod tests {
         let path = dir.path().join("seed");
         // Garbage content: if the file were read the error would be about the seed, not the mode.
         std::fs::write(&path, "garbage that is not a seed").unwrap();
-        for (mode, shown) in [(0o644, "0644"), (0o640, "0640"), (0o604, "0604"), (0o660, "0660"), (0o666, "0666")] {
+        for (mode, shown) in [
+            (0o644, "0644"),
+            (0o640, "0640"),
+            (0o604, "0604"),
+            (0o660, "0660"),
+            (0o666, "0666"),
+        ] {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
             let err = Signer::from_seed_file(&path).unwrap_err().to_string();
-            assert!(err.contains(shown) && err.contains("group or other"), "{shown}: {err}");
-            assert!(!err.contains("64 hex"), "{shown}: the file must be refused before it is read: {err}");
-            assert!(!err.contains("garbage"), "{shown}: the error must not echo the file: {err}");
+            assert!(
+                err.contains(shown) && err.contains("group or other"),
+                "{shown}: {err}"
+            );
+            assert!(
+                !err.contains("64 hex"),
+                "{shown}: the file must be refused before it is read: {err}"
+            );
+            assert!(
+                !err.contains("garbage"),
+                "{shown}: the error must not echo the file: {err}"
+            );
         }
     }
 
