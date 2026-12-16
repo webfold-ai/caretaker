@@ -72,8 +72,8 @@ Read-only instruments, in the order that finds a swarm fastest:
 | Instrument | Command | What it shows |
 |---|---|---|
 | automation list | `orca automations list --json` | every automation, `enabled`, `nextRunAt`, `runsIn`, owner (drill-measured) |
-| one automation | `orca automations show <id> --json` | its full definition, for saving before a removal (drill-measured) |
-| run history | `orca automations runs <id>` | how often it fired and what it started |
+| one automation | `orca automations show <id> --json` | its full definition, for saving before a removal (read-only; verified by a call, not part of the recorded drill) |
+| run history | `orca automations runs --id <automation-id>` | how often it fired and what it started (the id is a flag here, not a positional argument) |
 | work list | `orca bot work list --json` | dispatches per item; `state` is a label, not liveness |
 | lane liveness | `orca orchestration worker-read --dispatch <ctx_...> --limit 5 --json` | real activity and last observation (verified read-only on a live dispatch) |
 | item event stream | `orca bot item show <n>`, `orca bot item list --all --json` | who flipped what status and when |
@@ -157,7 +157,7 @@ A stop is not done until the effect is read back:
   `stop_unknown` and still have stopped it - read, do not repeat blindly;
 - ruleset: `gh api repos/<owner>/<repo>/rulesets/<id>` shows the original
   approval count and every rule type in order;
-- the **effect**, not just the command: `orca automations runs <id>` shows no
+- the **effect**, not just the command: `orca automations runs --id <automation-id>` shows no
   new runs, no new mail arrives, no new PRs or merges appear under the shared
   identity (`gh search prs --owner <org> --merged --merged-at ">=<time>"`).
 
@@ -210,7 +210,7 @@ outcome, and do not re-run unchanged checks to generate activity.
 The fleetsec kill-switch is the caretaker-side control and is described in
 [fleet-security-design](../fleet-security-design.md). At current main the
 owner authority is a public confirmation phrase
-(`caretaker-fleetsec/src/killswitch.rs:99`), engage is `:238` and release is
+(`caretaker-fleetsec/src/killswitch.rs:100`), engage is `:238` and release is
 `:244`; the switch has no atomic restore contract. This runbook does not
 authorize operating that switch on production: the Orca-side stops above are
 the incident path the drill measured. A production deny, revoke or restore is

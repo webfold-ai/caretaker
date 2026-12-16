@@ -19,7 +19,7 @@ evidence. Authentication and permission are separate: a caller-provided
 principal enum, name, tenant selector, inventory record or confirmation text is
 proof of neither.
 
-`caretaker-policy::CedarStubAuthorizer` (`caretaker-policy/src/authorize.rs:51`)
+`caretaker-policy::CedarStubAuthorizer` (`caretaker-policy/src/authorize.rs:56`)
 is an explicit `(Principal, Action)` allowlist, **not a Cedar interpreter and
 not a credential verifier**:
 
@@ -32,7 +32,7 @@ not a credential verifier**:
 | `agent-proposer` | OpenOrUpdateChange, Comment, ProposeBaseline | not Merge or baseline Accept/Reject; draft-only behaviour is not enforced by this allowlist |
 
 Unlisted pairs deny and unknown principals return an error
-(`authorize.rs:184`). The five allowlists are not disjoint: `Reopen` is granted
+(`authorize.rs:209`). The five allowlists are not disjoint: `Reopen` is granted
 to both `forge-status-writer` (`:86`) and `merge-queue-controller` (`:101`).
 
 A Tier-0 repository deny-list can block Merge (`authorize.rs:156-166`), but
@@ -151,16 +151,19 @@ allowlisted metadata, never by copying raw logs.
 
 ## Fleet containment: source safety is not scoped permission
 
-`caretaker-fleetsec`'s consumer denies unknown, absent, malformed, unreadable,
-auth-refused or stale release state (`caretaker-fleetsec/src/consumer.rs:111`);
-a legacy error policy cannot relax that. The 300-second transition timestamp
-floor is not authenticated freshness. Client hooks are bypassable through
-`no-verify` or direct provider/SSH calls. The global canary registry has no
-native tenant/worker permission binding, and the RESP/file-reference possession
-is not owner or worker authorization. The current switch has public-text
-`OwnerAuthority` (`killswitch.rs:99`), non-atomic engage/release
-(`:238,:244`) and no native restore contract; production engage/release is
-unsupported by the [runbook](sre/swarm-incident-runbook.md).
+`caretaker-fleetsec`'s consumer denies unknown, absent, malformed, auth-refused
+or stale release state by default (`caretaker-fleetsec/src/consumer.rs:114`), but
+the caller chooses the error policy: `consumer::check` with `OnError::Allow`
+(what `box-run` uses) lets an unreadable store proceed when no engaged state is
+cached, and `caretaker-fleetsec/tests/consumers.rs:24` is named for exactly
+that. `killswitch::gate` is the fail-safe deny; it is not the consumer. Client
+hooks are bypassable through `no-verify` or direct provider/SSH calls. The
+global canary registry has no native tenant/worker permission binding, and
+RESP/file-reference possession is not owner or worker authorization. The
+current switch has public-text `OwnerAuthority` (`killswitch.rs:100`),
+non-atomic engage/release (`:238,:244`) and no native restore contract;
+production engage/release is unsupported by the
+[runbook](sre/swarm-incident-runbook.md).
 
 ## Required floors, exceptions and release authority
 

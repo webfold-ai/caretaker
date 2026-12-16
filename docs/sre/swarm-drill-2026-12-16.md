@@ -18,7 +18,7 @@ is a drill of the Orca automation-removal path, not of production containment.
 
 ## Measured sequence
 
-Detection is a real diff against a baseline taken 30 seconds earlier, not a
+Detection is a real diff against a baseline taken 266 ms earlier, not a
 lookup of the known id:
 
 1. `orca automations list --json > baseline.json`
