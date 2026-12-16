@@ -76,11 +76,10 @@ pub enum CryptoBuild {
 
 /// The module this build links. The one source of truth for "is this a FIPS
 /// build", so callers in other crates cannot disagree with the linked module.
-pub const CRYPTO_BUILD: CryptoBuild = if cfg!(feature = "fips") {
-    CryptoBuild::Fips
-} else {
-    CryptoBuild::NonFips
-};
+///
+/// There is no `fips` feature: the owner's ruling (e15328, 2026-12-15) is
+/// aws-lc-rs for PQ encryption, and `Freighter's default is non-fips`.
+pub const CRYPTO_BUILD: CryptoBuild = CryptoBuild::NonFips;
 
 /// The AWS-LC-FIPS module version this build corresponds to, such as `4`.
 ///
@@ -163,7 +162,7 @@ pub use spec::{
     RegistryAuthority, RepositoryName, Tag,
 };
 
-#[cfg(all(test, not(feature = "fips")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

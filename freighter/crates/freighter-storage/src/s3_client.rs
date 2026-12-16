@@ -50,7 +50,7 @@ impl S3StorageProvider {
         secret_key: &str,
     ) -> Self {
         let config = Config::builder()
-            .behavior_version(BehaviorVersion::v2026_01_12())
+            .behavior_version(BehaviorVersion::v2026_12_14())
             .region(Region::new(region.to_string()))
             .endpoint_url(endpoint_url)
             .credentials_provider(Credentials::from_keys(access_key, secret_key, None))
