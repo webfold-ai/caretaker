@@ -78,4 +78,6 @@ allow-git = [
     "https://github.com/webfold-ai/servelet",
     "https://github.com/webfold-ai/statfold",
     "https://github.com/webfold-ai/terredactal",
+    "https://github.com/webfold-ai/autofold",
+    "https://github.com/webfold-ai/boost",
 ]

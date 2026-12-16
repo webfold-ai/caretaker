@@ -10,9 +10,10 @@ publish = false
 name = "ocync_distribution"
 
 [features]
-# Upstream defaults to fips (aws-lc-fips-sys needs a Go toolchain). Freighter's default is non-fips; fips stays selectable.
+# Upstream defaults to fips (aws-lc-fips-sys needs a Go toolchain). Freighter's default is non-fips,
+# and the owner's ruling (e15328, 2026-12-15) is aws-lc-rs for PQ encryption: there is no fips feature
+# here, so `--all-features` can never select aws-lc-fips-sys (bindgen, and its OpenSSL licence files).
 default = ["non-fips"]
-fips = ["aws-lc-rs/fips", "rustls/fips"]
 non-fips = ["aws-lc-rs/aws-lc-sys"]
 
 [dependencies]
