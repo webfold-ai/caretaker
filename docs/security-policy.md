@@ -1,157 +1,190 @@
-# Security policy
+# Security policy: required floor and current enforcement
 
-`caretaker` is a fleet-wide maintenance bot that holds credentials, opens
-PRs, posts reviews, rebases branches, and (in `authoritative` mode) merges
-code into repositories. The blast radius of a misconfiguration is large.
-This document is the floor.
+This page is the security floor, **not a claim that every desired control is
+deployed**. It was reconciled against the code at `origin/main` **89b7de5**
+(`v0.5.0`) on 2026-12-16; each claim below names the code that implements it or
+says plainly that nothing does yet. The companion
+[swarm incident runbook](sre/swarm-incident-runbook.md) covers incident
+response, and [fleet-security-design](fleet-security-design.md) covers the
+canary/kill-switch design and its own gaps.
 
-## Credentials — never one omnipotent token
+Required controls that are not enforced block activation; documenting a gap
+does not waive it.
 
-The daemon runs *several* service principals. Each one has the smallest
-scope that lets it do its job, and there is no overlap.
+## Credentials and authority
 
-| Principal                       | Can do                                                 | Cannot do |
-|---------------------------------|--------------------------------------------------------|-----------|
-| `forge-status-writer`           | post commit statuses, post PR/MR comments              | create branches, open PRs/MRs, push |
-| `merge-queue-controller`        | conditionally execute provider merge API               | open PRs/MRs, push to non-bot branches, sign content |
-| `policy-evaluator`              | read policy bundles, write audit events                | forge write |
-| `security-response-controller`  | open urgent PRs/MRs for security updates               | merge into protected branches |
-| `agent-proposer`                | read, comment, draft (drafts only)                     | create PRs/MRs, push, comment "ready-for-review" |
-| `release-planner`               | read, manage Release PRs                                | push to release branches, publish crates |
-| `release-publisher` (later)     | run `cargo publish` / push tags                        | push to non-release branches, comment on PRs/MRs |
+Required: separate narrowly scoped service identities, no omnipotent bot token,
+no agent merge authority, no secrets in repositories, logs, comments or
+evidence. Authentication and permission are separate: a caller-provided
+principal enum, name, tenant selector, inventory record or confirmation text is
+proof of neither.
 
-Tokens live in the platform's secret store (`/etc/caretaker/secrets.toml`
-— never in `Cargo.toml`, never in the audit log, never in the PR body).
-Each principal's token has its own rotation cadence.
+`caretaker-policy::CedarStubAuthorizer` (`caretaker-policy/src/authorize.rs:56`)
+is an explicit `(Principal, Action)` allowlist, **not a Cedar interpreter and
+not a credential verifier**:
 
-## Cedar authorisation
+| Principal | Allowed actions in the stub | Boundary |
+|---|---|---|
+| `forge-status-writer` | PublishStatus, Comment, Reopen | not branch writes or Merge |
+| `merge-queue-controller` | BuildCandidate, ApproveForMerge, Merge, Rebase, Reopen | permission alone does not establish a tested or reviewed candidate |
+| `policy-evaluator` | ApproveForMerge | not Merge or general forge write |
+| `security-response-controller` | OpenOrUpdateChange, Comment, ApproveForMerge | not Merge anywhere; the stub does not check security-only content or tier |
+| `agent-proposer` | OpenOrUpdateChange, Comment, ProposeBaseline | not Merge or baseline Accept/Reject; draft-only behaviour is not enforced by this allowlist |
 
-Every mutating command — branch create, PR open, comment, status publish,
-rebase, merge, exception grant — passes through a Cedar policy before the
-adapter is invoked. A command that is silently allowed is a bug, not a
-feature.
+Unlisted pairs deny and unknown principals return an error
+(`authorize.rs:209`). The five allowlists are not disjoint: `Reopen` is granted
+to both `forge-status-writer` (`:86`) and `merge-queue-controller` (`:101`).
 
-Default policies enforce:
+A Tier-0 repository deny-list can block Merge (`authorize.rs:156-166`), but
+`caretakerd::load_authorizer()` constructs the authorizer with an empty
+deny-list (`caretakerd/src/main.rs:1771-1783`); its doc comment saying the
+daemon starts on `DenyAllAuthorizer` does not describe the body. Separately,
+`register_forge_adapter` does refuse to start when both strict Tier-0 mode and
+an inventory are configured and a Tier-0 repo maps to credentialed forge paths
+(`main.rs:1875-1935`); a missing inventory or disabled strict mode bypasses that
+check. `AutoMergeEvaluator` applies deny rules first and denies an empty or
+unmatched allow-list (`caretaker-policy/src/automerge.rs:133`). These are real
+protections; none of them is authenticated two-person approval.
 
-- Tier-0 / Tier-1 repos require two-person review for any human-modified
-  file; bots cannot bypass that.
-- `merge-queue-controller` may only merge changes whose `PolicyDecision`
-  is `Allow` or `ExceptionGranted` and whose `EvaluationState` is `Passed`
-  for the current `EvaluationSubject` and whose `ReviewState` is
-  `Satisfied` or `NotRequired`.
-- `security-response-controller` may open PRs/MRs **and** push to bot-owned
-  branches for security-only updates. It cannot merge into protected
-  branches.
-- `agent-proposer` may only set draft state; the `forge-status-writer`
-  promotion to "ready-for-review" requires human approval captured as an
-  `ApprovalGrant` event.
+Release planner/publisher roles are operational requirements, not additional
+allowlist entries demonstrated here. Credential separation, rotation and
+production secret-manager provisioning belong to their own custodians; this page
+does not certify a secret file, HSM, token lifecycle or deployed identity.
 
-Cedar policies are stored in the policy bundle — they are versioned, signed,
-and require two-eyes approval to change.
+## Policy loading, signatures and approval
 
-## Webhooks
+`PolicyBundle::parse_layer` parses TOML (`caretaker-policy/src/lib.rs:251`),
+`stack` deep-merges layers and SHA-256 hashes the effective data (`:292`, merge
+at `:321`), and `PolicyLoader::load_embedded` loads the embedded defaults
+(`:410`), which `caretakerd validate-policy` invokes (`caretakerd/src/main.rs:252`).
 
-- All webhooks are HMAC-signed (or provider-equivalent); the daemon refuses
-  any event without a valid signature.
-- Webhook delivery IDs are deduplicated; duplicates are dropped.
-- Each webhook is replayed by checking the delivery id, the source event
-  type, and the source SHA(s) it claims.
-- Webhook handler retries are idempotent: every command carries an
-  `idempotency_key` derived from `(changeId, headSha, baseSha,
-  policyDigest)` and providers that support `If-Match` honour it; providers
-  that don't are coordinated via the daemon's leader-lock pattern.
+A digest identifies content: **it is not a signature, authenticated provenance
+or two-person approval**. No signer verification or approval quorum exists in
+`caretaker-policy`. Later overlay layers can replace settings such as
+`merge.require_signed_commits` (`lib.rs:384`), and no check protects a mandatory
+tenant floor from local relaxation.
 
-## Network egress
+Required before authoritative activation: authenticated policy provenance,
+reviewed changes with two independent authorized approvals where required,
+immutable revision binding, non-relaxable floor checks, caller authentication
+and a complete action-boundary composition.
 
-| Default allow      | Default deny |
-|--------------------|--------------|
-| forge webhooks     | outbound to anything else |
-| forge REST API     |  |
-| registry index     |  |
-| advisory data      |  |
-| public Cargo / crates.io |  |
-| private Cargo registries (whitelisted per tenant) | |
-| `git ls-remote` over HTTPS for Git-tag-based deps |  |
+## Actual authorization call sites
 
-Sandboxes are read-only source checkouts. The only writes are inside the
-ephemeral worktree.
+- `caretaker-domain::authorize::{is_allowed,evaluate}` (`caretaker-domain/src/authorize.rs:192,236`)
+  call the injected authorizer and emit verdict evidence. `is_allowed` turns
+  errors into false; `evaluate` returns errors and emits a denial. Callers must
+  honour the result; calling `Authorizer::authorize` directly skips these
+  wrappers.
+- `caretaker-merge::CandidateEngine::{authorise,authorise_merge}`
+  (`caretaker-merge/src/candidate.rs:382,425`) gate their actions on
+  `ApproveForMerge` and `Merge`. The default engine is `DenyAll`. The caller
+  must bind a real authenticated service identity, the current subject,
+  evaluation/review state and the actual provider merge to these checks;
+  `authorise` explicitly leaves green evaluation to its caller.
+- `caretaker-forge::qa::QaStatusPublisher::push` (`caretaker-forge/src/qa.rs:193`)
+  checks `ForgeStatusWriter`/`PublishStatus` before publishing and records
+  publication state. The reusable function is not evidence of daemon
+  scheduling or adoption.
+- Baseline decisions use `BaselinePolicy`'s Rust evaluator
+  (`caretaker-policy/src/baseline.rs:70`) mirroring the shipped
+  `baseline.cedar`: humans may Accept/Reject, services never, only
+  `AgentProposer` proposes. `BaselineService` re-checks before the store
+  mutation. The dashboard QA API maps an operator-configured token hash to a
+  `HumanId`; an arbitrary `DecisionActor::Human` passed to a library is not an
+  authentication ceremony.
+- `BaselineGate` (`baseline.rs:133`) is an optional additional governance
+  trait. A gate's Deny/Unavailable tightens denial; no gate means baseline
+  policy alone. Nothing there links Telos (`baseline.rs:13`). There **is** a
+  separate optional Telos review-comment integration (`caretakerd/src/main.rs:448-471,603`,
+  feature `telos-review`) requiring both Telos authorization and Comment
+  permission; it is not baseline governance or universal mutation
+  authorization.
 
-## Secret handling
+There is no demonstrated universal Cedar interception of branch creation,
+rebase, exceptions, provider APIs or arbitrary external commands. Native
+provider credentials, branch protection and server-side policy remain
+essential; client wrappers can be bypassed.
 
-- Webhook secrets, OAuth tokens, registry credentials, signing keys live in
-  `/etc/caretaker/secrets.toml` or the platform's HSM-backed KMS — never
-  in the repository, never in `*.local.toml`, never in the audit log.
-- PR/MR bodies, comments, and status messages pass through a redaction
-  filter that strips bearer tokens, GitHub PATs (`gh*_` prefixes), basic-auth
-  credentials, JWTs, and any string matching `${SECRET_*}`.
-- Logs have a `redact-on-emit` policy: any value matching a known credential
-  shape is replaced with `***` at log-flush time, not at query time.
+## Evidence
 
-## Required policies a repo cannot override
+`caretaker-evidence::Signer` (`caretaker-evidence/src/lib.rs:240`) signs and
+verifies Ed25519 evidence, and `caretakerd::install_evidence_sink`
+(`caretakerd/src/main.rs:2259`) usually generates a startup signer and installs
+JSONL sinks; trust in that key still needs an authenticated registry or
+provenance. Evidence can be disabled with `NullSink`, and a file-open failure
+falls back to stdout. Emission is not a transactional durable append on every
+mutation. A valid event signature is neither owner permission nor a signed
+policy bundle, and it cannot prove that missing events do not exist.
 
-A repo that opts into maintenance may **never** relax:
+## Webhooks and retries
 
-- Blocked registries (configured globally).
-- Required security checks for tier-0/tier-1 repos.
-- The `cargo-deny` ban / source check (configurable content, mandatory
-  presence).
-- Maximum PR/MR concurrency (a tenant-wide cap).
-- Audit retention minimums (one year for `Event` rows).
-- Sign-bot identity on bot-authored commits.
-- Merge authorization via Cedar.
+The `caretakerd::webhook::receive` route (`caretakerd/src/webhook.rs`) performs
+path/rate/delivery-id checks, registered adapter and tenant lookup, adapter
+signature verification (per adapter: Gitea `caretaker-forge-gitea/src/lib.rs:249`,
+GitHub `caretaker-forge-github/src/lib.rs:272`, GitLab
+`caretaker-forge-gitlab/src/lib.rs:265`) and normalization before queue intake.
+A bad signature is unauthorized; absent adapter/tenant and an unavailable queue
+fail explicitly. Delivery IDs are deduplicated by a bounded in-process window
+(`caretakerd/src/threats.rs:40-93`, used at `webhook.rs:129`).
 
-A repo **may** override (configurable):
+Do not overstate replay/idempotency: the GitHub HMAC covers the body, not a
+timestamp, and a captured signed body under a fresh delivery id is accepted by
+the existing negative-path test. There is no generic per-command idempotency
+key or leader-lock scheme for every mutation.
 
-- Grouping preferences.
-- Schedule window / blackout.
-- Reviewer routing.
-- Optional manager enablement (e.g., "enable image manager but ignore Dockerfile changes for paths under `docker/dev/`").
-- Dependency-style preferences (`patch-only`, `minor-blocked-on-tier-2`, …).
-- Approval-grant replay tolerance.
+## Egress, sandboxing and redaction
 
-## Exceptions
+Required egress is an explicit allowlist for approved forge, registry and
+advisory services with tenant scope. No fleet-wide egress firewall exists in
+this repository, and no every-command read-only sandbox is certified by this
+page.
 
-Two kinds:
+Redaction: never publish bearer tokens, signing keys, credentials,
+credential-shaped canaries or raw incident payloads. `redact_token` and
+`redact_bearer` (`caretaker-domain/src/redact.rs:30,51`) and selected custom
+`Debug` implementations are real protections but not a universal payload
+scrubber: `redact_token` exposes a suffix (and all characters of short
+inputs), and `init_tracing` (`caretakerd/src/main.rs:258`) installs a plain fmt
+layer, not a global redact-on-emit policy. Incident evidence is handed over as
+allowlisted metadata, never by copying raw logs.
 
-- **Exception grants** (`PolicyState::ExceptionGranted`). Time-bound, named
-  approver, recorded with reason + ticket id + expiry. Valid only for the
-  specific `EvaluationSubject`.
-- **Ignore rules** (`caretaker-policy`'s `ignores`). Targeted at a package
-  name + version range + reason + expiry. Recorded, auditable.
+## Fleet containment: source safety is not scoped permission
 
-When an exception expires:
+`caretaker-fleetsec`'s consumer denies unknown, absent, malformed, auth-refused
+or stale release state by default (`caretaker-fleetsec/src/consumer.rs:114`), but
+the caller chooses the error policy: `consumer::check` with `OnError::Allow`
+(what `box-run` uses) lets an unreadable store proceed when no engaged state is
+cached, and `caretaker-fleetsec/tests/consumers.rs:24` is named for exactly
+that. `killswitch::gate` is the fail-safe deny; it is not the consumer. Client
+hooks are bypassable through `no-verify` or direct provider/SSH calls. The
+global canary registry has no native tenant/worker permission binding, and
+RESP/file-reference possession is not owner or worker authorization. The
+current switch has public-text `OwnerAuthority` (`killswitch.rs:100`),
+non-atomic engage/release (`:238,:244`) and no native restore contract;
+production engage/release is unsupported by the
+[runbook](sre/swarm-incident-runbook.md).
 
-- The change is invalidated; any pending checks go to `Expired`.
-- The dependency dashboard reports the now-unignored update.
-- A new PR/MR is opened automatically when remediation becomes available.
+## Required floors, exceptions and release authority
 
-## Cedar evaluation path
+Required but not universally implemented by the stub or loader: non-relaxable
+mandatory checks, tier-appropriate independent review, maximum concurrency,
+approved registry/egress scope, retention, signed bot provenance,
+exact-subject merge permission and expiration/revocation handling. Repo
+grouping, schedules, optional managers and reviewer routing may be configurable
+only within those floors.
 
-```text
-command -> policy decision request { principal, action, resource, context }
-        -> Cedar engine
-        -> Allow | Deny
-        -> audit event (decision + reasons)
-        -> adapter invoke (only on Allow)
-```
+Waiver code supports in-memory tenant ignore and exception records with
+expiration evaluation and reaping (`caretaker-policy/src/waiver.rs:120-200`).
+It does not establish authenticated issuance, durable storage, approval quorum
+or a scheduled dashboard/new-PR reaction to expiry. An exception never
+authorizes bypassing missing authority.
 
-The Cedar engine is consulted *before* the adapter; the adapter never sees
-a command that was denied. The audit event captures the decision and the
-context (which rule, what tier, what expiry, which approver).
-
-## Release authority
-
-`release-plz` and `cargo-release` may never race the same repo. The tenant
-policy designates one as primary. The other is a manual fallback that
-requires `caretakerctl release override --reason …` followed by a
-two-eyes approval event.
-
-Registry publishing (`cargo publish`) requires:
-
-- A `release-publisher` principal.
-- A passing `rust-library-release` profile.
-- A green `cargo-deny check`.
-- A SBOM + provenance artifact bound to the same commit SHA.
-- A waiver for the *only* case we publish without all green: emergency
-  security backport, with a `waiver-…` event captured and an automatic
-  post-publish verification window.
+Use one release controller per repository; never race release-plz and
+cargo-release. Publishing requires an authorized scoped identity, current
+checks, reviewed SBOM/provenance and an explicit exception policy where
+applicable. There is no `caretakerctl release override` command today, and no
+universal signed approval-event workflow: the registry guard in
+`caretaker-bump/src/registry.rs:821,885` is the implemented release protection.
+No release or merge authority is granted to agents by this document or by the
+incident runbook.
