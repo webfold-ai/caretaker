@@ -1,9 +1,9 @@
-# The 2026-12 tag ladder (rounds 1-6)
+# The 2026-12 tag ladder (rounds 1-7)
 
 The rule in [git-pins.md](git-pins.md) - a repository that releases is consumed by `tag = "vX.Y.Z"`,
 never by a `rev` - was applied to the fleet's crates bottom-up in December 2026 (Orca item 426).
-Twenty-six releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 rows), with the two consumer
-re-pins round 6 made beside its second release. Every one was cut with
+Twenty-seven releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 rows), with the two consumer
+re-pins round 6 made beside its second release. Rounds 1-6 were each cut with
 `caretakers-bump`: `plan` recorded, `apply --no-sign` (the owner's ruling: unsigned annotated tags
 until a signing key exists; the evidence key is generated per bump and not kept, so each receipt
 says it cannot be verified), gated in a fresh build container before the push (`cargo build
@@ -12,7 +12,10 @@ pushed in one session and read back. A gate that refused stopped its rung; the r
 verbatim and nothing was forced or hand-cut - with one stated exception: round 5's release needed
 the tool's own forced path (the planner read no bump in a history whose one commit carried a
 non-conventional subject), so the coordinator forced the semver-correct minor with the reason
-written into the release commit; its row and refusals say so.
+written into the release commit; its row and refusals say so. Round 7 (apeiron) took the same
+tool's forced path again, with no
+build gate run: the planner read a patch under a `gpu/proof:` prefix it cannot parse, so the minor
+was forced with the reason in the release commit, and a forced bump writes no CHANGELOG section.
 
 ## Rounds 1-3
 
@@ -87,6 +90,17 @@ column the same at the re-pinned head.
 | caretaker (this repository; PR #111, merged as caretaker main 3a99d9db at 20:43:47Z) | iotadb rev 0a773cb5 (two manifests), wirefold rev 28d8757 | **iotadb v0.3.1, wirefold v0.2.1** | v0.3.1 (c6813d71), v0.2.1 (2e453229), consumed | iotadb 1/1/1 (revision), wirefold 3/3/4, apeiron 3/3/4, transport 1/1/2; 24 revision sources, lock 923; check / clippy -D warnings / fmt rc 0; caretaker-ml 11 / 0 / 0 + 7 / 0 / 0; 16 packages 288 / 9 / 3 over 39 result lines (the nine: `executor-oci`'s docker-backed rows, no daemon in the container) | iotadb 1/1/1 (tag), statfold 1/1/1 (tag v0.1.0), servelet x5 at tag v0.1.1; wirefold 3/3/4, apeiron 4/4/5, transport 1/1/2 - the surviving copies enter through the root workspace's `sangsec` revision and telos-policy's own lock (below); 15 revision sources, lock 890; check / clippy / fmt rc 0; caretaker-ml 11 / 0 / 0 + 7 / 0 / 0; 287 / 10 / 3 (the same nine, plus the `executor-microvm` admission flake: two tests of that suite, `live_charges_are_summed_from_the_ledger_and_stop_admission_at_the_budget` and `agent_entries_are_written_and_counted_in_the_ledger`, size a charge from one `MemAvailable` read while `admit` re-reads it (`admission.rs:214`; the assertions at `:587` and `:749`); measured twice - 3 of 18 and 2 of 18 full-suite runs by the writer, 3 of 42 and 0 of 42 by the independent review, base then head - and alone 3 / 3 at both commits) | the three revision pins in `caretaker-ml`, `lease-client-iotadb` (a dev-dependency) and `cargo-remote` to tags; caretaker's own source is untouched and every public signature caretaker calls is unchanged between the revision and the tag, although iotadb changed 13 files under `src/validation/` and `src/resp.rs` on the way (+4,449 / -367; 390 files in the whole tree): of the 22 `pub` item lines of `src/resp.rs` 20 are verbatim and two (`serve`, `pg_serve`) are rustfmt reflows with the same parameters and return type, and under `src/validation` only two `pub fn` signatures differ, both reflows too (`profile_diff_with_threshold`, `from_rows`), so the suites are identical apart from that admission flake |
 | webfold (PR #313, merged as webfold main ea1b0f77 at 20:43:55Z) | iotadb / kleis / iotadb-bm25 tag v0.3.0 | **tag v0.3.1** | v0.3.1 (c6813d71), consumed | revision sources 1 (statfold rev f7fda2a6, through iotadb's manifest); 535 lock packages, every first-party crate one source; check / clippy -D warnings / fmt rc 0; webfold-core 341 / 0 / 0, webfold-seo 1,790 / 0 / 4, webfold-wizard 56 / 0 / 0, webfold-view 614 / 1 / 3, webfold 2,246 / 27 / 16 over 113 result lines | revision sources **0** (statfold 0/0/1 at tag v0.1.0); 535 lock packages, no registry version moved, eight registry crates with a target-specific edge re-resolved among copies the lock already held; check / clippy / fmt rc 0; the five suites identical to main by count and by failing + ignored name | five pin lines in three manifests, the root crate's requirement 0.3.0 -> 0.3.1; iotadb-log resolves at the same source |
 | caretaker (this repository; PR #113) | sangsec rev ce8732be (0.1.0) | **talon v0.1.2** | v0.1.2 (8d32c487), consumed | apeiron 4/4/5, wirefold 3/3/4 (default graph / full lock / Cargo.lock); caretaker-review 4 / 0 / 0; caretaker-worker 13 / 0 / 0; check / clippy -D warnings / fmt rc 0 | apeiron 1/1/3, wirefold 1/1/2; caretaker-review 4 / 0 / 0; caretaker-worker 13 / 0 / 0; check / clippy / fmt rc 0; workspace test 3,042 / 0 / 13 | the root workspace's `sangsec` pin from a revision to talon's tag v0.1.2; no call-site change - `src/toolpolicy.rs` is byte-identical between the two commits and caretaker-worker's only import (`toolpolicy::{CredentialRef, ToolRule}`) is unchanged - and Cargo.lock's sangsec subgraph moves to the tag releases (apeiron v0.2.0, wirefold v0.2.1, modelfold v0.1.2, verdict v0.1.1) |
+
+## Round 7
+
+apeiron, seated at main 1560b88d: PR #80 (`gpu/proof: f32<->Q32.32 glue and the two-pass residual
+quantizer`) was still open at the 09:00Z hard stop, so it is not in this tag. The clone was fresh on
+the build box (`fetch --tags` first) and main and the tag were pushed in one session. No build gate
+was run for this rung, and the forced bump wrote no CHANGELOG section.
+
+| repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
+|---|---|---|---|---|---|---|
+| apeiron | 0.2.0 | **0.3.0** | v0.3.0 (ba6cf1d2 -> b111363732f3c5361dad07cfc26bf1057d14b68c = main b1113637) | 1560b88d (v0.2.0 derefs e98d525f, unmoved) | b1113637 `release(apeiron): bump 0.2.0 → 0.3.0 [caretakers-bump]` | `plan` read 0.2.0 -> 0.2.1 (patch, 2 commits: `fix:` e90f887 and `gpu/proof:` 1560b88d, the latter a chore to the planner), so the minor was forced: `apply --no-sign --force minor --reason "gpu/proof feature merges the parser cannot see (PR 79 at 1560b88d; PR 80 open, not seated at the 09:00Z stop): device kernels + glue; caretakers-bump plans a patch under the gpu/proof prefix (Orca item 585, Operately orchestrate-active-pi-11-FJNEflstpE6xKp7tB2o4OR)"`; the tag is annotated and unsigned per the ladder's owner ruling |
 
 ## Refusals, verbatim
 
