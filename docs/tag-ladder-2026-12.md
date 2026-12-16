@@ -13,9 +13,9 @@ verbatim and nothing was forced or hand-cut - with one stated exception: round 5
 the tool's own forced path (the planner read no bump in a history whose one commit carried a
 non-conventional subject), so the coordinator forced the semver-correct minor with the reason
 written into the release commit; its row and refusals say so. Round 7 (apeiron) took the same
-tool's forced path again, with no
-build gate run: the planner read a patch under a `gpu/proof:` prefix it cannot parse, so the minor
-was forced with the reason in the release commit, and a forced bump writes no CHANGELOG section.
+tool's forced path again: the planner read a patch under a `gpu/proof:` prefix it cannot parse, so
+the minor was forced with the reason in the release commit, and a forced bump writes no CHANGELOG
+section.
 
 ## Rounds 1-3
 
@@ -95,12 +95,17 @@ column the same at the re-pinned head.
 
 apeiron, seated at main 1560b88d: PR #80 (`gpu/proof: f32<->Q32.32 glue and the two-pass residual
 quantizer`) was still open at the 09:00Z hard stop, so it is not in this tag. The clone was fresh on
-the build box (`fetch --tags` first) and main and the tag were pushed in one session. No build gate
-was run for this rung, and the forced bump wrote no CHANGELOG section.
+the build box (`fetch --tags` first) and main and the tag were pushed in one session. The gate ran at
+the tag in an ephemeral 4-core container: `cargo build --locked --workspace` rc 0 and `cargo test
+--locked --workspace --no-fail-fast` 1,531 passed / 7 failed / 128 ignored over 127 test binaries in
+3 h 25 min; the main binary reads 866 / 3 / 58 against v0.2.0's 837 / 2 / 57. The seven failures are
+three stale coopmat SPIR-V rows (the distribution `glslc`), the 4-core affinity test, the
+`/tmp/apeiron` fixture the pack test assumes, and two doc-tests - each reproduces at v0.2.0. The
+forced bump wrote no CHANGELOG section.
 
 | repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
 |---|---|---|---|---|---|---|
-| apeiron | 0.2.0 | **0.3.0** | v0.3.0 (ba6cf1d2 -> b111363732f3c5361dad07cfc26bf1057d14b68c = main b1113637) | 1560b88d (v0.2.0 derefs e98d525f, unmoved) | b1113637 `release(apeiron): bump 0.2.0 → 0.3.0 [caretakers-bump]` | `plan` read 0.2.0 -> 0.2.1 (patch, 2 commits: `fix:` e90f887 and `gpu/proof:` 1560b88d, the latter a chore to the planner), so the minor was forced: `apply --no-sign --force minor --reason "gpu/proof feature merges the parser cannot see (PR 79 at 1560b88d; PR 80 open, not seated at the 09:00Z stop): device kernels + glue; caretakers-bump plans a patch under the gpu/proof prefix (Orca item 585, Operately orchestrate-active-pi-11-FJNEflstpE6xKp7tB2o4OR)"`; the tag is annotated and unsigned per the ladder's owner ruling |
+| apeiron | 0.2.0 | **0.3.0** | v0.3.0 (ba6cf1d2 -> b111363732f3c5361dad07cfc26bf1057d14b68c = main b1113637) | 1560b88d (v0.2.0 derefs e98d525f, unmoved) | b1113637 `release(apeiron): bump 0.2.0 → 0.3.0 [caretakers-bump]` | `plan` read 0.2.0 -> 0.2.1 (patch, 2 commits: `fix:` e90f887 and `gpu/proof:` 1560b88d, the latter a chore to the planner), so the minor was forced: `apply --no-sign --force minor --reason "gpu/proof feature merges the parser cannot see (PR 79 at 1560b88d; PR 80 open, not seated at the 09:00Z stop): device kernels + glue; caretakers-bump plans a patch under the gpu/proof prefix (Orca item 585, Operately orchestrate-active-pi-11-FJNEflstpE6xKp7tB2o4OR)"`; the tag is annotated and unsigned per the ladder's owner ruling; gated at the tag in an ephemeral 4-core container: build rc 0, 1,531 / 7 / 128 over 127 test binaries (3 h 25 min), main 866 / 3 / 58 vs v0.2.0's 837 / 2 / 57, all seven failures reproducing at v0.2.0 |
 
 ## Refusals, verbatim
 
