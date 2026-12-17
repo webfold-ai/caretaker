@@ -37,7 +37,14 @@
 #![forbid(unsafe_code)]
 
 mod app_auth;
-pub use app_auth::GitHubAppTokenProvider;
+mod credential;
+mod token_slot;
+pub use app_auth::{GitHubAppTokenProvider, MintedToken};
+pub use credential::{CredentialError, GitHubAppCredential};
+pub use token_slot::{
+    check_token_slot, sha256_hex, write_token_slot, SlotReceipt, SlotTarget, TokenSlotError, MIN_REMAINING,
+    SLOT_MODE,
+};
 
 use std::sync::Arc;
 

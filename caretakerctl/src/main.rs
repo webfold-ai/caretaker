@@ -33,6 +33,7 @@ mod ml_cmd;
 mod model_check_cmd;
 mod qa_cmd;
 mod remediate_cmd;
+mod token_cmd;
 
 use std::path::PathBuf;
 use std::process::Command as StdCommand;
@@ -88,6 +89,13 @@ enum Cmd {
     Qa {
         #[command(subcommand)]
         cmd: qa_cmd::QaCmd,
+    },
+    /// The managed GitHub App installation-token slot: mint, refresh on a
+    /// schedule, or check the 0400 slot a console reads (no credential on
+    /// the command line; the App credential comes from the environment).
+    Token {
+        #[command(subcommand)]
+        cmd: token_cmd::TokenCmd,
     },
     /// Plan or apply a conventional-commit semver bump (Cargo.toml, Cargo.lock, CHANGELOG.md, tag).
     ///
@@ -366,6 +374,7 @@ fn main() -> Result<()> {
         Cmd::Info => print_info(),
         Cmd::Inventory { cmd } => rt.block_on(inventory(&client, &args.url, cmd)),
         Cmd::Qa { cmd } => rt.block_on(qa_cmd::run(&client, &args.url, cmd)),
+        Cmd::Token { cmd } => rt.block_on(token_cmd::run(cmd)),
         Cmd::Policy { cmd } => rt.block_on(policy(cmd)),
         Cmd::Evidence { cmd } => evidence(cmd),
         Cmd::Ossf { cmd } => ossf(rt, cmd),
