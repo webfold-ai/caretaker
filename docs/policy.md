@@ -260,8 +260,9 @@ login and the review id), the two digests, and the two links of the chain:
 `review_basis` `none` or `unverifiable` and `-` in the `pr_*` fields. The record does not carry the receipt's id:
 the receipt names its record by digest, and `policy load` finds the receipt through that. (Until the redaction
 core learned ULIDs, a prefixed ULID did not survive the seam: measured against its entropy rule, a 26-character
-base32 id behind a prefix read above the threshold. The core is re-vendored here at telos `f8f20f22c91a`, whose
-`is_ulid` exempts the typed ids, and `caretaker-redact`'s test pins that a `chg_` and a `polrec_` line survive.)
+base32 id behind a prefix read above the threshold. The core is re-vendored here at telos `cc6867a94923`, whose
+`is_ulid` knows the typed ids, and `caretaker-redact`'s `typed_ids.rs` pins that a `chg_` and a `polrec_` evidence
+line survive while a commit token over the same ULID does not.)
 
 ## The digest chain
 

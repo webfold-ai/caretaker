@@ -15,3 +15,7 @@ conduit-redact = { path = "../third_party/conduit-redact" }
 # leaves to their own policy. Deterministic passes only: no NER model.
 pii-core = { git = "https://github.com/webfold-ai/terredactal", rev = "b9ec6403f0b2a8a18a170f82af8bee12bfb35b55", package = "pii-core", default-features = false }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+# The typed-id controls build real ULIDs from a fixed timestamp and payload (no clock, no RNG).
+ulid = { workspace = true }

@@ -1,0 +1,29 @@
+# The reference wasm32 binding: the contract README.md states, as an executable.
+# `scripts/check-wasm32.sh` builds this crate for wasm32-unknown-unknown and runs
+# caretaker's fixture through it in node (`scripts/wasm32-probe.js`).
+#
+# Its own workspace, like the crate it binds, so it resolves and builds alone.
+# LangWatch's `packages/redaction/rust` is the consumer of the contract; this
+# crate is what keeps the statement honest.
+
+[workspace]
+
+[package]
+name        = "conduit-redact-wasm"
+version     = "0.1.0"
+edition     = "2021"
+description = "Reference wasm32 binding of conduit-redact: lw_alloc, lw_free, lw_redact_output_at, lw_output_ptr"
+license     = "Apache-2.0"
+publish     = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+conduit-redact = { path = ".." }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
