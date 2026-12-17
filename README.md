@@ -58,7 +58,9 @@ be read (`registry-unverified`, which `apply` permits only with an explicit
 
 A registry that is ahead of history is healed only by deleting the offending registry tag — by the
 owner's hand or through the repository's own prune workflow — never by moving or fabricating a git
-tag. See `docs/RELEASE.md` for the configuration schema, rule table and recovery steps.
+tag. The same guard covers `kind = "image"` targets (OCI images pushed to the private registry from
+a 0400 credential slot the owner places once); see `docs/RELEASE.md` for the configuration schema,
+rule table, image targets and recovery steps.
 
 ## Scope and non-goals
 

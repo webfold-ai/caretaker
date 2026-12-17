@@ -21,6 +21,7 @@ use clap::{Args, ValueEnum};
 use caretaker_bump::{
     apply::{apply, ApplyRequest, RegistryGuardOptions},
     history::commits_for_plan,
+    image::ImageReleaseOptions,
     plan::{forced_bump_note, plan_bump},
     registry::{check_repo_registry, validate_unverified_allowance, HttpRegistrySource, RegistryStatus},
     version::BumpKind,
@@ -200,6 +201,7 @@ pub fn bump(a: BumpArgs) -> Result<()> {
             source: None,
             remote_tags_override: None,
         },
+        images: ImageReleaseOptions::default(),
     })
     .context("applying the bump")?;
     if a.json {
@@ -221,6 +223,9 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         );
         if let Some(reg_line) = outcome.registry.describe() {
             println!("{reg_line}");
+        }
+        for image in &outcome.images {
+            println!("image:           {image}");
         }
         println!("{}", outcome.evidence.describe());
     }

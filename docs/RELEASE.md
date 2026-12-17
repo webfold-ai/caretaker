@@ -58,6 +58,64 @@ never a pass.
 targets checked. An explicit `--release-targets <path>` or an invalid/unreadable config file fails
 closed.
 
+## Image targets (non-Cargo artifacts)
+
+A target that publishes an OCI image carries `kind = "image"`. Everything else about it is the
+same schema and the same guard: a published image tag ahead of the version git history earned is
+`registry-ahead-of-history`, a published `vX.Y.Z` tag with no remote git tag is
+`registry-tag-history-never-earned`, and an unreadable registry is `registry-unverified` (never a
+pass). An image target on a private registry is read through the OCI distribution API, so it needs
+`api = "oci"`; crates.io is refused for an image.
+
+```toml
+# webfold-ai/0security .caretaker/release-targets.toml
+[[target]]
+kind = "image"
+registry = "private"
+registry_name = "freighter"
+api = "oci"
+repository = "0security/console"
+```
+
+```toml
+# ai-gateway .caretaker/release-targets.toml
+[[target]]
+kind = "image"
+registry = "private"
+registry_name = "freighter"
+api = "oci"
+repository = "ai-gateway"
+```
+
+The image is built at the reviewed head in the ephemeral build infrastructure and handed to the
+bump as an OCI image layout directory (`caretakers-bump apply --image-layout <dir>`, or
+`--image-build-command <cmd>` to produce it). The manifest digest is pushed with the release tag
+(`vX.Y.Z`) and recorded in the release commit body and the signed `evidence.jsonl` receipt.
+
+### The push credential slot
+
+`apply` reads the push credential from a **0400 slot** on the caretaker host; the owner places it
+once. It is never passed in argv, an environment value, a repository file or a log.
+
+| what | where |
+|---|---|
+| slot path | `CARETAKERS_BUMP_REGISTRY_<NAME>_PUSH_TOKEN_FILE`, else `$CARETAKER_REGISTRY_SLOT_DIR/<name>.push-token`, else `$XDG_CONFIG_HOME/caretaker/registry/<name>.push-token` (`~/.config/caretaker/registry/<name>.push-token`) |
+| required mode | exactly `0400` |
+| required owner | the uid running `caretakers-bump` |
+| required type | a regular file (a symlink is refused) |
+
+The owner's one line (the token is pasted on stdin, so it never enters argv, the environment or
+shell history):
+
+```sh
+install -d -m 0700 ~/.config/caretaker/registry && install -m 0400 /dev/stdin ~/.config/caretaker/registry/freighter.push-token
+```
+
+A missing slot, a wrong mode, a foreign owner, a symlink or an empty file is a typed
+`CredentialSlotError` and the release stops before anything is built, written or pushed. There is
+no prompt and no anonymous fallback for a push. A tag that already exists at a different digest is
+refused (`TagImmutable`): an image tag is never moved.
+
 ## Guard rules (fail-closed)
 
 Both `caretakers-bump plan` and `caretakers-bump apply` (and `caretakerctl bump`) compare the

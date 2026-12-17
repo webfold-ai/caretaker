@@ -43,6 +43,7 @@ use std::path::{Path, PathBuf};
 use crate::changelog;
 use crate::commit::ConventionalCommit;
 use crate::evidence::{emit_bump, install_file_sink, VersionBumpEvent};
+use crate::image::{release_images, ImageDigest, ImageReleaseError, ImageReleaseOptions};
 use crate::plan::BumpPlan;
 use crate::registry::{
     check_repo_registry, validate_unverified_allowance, HttpRegistrySource, RegistryCheckSetupError,
@@ -103,6 +104,8 @@ pub struct ApplyRequest<'a> {
     pub signing_key_file: Option<&'a Path>,
     /// Registry guard options (reads `.caretaker/release-targets.toml` when present).
     pub registry: RegistryGuardOptions<'a>,
+    /// How `kind = "image"` targets are released (credential slot, OCI layout, publisher).
+    pub images: ImageReleaseOptions<'a>,
 }
 
 /// What `Snapshot::restore` did: files it put back, and files it could not.
@@ -212,6 +215,16 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
         restored: "nothing had been written".to_owned(),
     })?;
 
+    // Image targets are released before a byte is written: the pushed digests go into the release
+    // commit body and the signed evidence. No slot, no push; a failure changes no file.
+    let images = match crate::registry::load_release_targets(req.repo_root, req.registry.targets_file)
+        .map_err(RegistryCheckSetupError::from)
+    {
+        Ok(Some(cfg)) => release_images(&cfg.targets, req.plan.next, req.repo_root, &req.images)?,
+        Ok(None) => Vec::new(),
+        Err(e) => return Err(ApplyError::RegistrySetup(e)),
+    };
+
     // The key is chosen before a byte is written: a configured key that cannot be loaded stops the
     // bump here, rather than quietly signing with a throwaway one.
     let (signer, signer_receipt) =
@@ -230,6 +243,7 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
         signer: &signer,
         signer_receipt: &signer_receipt,
         registry_receipt: &registry_receipt,
+        images: &images,
     };
     match run_steps(&req, &ctx, &mut committed) {
         Ok(outcome) => finish(&req, outcome, &tag),
@@ -294,6 +308,7 @@ struct StepCtx<'a> {
     signer: &'a Signer,
     signer_receipt: &'a SignerReceipt,
     registry_receipt: &'a RegistryReceipt,
+    images: &'a [ImageDigest],
 }
 
 fn run_steps(
@@ -309,6 +324,7 @@ fn run_steps(
         signer,
         signer_receipt,
         registry_receipt,
+        images,
     } = *ctx;
     // Step 1: rewrite Cargo.toml.
     let cargo_src = std::fs::read_to_string(req.cargo_toml).map_err(|e| {
@@ -364,6 +380,7 @@ fn run_steps(
         snapshot,
         signer.clone(),
         registry_note.clone(),
+        images,
     );
 
     // Step 5: stage and commit exactly the files this bump changed. The pathspec on `commit` is what
@@ -401,6 +418,16 @@ fn run_steps(
         commit_msg.push_str("\n\n");
         commit_msg.push_str(reg_note);
     }
+    if !images.is_empty() {
+        commit_msg.push_str("\n\n");
+        commit_msg.push_str(
+            &images
+                .iter()
+                .map(|image| format!("image {image}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
     let mut commit: Vec<&str> = vec!["commit", "-m", &commit_msg, "--"];
     commit.extend(paths.iter().map(String::as_str));
     git_run(req.repo_root, &commit).map_err(|e| ("commit", e))?;
@@ -420,6 +447,7 @@ fn run_steps(
         changelog: changelog_note,
         evidence,
         registry: registry_receipt.clone(),
+        images: images.to_vec(),
     })
 }
 
@@ -431,6 +459,7 @@ fn write_evidence(
     snapshot: &Snapshot,
     signer: Signer,
     registry_note: Option<String>,
+    images: &[ImageDigest],
 ) -> Result<(), String> {
     install_file_sink(path, signer).map_err(|e| format!("{e:#}"))?;
     let event = VersionBumpEvent::new(
@@ -440,7 +469,8 @@ fn write_evidence(
         &format!("{:?}", req.plan.bump).to_lowercase(),
         req.plan.commits.len() as u32,
     )
-    .with_registry_note(registry_note);
+    .with_registry_note(registry_note)
+    .with_images(images.to_vec());
     emit_bump(&event)?;
     let before = snapshot
         .files
@@ -576,6 +606,9 @@ pub struct ApplyOutcome {
     pub changelog: Option<String>,
     /// What the registry guard checked (and any explicit unverified-registry allowance recorded).
     pub registry: RegistryReceipt,
+    /// The OCI images pushed for this release, with their digests (empty when no image target is
+    /// configured). Also recorded in the release commit body and the signed evidence.
+    pub images: Vec<ImageDigest>,
 }
 
 /// Where the bump's signed evidence event went.
@@ -725,6 +758,9 @@ pub enum ApplyError {
     /// Could not load `.caretaker/release-targets.toml` or read remote git tags.
     #[error(transparent)]
     RegistrySetup(#[from] RegistryCheckSetupError),
+    /// The image half of the release failed before anything was written.
+    #[error(transparent)]
+    ImageRelease(#[from] ImageReleaseError),
 }
 
 #[cfg(test)]
@@ -781,6 +817,7 @@ mod tests {
             note: None,
             signing_key_file: None,
             registry: RegistryGuardOptions::default(),
+            images: ImageReleaseOptions::default(),
         });
         assert!(matches!(commit_msg, Err(ApplyError::NothingToDo)));
     }
@@ -808,6 +845,7 @@ mod evidence_receipt_tests {
             note: None,
             signing_key_file: None,
             registry: RegistryGuardOptions::default(),
+            images: ImageReleaseOptions::default(),
         }
     }
 
@@ -839,6 +877,7 @@ mod evidence_receipt_tests {
             &snap,
             Signer::generate(),
             None,
+            &[],
         )
         .unwrap_err();
         assert!(!err.is_empty());
@@ -851,7 +890,7 @@ mod evidence_receipt_tests {
         let path = tmp.path().join("evidence.jsonl");
         let req = request(tmp.path(), plan());
         let snap = Snapshot::take(&[&path]).unwrap();
-        write_evidence(&req, &path, &snap, Signer::generate(), None).unwrap();
+        write_evidence(&req, &path, &snap, Signer::generate(), None, &[]).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
     }
 
@@ -1178,10 +1217,70 @@ mod registry_guard_apply_tests {
                 remote_tags_override: Some(&remote_tags),
                 ..Default::default()
             },
+            images: ImageReleaseOptions::default(),
         })
         .unwrap_err();
 
         assert!(err.to_string().contains("registry-ahead-of-history"), "{err}");
+        assert_eq!(std::fs::read(p.join("Cargo.toml")).unwrap(), before_cargo);
+        assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
+        assert_eq!(git(p, &["tag", "-l"]), before_tags);
+    }
+
+    #[test]
+    fn apply_refuses_a_missing_push_slot_for_an_image_target_before_writing_anything() {
+        let d = repo_with_targets();
+        let p = d.path();
+        std::fs::write(
+            p.join(".caretaker/release-targets.toml"),
+            "[[target]]\nkind = \"image\"\nregistry = \"private\"\nregistry_name = \"freighter\"\napi = \"oci\"\nrepository = \"0security/console\"\n",
+        )
+        .unwrap();
+        let before_cargo = std::fs::read(p.join("Cargo.toml")).unwrap();
+        let before_head = git(p, &["rev-parse", "HEAD"]);
+        let before_tags = git(p, &["tag", "-l"]);
+
+        let (from, commits) = commits_for_plan(p, None).unwrap();
+        let cargo = p.join("Cargo.toml");
+        let plan = plan_bump(&cargo, from, commits).unwrap();
+        let commits = plan.commits.clone();
+        let source = StaticSource(Ok(PublishedInventory::from_tags(["v0.1.0"])));
+        let remote_tags: BTreeSet<String> = ["v0.1.0".to_owned()].into_iter().collect();
+        let empty_slots = tempfile::tempdir().unwrap();
+
+        let err = apply(ApplyRequest {
+            repo_root: p,
+            cargo_toml: &cargo,
+            changelog: &p.join("CHANGELOG.md"),
+            package_name: "td",
+            plan,
+            commits: &commits,
+            auto_push: false,
+            sign: false,
+            note: None,
+            signing_key_file: None,
+            registry: RegistryGuardOptions {
+                source: Some(&source),
+                remote_tags_override: Some(&remote_tags),
+                ..Default::default()
+            },
+            images: ImageReleaseOptions {
+                slot_dir: Some(empty_slots.path()),
+                ..Default::default()
+            },
+        })
+        .unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                ApplyError::ImageRelease(ImageReleaseError::Credential(
+                    crate::image::CredentialSlotError::Missing { .. }
+                ))
+            ),
+            "{err}"
+        );
+        assert!(err.to_string().contains("PUSH_TOKEN_FILE"), "{err}");
         assert_eq!(std::fs::read(p.join("Cargo.toml")).unwrap(), before_cargo);
         assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
         assert_eq!(git(p, &["tag", "-l"]), before_tags);
@@ -1222,6 +1321,7 @@ mod registry_guard_apply_tests {
                 remote_tags_override: Some(&remote_tags),
                 ..Default::default()
             },
+            images: ImageReleaseOptions::default(),
         })
         .unwrap_err();
         assert!(err.to_string().contains("registry-unverified"), "{err}");
@@ -1245,6 +1345,7 @@ mod registry_guard_apply_tests {
                 allow_unverified_reason: Some("initial release before hub repository exists"),
                 ..Default::default()
             },
+            images: ImageReleaseOptions::default(),
         })
         .unwrap();
 
