@@ -2,10 +2,11 @@
 
 | | |
 |---|---|
-| Upstream | `conduit/redact` in https://github.com/webfold-ai/telos (it moved here from the conduit tree) |
-| Upstream commit | `d19c7802` (telos main; the output-redaction seam, Orca item 621) |
+| Upstream | `conduit/redact` in https://github.com/webfold-ai/telos |
+| Upstream commit | `f33c9ee9e84985e5751b262bfc35ba4ff6c435f2` (telos main after PR 30; the prefixed-KSUID fix and the allowlisted resource prefixes) |
 | Licence | Apache-2.0 (see `LIFTED-FROM.md`; the vendored betterleaks rules are MIT, `LICENSE-betterleaks`) |
-| Local delta | one label in `src/entropy.rs`: `h1:` (the Go module hash) joins the digest labels, because the merged core exempts `sha256:` but not `h1:` and the item names Go `h1:` as a shape that must pass. Recorded to upstream, not forked per consumer. `rustfmt.toml` (the crate's own formatting config) and this file are the other additions; `cargo fmt --all` also reflowed `tests/ksuid_ids.rs` and `tests/detect_categories.rs` (whitespace only, no behaviour change). |
+| Diff result | every vendored file byte-identical at that sha; the only entries `diff -rq` reports are this file and `rustfmt.toml` |
+| Local delta | one label in `src/entropy.rs`: `h1:` (the Go module hash) joins the digest labels, because the merged core exempts `sha256:` but not `h1:` and item 626 names Go `h1:` as a shape that must pass. Recorded to upstream, not forked per consumer. `cargo fmt --all` also reflowed two test files (whitespace only). |
 
 ## Why vendored instead of a Cargo git dependency
 
@@ -23,5 +24,6 @@ directory and replace the path dependency with the version/tag dependency.
 
 Extract `conduit/redact` from telos at a named commit
 (`git archive <sha> conduit/redact | tar -x`), keep `LIFTED-FROM.md`,
-`LICENSE-betterleaks`, `rustfmt.toml` and this file, and run the crate's own
-tests (`cargo test --manifest-path third_party/conduit-redact/Cargo.toml`).
+`LICENSE-betterleaks`, `rustfmt.toml` and this file, re-apply the one `h1:` label
+if upstream still lacks it, and run the crate's own tests
+(`cargo test --manifest-path third_party/conduit-redact/Cargo.toml`).

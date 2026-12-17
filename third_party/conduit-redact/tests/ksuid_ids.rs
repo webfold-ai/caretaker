@@ -1,33 +1,38 @@
-//! The KSUID control: the LangWatch fork's own ids are not secrets.
+//! The KSUID controls: the LangWatch fork's own ids are not secrets.
 //!
 //! The item 625 audit found a real false positive in the shared core: `TenantId`,
-//! `EventId` and `IdempotencyKey` are KSUIDs - 27-character base62 ids - and the
-//! entropy layer changed 41 of 200 deterministically generated, round-tripped
-//! ids. This test generates the same 200 and requires 0 changed.
+//! `EventId` and `IdempotencyKey` are KSUIDs, and the entropy layer changed 41 of
+//! 200 deterministically generated, round-tripped ids. This test builds the same
+//! ids and requires 0 changed.
 //!
-//! # The generator
+//! # Two generators, two formats
 //!
-//! Per `work/item625/staging-finding.md` and `audit.mjs`: resource `project` /
-//! `event`, environment `prod`, timestamp `1797494400 + i`, `sequenceId` `i`,
-//! `RANDOM` scheme `82`, and the first eight bytes of SHA-256 of `item625/<i>`
-//! for `i` in `0..100`. One correction is recorded here rather than hidden: the
-//! finding says a 4-byte timestamp plus a 17-byte payload, but 21 bytes is 168
-//! bits and 27 base62 digits hold only 160.7, so a fixed-width 27-character
-//! value is 20 bytes. The reconstruction is therefore the standard KSUID
-//! layout, 4 timestamp bytes plus a 16-byte payload, and it round-trips.
+//! The first control is the standard KSUID: 27 base62 characters encoding 20
+//! bytes (`work/item625/staging-finding.md`, `audit.mjs` mode `id-controls`).
 //!
-//! The values are built here, never stored: no credential is involved and every
-//! id is synthetic.
+//! The second is the fork's own form, and it is the acceptance input: the real
+//! `packages/ksuid` (`validation.ts`: `DECODED_LEN = 21`, `ENCODED_LEN = 29`,
+//! `KSUID_REGEX = /^(?:([a-z\d]+)_)?([a-z\d]+)_([a-zA-Z\d]{29})$/`) writes
+//! `[env_]resource_` followed by 29 base62 characters encoding 21 bytes - a
+//! 48-bit timestamp at bytes 2..8, a 9-byte instance at 8..17 and a 4-byte
+//! sequence at 17..21 (`ksuid.ts` `toString`). The committed fixture
+//! `fixtures/langwatch-ksuid-ids.txt` is the fork's own output for `project` and
+//! `event`, `i` in `0..100` (`audit.mjs` mode `fixed-id-controls`: environment
+//! `prod`, timestamp `1797494400 + i`, `RANDOM` scheme `82`, instance identifier
+//! the first eight bytes of SHA-256 of `item625/<i>`, `sequenceId` `i`). The
+//! generator below reproduces every one of those 200 strings exactly, so the
+//! fixture is checked against its constructor and not only stored.
+//!
+//! Every id here is synthetic; no credential is involved.
 
 use conduit_redact::{redact_output, PLACEHOLDER};
 use sha2::{Digest, Sha256};
 
 const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-/// Encode a 20-byte value as the fixed-width 27-digit base62 a KSUID uses.
-fn encode(value: [u8; 20]) -> String {
-    let mut bytes = value;
-    let mut out = [b'0'; 27];
+/// Encode a big-endian byte value as fixed-width base62.
+fn encode(mut bytes: Vec<u8>, digits: usize) -> String {
+    let mut out = vec![b'0'; digits];
     for slot in out.iter_mut().rev() {
         let mut remainder = 0u32;
         for byte in bytes.iter_mut() {
@@ -37,16 +42,13 @@ fn encode(value: [u8; 20]) -> String {
         }
         *slot = ALPHABET[remainder as usize];
     }
-    String::from_utf8(out.to_vec()).expect("base62 is ASCII")
+    String::from_utf8(out).expect("base62 is ASCII")
 }
 
-/// Decode a 27-digit base62 KSUID back to its 20 bytes, or `None` if it is not
-/// one (bad character, or a value too wide).
-fn decode(id: &str) -> Option<[u8; 20]> {
-    if id.len() != 27 {
-        return None;
-    }
-    let mut value = [0u8; 20];
+/// Decode base62 into exactly `N` big-endian bytes, or `None` when a character is
+/// outside the alphabet or the value is wider than `N`.
+fn decode<const N: usize>(id: &str) -> Option<[u8; N]> {
+    let mut value = [0u8; N];
     for c in id.bytes() {
         let mut carry = ALPHABET.iter().position(|a| *a == c)? as u32;
         for byte in value.iter_mut().rev() {
@@ -61,27 +63,25 @@ fn decode(id: &str) -> Option<[u8; 20]> {
     Some(value)
 }
 
-/// One KSUID for a resource and index, as the fork's constructor builds it.
+/// A standard KSUID (27 chars, 20 bytes, a 32-bit timestamp first), exactly as
+/// the first control built it before this follow-up.
 fn ksuid(resource: &str, i: usize) -> String {
-    let timestamp = 1_797_494_400u32 + i as u32;
     let hash = Sha256::digest(format!("item625/{i}").as_bytes());
-    let mut payload = [0u8; 16];
-    payload[0] = 82; // RANDOM scheme
-    payload[1..5].copy_from_slice(&(i as u32).to_be_bytes()); // sequenceId
-    payload[5..13].copy_from_slice(&hash[..8]);
-    payload[13] = match resource {
+    let mut value = [0u8; 20];
+    value[..4].copy_from_slice(&(1_797_494_400u32 + i as u32).to_be_bytes());
+    value[4] = 82; // RANDOM scheme
+    value[5..9].copy_from_slice(&(i as u32).to_be_bytes()); // sequenceId
+    value[9..17].copy_from_slice(&hash[..8]);
+    value[17] = match resource {
         "project" => 1,
         _ => 2,
     };
-    payload[14] = 0; // environment: prod
-    payload[15] = i as u8;
-    let mut value = [0u8; 20];
-    value[..4].copy_from_slice(&timestamp.to_be_bytes());
-    value[4..].copy_from_slice(&payload);
-    encode(value)
+    value[18] = 0; // environment: prod
+    value[19] = i as u8;
+    encode(value.to_vec(), 27)
 }
 
-fn ids() -> Vec<(&'static str, String)> {
+fn standard_ids() -> Vec<(&'static str, String)> {
     let mut all = Vec::with_capacity(200);
     for resource in ["project", "event"] {
         for i in 0..100 {
@@ -91,27 +91,33 @@ fn ids() -> Vec<(&'static str, String)> {
     all
 }
 
+/// The LangWatch fork's id: `resource_` plus 29 base62 chars over 21 bytes.
+fn langwatch_id(resource: &str, i: usize) -> String {
+    let mut value = [0u8; 21];
+    // 48-bit timestamp in bytes 2..8; bytes 0..2 stay zero.
+    value[2..8].copy_from_slice(&(1_797_494_400u64 + i as u64).to_be_bytes()[2..8]);
+    value[8] = 82; // RANDOM scheme
+    value[9..17].copy_from_slice(&Sha256::digest(format!("item625/{i}").as_bytes())[..8]);
+    value[17..21].copy_from_slice(&(i as u32).to_be_bytes());
+    format!("{resource}_{}", encode(value.to_vec(), 29))
+}
+
 #[test]
 fn the_ksuid_control_is_zero_of_two_hundred() {
-    let all = ids();
+    let all = standard_ids();
     assert_eq!(all.len(), 200);
     let mut changed = 0;
     for (resource, id) in &all {
         assert_eq!(id.len(), 27, "{resource}: {id}");
-        let decoded = decode(id).unwrap_or_else(|| panic!("{id} does not round-trip"));
+        let decoded = decode::<20>(id).unwrap_or_else(|| panic!("{id} does not round-trip"));
         let timestamp = u32::from_be_bytes([decoded[0], decoded[1], decoded[2], decoded[3]]);
         assert!(
             (1_797_494_400..1_797_494_500).contains(&timestamp),
             "{id}: {timestamp}"
         );
-        let out = redact_output(id);
-        if out.counts.total() != 0 {
+        if redact_output(id).counts.total() != 0 {
             changed += 1;
-            println!(
-                "CHANGED {resource}: {id} -> {} {:?}",
-                out.text,
-                out.counts.entries()
-            );
+            println!("CHANGED {resource}: {id}");
         }
     }
     println!("KSUID_CHANGED={changed} of 200");
@@ -119,20 +125,76 @@ fn the_ksuid_control_is_zero_of_two_hundred() {
 }
 
 #[test]
-fn a_ksuid_in_a_labelled_assignment_or_url_userinfo_is_still_redacted() {
-    // Narrowing the bare-id entropy rule must not weaken a context that names a
-    // credential: the label and the userinfo are the evidence.
-    let id = &ids()[0].1;
-    let labelled = redact_output(&format!("api_key: {id}"));
-    assert!(!labelled.text.contains(id.as_str()), "{}", labelled.text);
-    assert!(labelled.text.contains(PLACEHOLDER));
-    let url = redact_output(&format!("https://user:{id}@host.example/x"));
-    assert!(!url.text.contains(id.as_str()), "{}", url.text);
-    assert!(url.text.contains(PLACEHOLDER));
+fn the_langwatch_prefixed_control_is_zero_of_two_hundred() {
+    let raw = include_str!("fixtures/langwatch-ksuid-ids.txt");
+    let fixture: Vec<&str> = raw
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+        .collect();
+    assert_eq!(fixture.len(), 200, "the fixture is 100 project + 100 event");
+    let mut changed = 0;
+    for (i, id) in fixture.iter().enumerate() {
+        let resource = if i < 100 { "project" } else { "event" };
+        let index = i % 100;
+        // The generator is checked against the fork's own output, not assumed.
+        assert_eq!(&langwatch_id(resource, index), id, "generator mismatch");
+        let encoded = id.rsplit_once('_').expect("prefix_encoded").1;
+        let decoded = decode::<21>(encoded).unwrap_or_else(|| panic!("{id} does not round-trip"));
+        let timestamp = decoded[2..8]
+            .iter()
+            .fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte));
+        assert!(
+            (1_797_494_400..1_797_494_500).contains(&timestamp),
+            "{id}: {timestamp}"
+        );
+        if redact_output(id).counts.total() != 0 {
+            changed += 1;
+            println!("CHANGED {id} -> {}", redact_output(id).text);
+        }
+    }
+    println!("LANGWATCH_KSUID_CHANGED={changed} of 200");
+    assert_eq!(changed, 0, "the staging audit's 41 of 200 must be 0");
 }
 
 #[test]
-fn a_twenty_seven_char_base62_word_without_a_timestamp_is_still_flagged() {
+fn a_ksuid_in_a_credential_context_is_still_redacted() {
+    // Narrowing the bare-id entropy rule must not weaken a context that names a
+    // credential: the label, the bearer header and the userinfo are the evidence.
+    let id = langwatch_id("project", 0);
+    for (name, text) in [
+        ("token=", format!("token={id}")),
+        ("api_key", format!("api_key: {id}")),
+        ("Bearer", format!("Authorization: Bearer {id}")),
+        ("userinfo", format!("https://user:{id}@host.example/x")),
+    ] {
+        let out = redact_output(&text);
+        assert!(!out.text.contains(&id), "{name} leaked: {}", out.text);
+        assert!(out.text.contains(PLACEHOLDER), "{name}: {}", out.text);
+    }
+}
+
+#[test]
+fn a_credential_word_before_a_ksuid_suffix_is_redacted() {
+    // The adversary the narrow review found: the suffix is the fixture's own,
+    // so only the prefix can decide - and a credential word is not a resource.
+    let suffix = langwatch_id("project", 0)
+        .rsplit_once('_')
+        .expect("prefix_encoded")
+        .1
+        .to_string();
+    for prefix in ["token", "apikey", "secret", "bearer", "key"] {
+        let text = format!("{prefix}_{suffix}");
+        let out = redact_output(&text);
+        assert!(
+            out.counts.total() >= 1,
+            "exempted a credential prefix: {text}"
+        );
+        assert!(!out.text.contains(&suffix), "{prefix}: {}", out.text);
+    }
+}
+
+#[test]
+fn a_base62_word_without_a_timestamp_is_still_flagged() {
     // A leading `0` keeps the decoded value below 62^26, so its leading four
     // bytes cannot reach a plausible timestamp - it is not KSUID-shaped.
     let token = "0zZ9xQ7wE2rT4yU6iO8pA1sD3fG";
