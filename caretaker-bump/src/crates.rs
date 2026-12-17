@@ -87,6 +87,8 @@ pub struct CratePublishRequest<'a> {
     pub crate_name: &'a str,
     pub version: SemVer,
     pub manifest_path: &'a Path,
+    /// The checkout the manifest lives in; the dirty check runs here.
+    pub repo_root: &'a Path,
     pub index_url: &'a str,
     pub credential_provider: &'a str,
     pub target_dir: &'a Path,
@@ -184,6 +186,20 @@ pub enum CrateReleaseError {
     ManifestVersionMissing { path: PathBuf },
     #[error("the manifest at {path} could not be read: {detail}")]
     ManifestUnreadable { path: PathBuf, detail: String },
+    #[error(
+        "the checkout at {repo} has an uncommitted change this release did not make: {path}; \
+         the `--allow-dirty` allowance covers only the staged release manifest {manifest} and its \
+         Cargo.lock/Cargo.toml.orig companions"
+    )]
+    UnexpectedDirty {
+        repo: PathBuf,
+        path: PathBuf,
+        manifest: PathBuf,
+    },
+    #[error("could not read the git working-tree state at {repo}: {detail}")]
+    DirtyCheckFailed { repo: PathBuf, detail: String },
+    #[error("the manifest {path} is not inside the repository {repo}")]
+    ManifestOutsideRepo { path: PathBuf, repo: PathBuf },
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {
@@ -250,6 +266,121 @@ pub fn manifest_version(path: &Path) -> Result<SemVer, CrateReleaseError> {
         path: path.to_path_buf(),
         detail: format!("version {raw:?} is not semver: {e}"),
     })
+}
+
+/// Whether cargo may package a working tree that differs from HEAD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirtyAllowance {
+    /// No dirty path: no `--allow-dirty`.
+    Clean,
+    /// Exactly the staged release manifest (and its expected companions): `--allow-dirty`.
+    AllowDirty,
+}
+
+impl DirtyAllowance {
+    pub const fn allows_dirty(self) -> bool {
+        matches!(self, Self::AllowDirty)
+    }
+}
+
+/// The dirty paths `git status` reports for `repo_root`, repo-relative.
+fn git_dirty_paths(repo_root: &Path) -> Result<std::collections::BTreeSet<PathBuf>, CrateReleaseError> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_root)
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .output()
+        .map_err(|e| CrateReleaseError::DirtyCheckFailed {
+            repo: repo_root.to_path_buf(),
+            detail: e.to_string(),
+        })?;
+    if !out.status.success() {
+        return Err(CrateReleaseError::DirtyCheckFailed {
+            repo: repo_root.to_path_buf(),
+            detail: caretaker_domain::redact::redact_text(String::from_utf8_lossy(&out.stderr).trim()),
+        });
+    }
+    let mut dirty = std::collections::BTreeSet::new();
+    let mut fields = out.stdout.split(|b| *b == 0).filter(|f| !f.is_empty());
+    while let Some(field) = fields.next() {
+        if field.len() < 4 {
+            continue;
+        }
+        let status = &field[..2];
+        let path = &field[3..];
+        dirty.insert(PathBuf::from(String::from_utf8_lossy(path).into_owned()));
+        // A rename/copy record carries the original path as the next NUL field.
+        if status.contains(&b'R') || status.contains(&b'C') {
+            let _ = fields.next();
+        }
+    }
+    Ok(dirty)
+}
+
+fn repo_relative(repo_root: &Path, path: &Path) -> Result<PathBuf, CrateReleaseError> {
+    let root = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let full = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    full.strip_prefix(&root)
+        .map(Path::to_path_buf)
+        .map_err(|_| CrateReleaseError::ManifestOutsideRepo {
+            path: path.to_path_buf(),
+            repo: repo_root.to_path_buf(),
+        })
+}
+
+/// The narrow dirty allowance for a publish: `--allow-dirty` only when the dirty set is exactly the
+/// staged release manifest (plus a `Cargo.lock` or `Cargo.toml.orig` companion). Any other dirty
+/// path is a typed refusal before the publish - never a blanket allowance.
+pub fn dirty_allowance(repo_root: &Path, manifest_path: &Path) -> Result<DirtyAllowance, CrateReleaseError> {
+    let dirty = git_dirty_paths(repo_root)?;
+    if dirty.is_empty() {
+        return Ok(DirtyAllowance::Clean);
+    }
+    let manifest = repo_relative(repo_root, manifest_path)?;
+    let allowed: std::collections::BTreeSet<PathBuf> = [
+        manifest.clone(),
+        manifest.with_file_name("Cargo.lock"),
+        PathBuf::from(format!("{}.orig", manifest.display())),
+    ]
+    .into_iter()
+    .collect();
+    // The allowance is for the release manifest; a dirty companion alone does not earn it.
+    if !dirty.contains(&manifest) {
+        let path = dirty.iter().next().cloned().unwrap_or_default();
+        return Err(CrateReleaseError::UnexpectedDirty {
+            repo: repo_root.to_path_buf(),
+            path,
+            manifest,
+        });
+    }
+    if let Some(path) = dirty.iter().find(|p| !allowed.contains(*p)) {
+        return Err(CrateReleaseError::UnexpectedDirty {
+            repo: repo_root.to_path_buf(),
+            path: path.clone(),
+            manifest,
+        });
+    }
+    Ok(DirtyAllowance::AllowDirty)
+}
+
+/// The argv of one `cargo publish`. `--allow-dirty` is present only for a
+/// [`DirtyAllowance::AllowDirty`].
+pub fn publish_args(request: &CratePublishRequest<'_>, allowance: DirtyAllowance) -> Vec<String> {
+    let mut args = vec![
+        "publish".to_owned(),
+        "--registry".to_owned(),
+        request.registry_name.to_owned(),
+        "--package".to_owned(),
+        request.crate_name.to_owned(),
+        "--manifest-path".to_owned(),
+        request.manifest_path.display().to_string(),
+        "--target-dir".to_owned(),
+        request.target_dir.display().to_string(),
+    ];
+    if allowance.allows_dirty() {
+        args.push("--allow-dirty".to_owned());
+    }
+    args
 }
 
 /// Refuse a crate version the registry already holds, before any upload. The registry guard
@@ -357,6 +488,7 @@ pub fn release_crates(
             crate_name: &item.target.repository,
             version,
             manifest_path,
+            repo_root,
             index_url: &item.index_url,
             credential_provider: &item.credential_provider,
             target_dir: &target_dir,
@@ -391,16 +523,11 @@ impl CratePublisher for CargoRegistryPublisher {
             });
         }
         let version = manifest_version.to_string();
+        // The staged manifest is uncommitted, so cargo's package dirty check would refuse it.
+        // The allowance is narrow: only the release manifest (and its expected companions).
+        let allowance = dirty_allowance(request.repo_root, request.manifest_path)?;
         let output = Command::new(request.cargo)
-            .arg("publish")
-            .arg("--registry")
-            .arg(request.registry_name)
-            .arg("--package")
-            .arg(request.crate_name)
-            .arg("--manifest-path")
-            .arg(request.manifest_path)
-            .arg("--target-dir")
-            .arg(request.target_dir)
+            .args(publish_args(request, allowance))
             // The registry address is deployment configuration. The credential provider is the
             // only credential path: cargo runs it and reads the token from it, caretaker never
             // does. Neither value is the token.
@@ -717,6 +844,45 @@ mod tests {
         assert!(publisher.calls.lock().unwrap().is_empty());
     }
 
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A committed single-crate git repository whose manifest carries `version`.
+    fn git_crate(version: &str) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        git(p, &["init", "-q", "-b", "main"]);
+        git(p, &["config", "user.name", "t"]);
+        git(p, &["config", "user.email", "t@example.invalid"]);
+        git(p, &["config", "commit.gpgsign", "false"]);
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::write(p.join("src/lib.rs"), "").unwrap();
+        std::fs::write(
+            p.join("Cargo.toml"),
+            format!("[package]\nname = \"td\"\nversion = \"{version}\"\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "feat: init"]);
+        d
+    }
+
     fn fake_cargo(dir: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         let path = dir.join("fake-cargo");
@@ -726,6 +892,7 @@ mod tests {
     }
 
     fn request<'a>(
+        repo_root: &'a Path,
         manifest: &'a Path,
         target_dir: &'a Path,
         cargo: &'a Path,
@@ -736,6 +903,7 @@ mod tests {
             crate_name: "td",
             version,
             manifest_path: manifest,
+            repo_root,
             index_url: "sparse+https://registry.invalid/index/",
             credential_provider: "cargo:token-from-stdin",
             target_dir,
@@ -743,27 +911,27 @@ mod tests {
         }
     }
 
+    fn release_version() -> SemVer {
+        SemVer {
+            major: 0,
+            minor: 1,
+            patch: 1,
+        }
+    }
+
     /// G1: the real publisher refuses a manifest that is not the release version, before cargo runs.
     #[test]
     fn the_real_publisher_refuses_a_pre_bump_manifest_before_running_cargo() {
-        let d = tempfile::tempdir().unwrap();
-        let manifest = d.path().join("Cargo.toml");
-        std::fs::write(&manifest, "[package]\nname = \"td\"\nversion = \"0.1.0\"\n").unwrap();
-        let target = d.path().join("target");
-        let marker = d.path().join("cargo-ran");
-        let cargo = fake_cargo(d.path(), &format!("touch '{}'\n", marker.display()));
+        let d = git_crate("0.1.0");
+        let p = d.path();
+        let manifest = p.join("Cargo.toml");
+        let target = p.join("target");
+        let marker = p.join("cargo-ran");
+        let tools = tempfile::tempdir().unwrap();
+        let cargo = fake_cargo(tools.path(), &format!("touch '{}'\n", marker.display()));
 
         let err = CargoRegistryPublisher
-            .publish(&request(
-                &manifest,
-                &target,
-                &cargo,
-                SemVer {
-                    major: 0,
-                    minor: 1,
-                    patch: 1,
-                },
-            ))
+            .publish(&request(p, &manifest, &target, &cargo, release_version()))
             .unwrap_err();
 
         assert!(
@@ -773,16 +941,17 @@ mod tests {
         assert!(!marker.exists(), "cargo ran before the manifest version check");
     }
 
-    /// G1: the receipt names the version the manifest carried (the one cargo uploaded), and the
-    /// digest is the packaged artefact's.
+    /// G1 + G2: the receipt names the version the manifest carried (the one cargo uploaded), the
+    /// digest is the packaged artefact's, and a clean tree needs no dirty allowance.
     #[test]
     fn the_real_publisher_receipts_the_version_the_manifest_carried() {
-        let d = tempfile::tempdir().unwrap();
-        let manifest = d.path().join("Cargo.toml");
-        std::fs::write(&manifest, "[package]\nname = \"td\"\nversion = \"0.1.1\"\n").unwrap();
-        let target = d.path().join("target");
+        let d = git_crate("0.1.1");
+        let p = d.path();
+        let manifest = p.join("Cargo.toml");
+        let target = p.join("target");
+        let tools = tempfile::tempdir().unwrap();
         let cargo = fake_cargo(
-            d.path(),
+            tools.path(),
             &format!(
                 "mkdir -p '{}'\nprintf 'fake crate' > '{}'\n",
                 target.join("package").display(),
@@ -791,16 +960,7 @@ mod tests {
         );
 
         let receipt = CargoRegistryPublisher
-            .publish(&request(
-                &manifest,
-                &target,
-                &cargo,
-                SemVer {
-                    major: 0,
-                    minor: 1,
-                    patch: 1,
-                },
-            ))
+            .publish(&request(p, &manifest, &target, &cargo, release_version()))
             .unwrap();
 
         assert_eq!(receipt.version, "0.1.1");
@@ -809,6 +969,84 @@ mod tests {
         assert_eq!(
             receipt.digest,
             format!("sha256:{}", hex::encode(Sha256::digest(b"fake crate")))
+        );
+    }
+
+    /// G2: the allowance is exactly the staged release manifest (and its expected companions),
+    /// never a blanket `--allow-dirty`.
+    #[test]
+    fn the_dirty_allowance_is_only_the_release_manifest() {
+        let d = git_crate("0.1.1");
+        let p = d.path();
+        let manifest = p.join("Cargo.toml");
+        assert_eq!(dirty_allowance(p, &manifest).unwrap(), DirtyAllowance::Clean);
+
+        // The staged release manifest is the one dirty path the release makes.
+        std::fs::write(
+            &manifest,
+            "[package]\nname = \"td\"\nversion = \"0.2.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        assert_eq!(dirty_allowance(p, &manifest).unwrap(), DirtyAllowance::AllowDirty);
+
+        // Cargo.lock is an expected companion of the manifest.
+        std::fs::write(p.join("Cargo.lock"), "# lock\n").unwrap();
+        assert_eq!(dirty_allowance(p, &manifest).unwrap(), DirtyAllowance::AllowDirty);
+
+        // Any other dirty file refuses, typed, before the publish.
+        std::fs::write(p.join("src/lib.rs"), "// stray\n").unwrap();
+        let err = dirty_allowance(p, &manifest).unwrap_err();
+        assert!(matches!(err, CrateReleaseError::UnexpectedDirty { .. }), "{err}");
+    }
+
+    /// G2: `--allow-dirty` is in the argv only for the narrow allowance.
+    #[test]
+    fn allow_dirty_is_only_in_argv_for_the_narrow_allowance() {
+        let d = git_crate("0.1.1");
+        let p = d.path();
+        let manifest = p.join("Cargo.toml");
+        let target = p.join("target");
+        let req = request(p, &manifest, &target, Path::new("cargo"), release_version());
+        assert!(publish_args(&req, DirtyAllowance::AllowDirty).contains(&"--allow-dirty".to_owned()));
+        assert!(!publish_args(&req, DirtyAllowance::Clean).contains(&"--allow-dirty".to_owned()));
+    }
+
+    /// G2 against the REAL cargo (no fake binary): cargo's package step refuses a dirty packaged
+    /// manifest without `--allow-dirty` and accepts it with the flag. This is the behavior the
+    /// narrow allowance exists for.
+    #[test]
+    fn real_cargo_refuses_a_dirty_manifest_unless_allow_dirty() {
+        let d = git_crate("0.1.0");
+        let p = d.path();
+        std::fs::write(
+            p.join("Cargo.toml"),
+            "[package]\nname = \"td\"\nversion = \"0.1.1\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let target = p.join("target");
+        let run = |extra: &[&str]| {
+            Command::new("cargo")
+                .args(["package", "--no-verify", "--manifest-path"])
+                .arg(p.join("Cargo.toml"))
+                .arg("--target-dir")
+                .arg(&target)
+                .args(extra)
+                .env("CARGO_NET_OFFLINE", "true")
+                .output()
+                .unwrap()
+        };
+        let refused = run(&[]);
+        assert!(
+            !refused.status.success(),
+            "cargo packaged a dirty manifest without --allow-dirty"
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("--allow-dirty"), "{stderr}");
+        let allowed = run(&["--allow-dirty"]);
+        assert!(
+            allowed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&allowed.stderr)
         );
     }
 }

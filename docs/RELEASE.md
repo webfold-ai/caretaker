@@ -187,6 +187,12 @@ signed `evidence.jsonl` receipt, exactly like image digests. If the publish fail
 lockfile, changelog and evidence are restored from the pre-write snapshot and no release commit or
 tag exists.
 
+**The uncommitted staged manifest (the chosen mechanism).** The staged manifest is uncommitted when
+cargo runs, and cargo's package dirty check refuses that. `apply` grants a **narrow, typed
+`--allow-dirty`** only when the dirty set is exactly the staged release manifest plus its expected
+`Cargo.lock` / `Cargo.toml.orig` companions; any other dirty path is refused with
+`UnexpectedDirty` before the publish. There is no blanket `--allow-dirty` and no `--allow-staged`.
+
 ### The publish credential
 
 caretaker never reads the publish token. It requires cargo's credential provider to be configured
@@ -210,6 +216,7 @@ from the publish provider.
 | the registry index is unset | typed `MissingIndex`, refused before any build or publish |
 | the registry already holds the version being released (exact) | typed `AlreadyPublished`, refused before any upload: a published version is never moved |
 | the registry holds a **higher** version | the unwaivable guard Rule (a) `registry-ahead-of-history`, refused before any upload (an unverified allowance never waives it) |
+| a dirty path other than the staged release manifest (`Cargo.toml`, `Cargo.lock`, `Cargo.toml.orig`) | typed `UnexpectedDirty`, refused before the publish - never a blanket `--allow-dirty` |
 | `cargo publish` fails | typed `PublishFailed`; since the publish runs before the commit, there is **no release commit and no tag** to unwind |
 
 A crate cannot be unpublished, so a failure after a successful publish (for example in the commit
