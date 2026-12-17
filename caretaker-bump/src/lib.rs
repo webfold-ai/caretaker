@@ -49,6 +49,7 @@ extern crate self as caretaker_bump;
 pub mod apply;
 pub mod changelog;
 pub mod commit;
+pub mod crates;
 pub mod evidence;
 pub mod history;
 pub mod image;
@@ -58,6 +59,11 @@ pub mod rewrite;
 pub mod version;
 
 pub use commit::{parse_log_range, CommitKind, ConventionalCommit};
+pub use crates::{
+    cargo_registry_env, credential_provider_env, index_env, refuse_already_published, release_crates,
+    CargoRegistryPublisher, CratePublishRequest, CratePublisher, CrateReceipt, CrateReleaseError,
+    CrateReleaseOptions, CREDENTIAL_PROVIDER_ENV_SUFFIX, INDEX_ENV_SUFFIX,
+};
 pub use image::{
     check_credential_metadata, default_slot_dir, default_slot_path, image_tag, owner_setup_line,
     owner_verdict, publish_image_tags, push_slot_env, release_images, tag_image_layout, CredentialSlotError,
