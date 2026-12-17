@@ -267,7 +267,7 @@ mod tests {
             "https://gitlab.com/webfold-ai/caretaker.git",
             "https://github.com/webfold-ai",
             "https://github.com/webfold-ai/caretaker/pull/1",
-            "/srv/git/caretaker.git",
+            "../caretaker.git",
             "",
         ] {
             assert!(
