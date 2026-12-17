@@ -15,12 +15,19 @@ use crate::placeholder::is_real_secret_value;
 use crate::{Category, RedactionCounts};
 
 /// Redact every leaf string of a parsed JSON value in place.
+///
+/// `link` is the rule for `url`/`uri` fields, and `skip_structural` says whether
+/// fields that are structurally never secrets (ids, paths) are left alone. A
+/// transcript answers yes; an output seam answers no, because a token in a
+/// `path` is still a token.
 pub(crate) fn redact_value(
     value: &mut Value,
     counts: &mut RedactionCounts,
     leaf: &dyn Fn(&str) -> (String, RedactionCounts),
+    link: &dyn Fn(&str) -> (String, RedactionCounts),
+    skip_structural: bool,
 ) {
-    walk(value, "", false, counts, leaf);
+    walk(value, "", false, counts, leaf, link, skip_structural);
 }
 
 fn walk(
@@ -29,6 +36,8 @@ fn walk(
     credential_context: bool,
     counts: &mut RedactionCounts,
     leaf: &dyn Fn(&str) -> (String, RedactionCounts),
+    link: &dyn Fn(&str) -> (String, RedactionCounts),
+    skip_structural: bool,
 ) {
     match value {
         Value::Object(map) => {
@@ -40,16 +49,32 @@ fn walk(
             }
             let credential_context = credential_context || is_credential_object(map);
             for (child_key, child) in map.iter_mut() {
-                if is_structural_field(child_key) {
+                if skip_structural && is_structural_field(child_key) {
                     continue;
                 }
                 let child_key = child_key.clone();
-                walk(child, &child_key, credential_context, counts, leaf);
+                walk(
+                    child,
+                    &child_key,
+                    credential_context,
+                    counts,
+                    leaf,
+                    link,
+                    skip_structural,
+                );
             }
         }
         Value::Array(items) => {
             for item in items {
-                walk(item, key, credential_context, counts, leaf);
+                walk(
+                    item,
+                    key,
+                    credential_context,
+                    counts,
+                    leaf,
+                    link,
+                    skip_structural,
+                );
             }
         }
         Value::String(text) => {
@@ -58,10 +83,10 @@ fn walk(
             // link — but a credential *inside* one is still a leak, so the
             // URI/DSN password layers run on it in a link-preserving form.
             if is_link_field(&key.to_ascii_lowercase()) {
-                let out = crate::redact_link(text);
-                if out.changed() {
-                    *text = out.text;
-                    counts.merge(&out.counts);
+                let (link_text, link_counts) = link(text);
+                if link_counts.total() > 0 {
+                    *text = link_text;
+                    counts.merge(&link_counts);
                 }
                 return;
             }
@@ -193,11 +218,9 @@ mod tests {
 
     #[test]
     fn a_path_field_survives() {
-        let input = r#"{"file_path":"/Users/nafiz/Development/atlas/src/lib.rs"}"#;
+        let input = r#"{"file_path":"/home/user/Development/atlas/src/lib.rs"}"#;
         let out = redact_json(input);
-        assert!(out
-            .text
-            .contains("/Users/nafiz/Development/atlas/src/lib.rs"));
+        assert!(out.text.contains("/home/user/Development/atlas/src/lib.rs"));
     }
 
     #[test]
@@ -257,7 +280,7 @@ mod tests {
         for input in [
             r#"{"url":"https://example.com/very/long/path"}"#,
             r#"{"url":"https://cdn.example.com/build/artifacts/2026-07-27/bundle.min.js?version=1720000000"}"#,
-            r#"{"uri":"file:///Users/nafiz/Development/atlas/src/lib.rs"}"#,
+            r#"{"uri":"file:///home/user/Development/atlas/src/lib.rs"}"#,
         ] {
             let out = redact_json(input);
             assert_eq!(out.counts.total(), 0, "over-redacted: {}", out.text);

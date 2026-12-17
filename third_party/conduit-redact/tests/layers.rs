@@ -196,7 +196,7 @@ fn a_realistic_env_file_dump_is_scrubbed_but_still_readable() {
          GITHUB_TOKEN={github_token}\n\
          LOG_LEVEL=debug\n\
          PORT=8080\n\
-         PWD=/Users/nafiz/Development/atlas"
+         PWD=/home/user/Development/atlas"
     );
 
     let out = redact(&input);
@@ -206,7 +206,7 @@ fn a_realistic_env_file_dump_is_scrubbed_but_still_readable() {
     assert!(out.text.contains("LOG_LEVEL=debug"), "{}", out.text);
     assert!(out.text.contains("PORT=8080"), "{}", out.text);
     assert!(
-        out.text.contains("PWD=/Users/nafiz/Development/atlas"),
+        out.text.contains("PWD=/home/user/Development/atlas"),
         "{}",
         out.text
     );

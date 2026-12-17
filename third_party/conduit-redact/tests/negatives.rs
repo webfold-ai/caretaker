@@ -71,7 +71,7 @@ fn keys_that_merely_contain_a_credential_word_are_untouched() {
         "cache_key=user:1234:profile",
         "primary_key=id",
         "sort_key=created_at",
-        "PWD=/Users/nafiz/Development/atlas",
+        "PWD=/home/user/Development/atlas",
     ] {
         assert_untouched(input);
     }
@@ -157,7 +157,7 @@ fn a_url_field_keeps_its_host_and_path() {
 
 #[test]
 fn json_structure_field_names_and_ids_survive() {
-    let input = r#"{"session_id":"xJ3kQ9vB2mZ7pL5rT8wN4cF6yH1sD0gA","file_path":"/Users/nafiz/dev/atlas/src/lib.rs","role":"assistant"}"#;
+    let input = r#"{"session_id":"xJ3kQ9vB2mZ7pL5rT8wN4cF6yH1sD0gA","file_path":"/home/user/dev/atlas/src/lib.rs","role":"assistant"}"#;
     let out = redact_json(input);
     assert!(
         !out.text.contains(PLACEHOLDER),

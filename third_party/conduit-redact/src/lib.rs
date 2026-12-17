@@ -46,7 +46,6 @@
 //! decorative. That property is also what makes redaction **idempotent**:
 //! running the pass twice produces the same output.
 
-mod bearer;
 mod credential;
 mod dsn;
 mod entropy;
@@ -54,6 +53,7 @@ mod json;
 mod placeholder;
 mod provider;
 mod region;
+mod terredactal;
 mod uri;
 mod vendor;
 mod vendor_rules;
@@ -75,6 +75,8 @@ pub enum Category {
     CredentialedUri,
     ConnectionString,
     CredentialValue,
+    /// The terredactal detector (`pii-core`'s credential classes).
+    Terredactal,
 }
 
 impl Category {
@@ -87,17 +89,19 @@ impl Category {
             Self::CredentialedUri => "credentialed_uri",
             Self::ConnectionString => "connection_string",
             Self::CredentialValue => "credential_value",
+            Self::Terredactal => "terredactal",
         }
     }
 
     /// Every category, for iterating a tally.
-    pub const ALL: [Category; 6] = [
+    pub const ALL: [Category; 7] = [
         Self::Entropy,
         Self::VendorRule,
         Self::ProviderToken,
         Self::CredentialedUri,
         Self::ConnectionString,
         Self::CredentialValue,
+        Self::Terredactal,
     ];
 }
 
@@ -109,7 +113,7 @@ impl Category {
 /// layers agreeing about one secret count once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RedactionCounts {
-    counts: [u32; 6],
+    counts: [u32; Category::ALL.len()],
 }
 
 impl RedactionCounts {
@@ -180,7 +184,6 @@ pub fn redact(input: &str) -> Redacted {
     let mut regions = entropy::detect(input);
     regions.extend(vendor::detect(input));
     regions.extend(provider::detect(input));
-    regions.extend(bearer::detect(input));
     regions.extend(uri::detect(input));
     regions.extend(dsn::detect(input));
     regions.extend(credential::detect(input));
@@ -208,7 +211,6 @@ pub fn detect_categories(input: &str) -> Vec<Category> {
     let mut regions = entropy::detect(input);
     regions.extend(vendor::detect(input));
     regions.extend(provider::detect(input));
-    regions.extend(bearer::detect(input));
     regions.extend(uri::detect(input));
     regions.extend(dsn::detect(input));
     regions.extend(credential::detect(input));
@@ -243,13 +245,106 @@ pub(crate) fn redact_link(input: &str) -> Redacted {
     let mut regions = uri::detect_userinfo_passwords(input);
     regions.extend(dsn::detect_password_values(input));
     regions.extend(provider::detect(input));
+    finish(input, regions)
+}
 
+/// The output-seam twin of [`redact_link`]: the whole userinfo goes
+/// (`scheme://[REDACTED]@host`), so the host and path survive while the user
+/// name and the secret both stop being readable. The terredactal layer runs too.
+fn redact_link_output(input: &str) -> Redacted {
+    let mut regions = uri::detect_userinfo(input);
+    regions.extend(uri::detect_truncated_userinfo(input));
+    regions.extend(dsn::detect_password_values(input));
+    regions.extend(provider::detect(input));
+    regions.extend(terredactal::detect(input));
+    finish(input, regions)
+}
+
+fn finish(input: &str, regions: Vec<region::Region>) -> Redacted {
     let (text, replaced) = region::apply(input, regions, PLACEHOLDER);
     let mut counts = RedactionCounts::default();
     for category in replaced {
         counts.record(category);
     }
     Redacted { text, counts }
+}
+
+/// **The one function every output seam calls.** Tool results, gateway bodies,
+/// traces and artefacts carry output, not transcripts: a URL printed by a CLI
+/// keeps its host and loses its userinfo (`scheme://[REDACTED]@host`), and every
+/// secret layer runs over the text - the vendored corpus, the provider
+/// prefixes, the entropy pass, DSNs and credential assignments, and the
+/// terredactal detector.
+///
+/// The difference from [`redact`] is the URL rule, not the detector set: a
+/// transcript's job is to record that a connection string existed, while an
+/// output seam's job is to make sure the credential in it is not readable
+/// anywhere downstream. Neither reimplements the others.
+pub fn redact_output(input: &str) -> Redacted {
+    if input.is_empty() {
+        return Redacted::clean(input);
+    }
+    finish(input, output_regions(input))
+}
+
+/// Every layer the output seam runs, over one string.
+///
+/// One list, so [`redact_output`] and [`detect_output_categories`] cannot drift
+/// apart - and so a mutation that removes a layer turns the diagnostic red too.
+fn output_regions(input: &str) -> Vec<region::Region> {
+    let mut regions = entropy::detect(input);
+    regions.extend(vendor::detect(input));
+    regions.extend(provider::detect(input));
+    regions.extend(uri::detect_userinfo(input));
+    regions.extend(uri::detect_truncated_userinfo(input));
+    regions.extend(dsn::detect(input));
+    regions.extend(credential::detect(input));
+    regions.extend(terredactal::detect(input));
+    regions
+}
+
+/// Which layers flag something in `input` at the output seam, each once - the
+/// diagnostic twin of [`redact_output`], for tests and for a caller that wants
+/// to know *what kind* of secret it is without the text.
+pub fn detect_output_categories(input: &str) -> Vec<Category> {
+    let mut found: Vec<Category> = output_regions(input)
+        .into_iter()
+        .filter(|r| r.start < r.end)
+        .map(|r| r.category)
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Which seam is calling: a transcript keeps structure, an output seam keeps
+/// nothing that could be a credential.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Transcript,
+    Output,
+}
+
+impl Mode {
+    fn redact(self, value: &str) -> Redacted {
+        match self {
+            Self::Transcript => redact(value),
+            Self::Output => redact_output(value),
+        }
+    }
+
+    fn link(self, value: &str) -> Redacted {
+        match self {
+            Self::Transcript => redact_link(value),
+            Self::Output => redact_link_output(value),
+        }
+    }
+
+    /// A transcript keeps id and path fields by name; an output seam reads
+    /// every string, because a token does not stop being one in a `path`.
+    fn skips_structural_fields(self) -> bool {
+        matches!(self, Self::Transcript)
+    }
 }
 
 /// Redact a payload whose shape is unknown — the right call for tool arguments
@@ -262,21 +357,31 @@ pub(crate) fn redact_link(input: &str) -> Redacted {
 /// [`redact`] pass. The counts are whichever path produced them; nothing is
 /// dropped in the dispatch.
 pub fn redact_auto(input: &str) -> Redacted {
+    redact_auto_mode(input, Mode::Transcript)
+}
+
+/// [`redact_auto`] for an output seam: the same dispatch, over
+/// [`redact_output`] and [`redact_output_json`].
+pub fn redact_output_auto(input: &str) -> Redacted {
+    redact_auto_mode(input, Mode::Output)
+}
+
+fn redact_auto_mode(input: &str, mode: Mode) -> Redacted {
     let trimmed = input.trim();
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
             if value.is_object() || value.is_array() {
-                return redact_json(trimmed);
+                return redact_json_mode(trimmed, mode);
             }
         }
         // JSONL parses as no single value, so the check above declines it and
         // the flat pass gets a document it was never meant to see. `redact_json`
         // has always walked this shape; only the dispatch could not name it.
         if is_jsonl(trimmed) {
-            return redact_json(trimmed);
+            return redact_json_mode(trimmed, mode);
         }
     }
-    redact(input)
+    mode.redact(input)
 }
 
 /// Is this input JSONL: two or more lines, each its own JSON object or array?
@@ -328,26 +433,41 @@ pub fn redact_bytes(input: &[u8]) -> Option<Redacted> {
 /// in agent transcripts. Any line that does not parse falls back to [`redact`],
 /// so a truncated or malformed transcript is still scrubbed rather than skipped.
 pub fn redact_json(input: &str) -> Redacted {
+    redact_json_mode(input, Mode::Transcript)
+}
+
+/// [`redact_json`] for an output seam: the same walk, over [`redact_output`]
+/// and the userinfo-keeping link rule.
+pub fn redact_output_json(input: &str) -> Redacted {
+    redact_json_mode(input, Mode::Output)
+}
+
+fn redact_json_mode(input: &str, mode: Mode) -> Redacted {
     if input.trim().is_empty() {
         return Redacted::clean(input);
     }
 
     let leaf = |value: &str| {
-        let out = redact(value);
+        let out = mode.redact(value);
         (out.text, out.counts)
     };
+    let link = |value: &str| {
+        let out = mode.link(value);
+        (out.text, out.counts)
+    };
+    let structural = mode.skips_structural_fields();
 
     // Whole-input parse first: a pretty-printed object spans many lines, and
     // treating it line-by-line would fall back to flat redaction and destroy the
     // very identifiers the walk exists to protect.
     if let Ok(mut value) = serde_json::from_str::<serde_json::Value>(input) {
         let mut counts = RedactionCounts::default();
-        json::redact_value(&mut value, &mut counts, &leaf);
+        json::redact_value(&mut value, &mut counts, &leaf, &link, structural);
         return match serde_json::to_string(&value) {
             Ok(text) => Redacted { text, counts },
             // Re-serialising a value we just parsed cannot realistically fail,
             // but redaction must never be the thing that loses a turn.
-            Err(_) => redact(input),
+            Err(_) => mode.redact(input),
         };
     }
 
@@ -364,21 +484,21 @@ pub fn redact_json(input: &str) -> Redacted {
         match serde_json::from_str::<serde_json::Value>(line) {
             Ok(mut value) => {
                 let mut line_counts = RedactionCounts::default();
-                json::redact_value(&mut value, &mut line_counts, &leaf);
+                json::redact_value(&mut value, &mut line_counts, &leaf, &link, structural);
                 match serde_json::to_string(&value) {
                     Ok(text) => {
                         out.push_str(&text);
                         counts.merge(&line_counts);
                     }
                     Err(_) => {
-                        let fallback = redact(line);
+                        let fallback = mode.redact(line);
                         out.push_str(&fallback.text);
                         counts.merge(&fallback.counts);
                     }
                 }
             }
             Err(_) => {
-                let fallback = redact(line);
+                let fallback = mode.redact(line);
                 out.push_str(&fallback.text);
                 counts.merge(&fallback.counts);
             }
@@ -409,6 +529,64 @@ mod tests {
     #[test]
     fn category_names_are_stable() {
         assert_eq!(Category::Entropy.as_str(), "entropy");
-        assert_eq!(Category::ALL.len(), 6);
+        assert_eq!(Category::ALL.len(), 7);
+    }
+
+    #[test]
+    fn the_output_seam_keeps_the_host_and_drops_the_userinfo() {
+        let out = redact_output("push https://deploy:S3cr3tP4ss@git.example.com/o/r.git now");
+        assert_eq!(
+            out.text,
+            "push https://[REDACTED]@git.example.com/o/r.git now"
+        );
+        assert_eq!(out.counts.get(Category::CredentialedUri), 1);
+    }
+
+    #[test]
+    fn the_output_seam_redacts_a_jwt() {
+        // Assembled at run time; the terredactal layer names it JWT.
+        let jwt = format!(
+            "{}.{}.{}",
+            "eyJhbGciOiJIUzI1NiJ9",
+            "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+            "dozjgNryP4J3jVmNHl0w5NX_MnYUBVLMCJa-_Qm4tZ"
+        );
+        let out = redact_output(&format!("Authorization: Bearer {jwt}"));
+        assert!(!out.text.contains(&jwt), "{}", out.text);
+        assert!(out.text.contains(PLACEHOLDER));
+        assert!(out.counts.total() >= 1);
+    }
+
+    #[test]
+    fn the_output_seam_counts_the_terredactal_layer() {
+        // The diagnostic lists every layer that flags, before the merge picks
+        // one category per span - so a JWT that a vendor rule also catches still
+        // proves the terredactal layer is wired. Removing terredactal::detect
+        // from output_regions drops it from this list and makes this red.
+        let jwt = format!(
+            "{}.{}.{}",
+            "eyJhbGciOiJIUzI1NiJ9",
+            "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+            "dozjgNryP4J3jVmNHl0w5NX_MnYUBVLMCJa-_Qm4tZ"
+        );
+        let categories = detect_output_categories(&jwt);
+        assert!(
+            categories.contains(&Category::Terredactal),
+            "categories: {categories:?}"
+        );
+    }
+
+    #[test]
+    fn the_output_seam_is_idempotent() {
+        let once = redact_output("API_KEY=supersecretvalue123 and postgres://a:hunter2@db/x");
+        let twice = redact_output(&once.text);
+        assert_eq!(
+            once.text,
+            twice.text,
+            "second pass: {:?} counts {:?}",
+            twice.text,
+            twice.counts.entries()
+        );
+        assert_eq!(twice.counts.total(), 0);
     }
 }

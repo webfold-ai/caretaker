@@ -1318,7 +1318,7 @@ mod tests {
         // The quoted line is output. It goes through the ONE redaction
         // function; the mutation control is that the raw doc does carry the
         // shapes, so removing the redaction turns this red.
-        let doc = "# Install\n\nNo release is published yet: ghp_SYNTHETIC0000000000000000000000000000 https://user:SYNTHETIC-password-000@example.invalid/x Bearer SYNTHETIC-bearer-000000000000000000000000\n";
+        let doc = "# Install\n\nNo release is published yet: ghp_SYNTHETIC0000000000000000000000000000 jane.doe@example.com 123-45-6789 https://a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2@x.io\n";
         assert!(doc.contains("SYNTHETIC0000000000000000000000000000"));
         let s = scratch();
         write(s.path(), "docs/INSTALL.md", doc);
@@ -1328,8 +1328,9 @@ mod tests {
         let finding = &findings[0];
         for needle in [
             "SYNTHETIC0000000000000000000000000000",
-            "SYNTHETIC-password-000",
-            "SYNTHETIC-bearer-000000000000000000000000",
+            "a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2",
+            "jane.doe@example.com",
+            "123-45-6789",
         ] {
             assert!(
                 !finding.contains(needle),

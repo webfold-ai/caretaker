@@ -417,8 +417,8 @@ fn redact_event(event: &EvidenceEvent) -> EvidenceEvent {
         error!("evidence: could not render an event for redaction");
         return safe_fallback();
     };
-    let redacted = conduit_redact::redact_json(&text);
-    match serde_json::from_str(&redacted.text) {
+    let redacted = caretaker_redact::redact_json_text(&text);
+    match serde_json::from_str(&redacted) {
         Ok(event) => event,
         Err(e) => {
             error!(error = %e, "evidence: a redacted event no longer parsed; carrying a redaction event instead");
@@ -1467,14 +1467,19 @@ mod tests {
         let token = "ghp_SYNTHETIC0000000000000000000000000000";
         let url = "https://user:SYNTHETIC-password-000@example.invalid/repo.git";
         let bearer = "Bearer SYNTHETIC-bearer-000000000000000000000000";
+        let opaque = "https://a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2@github.invalid/o/r";
+        let email = "jane.doe@example.com";
+        let ssn = "123-45-6789";
         let event = EvidenceEvent::Rank0Gate(Rank0GateResult::new(
             "gate",
-            format!("token {token} url {url} header {bearer}"),
+            format!("token {token} url {url} header {bearer} opaque {opaque} mail {email} ssn {ssn}"),
             0,
             "ci",
         ));
         let raw = serde_json::to_string(&event).unwrap();
         assert!(raw.contains(token));
+        assert!(raw.contains(email));
+        assert!(raw.contains(ssn));
 
         let sink = StdoutJsonlSink::in_memory(Signer::generate());
         sink.emit(&event);
@@ -1483,6 +1488,9 @@ mod tests {
             token,
             "SYNTHETIC-password-000",
             "SYNTHETIC-bearer-000000000000000000000000",
+            "a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2",
+            email,
+            ssn,
         ] {
             assert!(
                 !line.contains(needle),
@@ -1490,7 +1498,7 @@ mod tests {
             );
         }
         assert!(
-            line.contains(conduit_redact::PLACEHOLDER) || line.contains("[GITHUB_TOKEN]"),
+            line.contains(caretaker_redact::PLACEHOLDER) || line.contains("[GITHUB_TOKEN]"),
             "no redaction marker: {line}"
         );
     }

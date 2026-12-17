@@ -5,6 +5,7 @@ members = [
     "caretakerd",
     "caretakerctl",
     "caretaker-domain",
+    "caretaker-redact",
     "caretaker-forge",
     "caretaker-forge-github",
     "caretaker-forge-gitlab",

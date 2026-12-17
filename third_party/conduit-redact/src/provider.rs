@@ -67,6 +67,15 @@ const PROVIDER_PATTERNS: &[(&str, &str)] = &[
         "slack-token",
         r"(?:^|[^A-Za-z0-9])(xox[baprse]-[A-Za-z0-9-]{10,})",
     ),
+    // An OAuth bearer credential: `Authorization: Bearer <opaque>` (or any
+    // `Bearer <token>`). The opaque body has no prefix of its own, so nothing
+    // else in the crate can tell it from a random word - the label is the only
+    // evidence, and it is enough. The 16-char floor keeps prose like
+    // `bearer authentication` out.
+    (
+        "bearer-token",
+        r"(?i)\bbearer[ \t]+([A-Za-z0-9\-._~+/]{16,}=*)",
+    ),
 ];
 
 fn patterns() -> &'static [(&'static str, Regex)] {
@@ -151,6 +160,17 @@ mod tests {
         // The reason short prefixes are anchored and long ones are not.
         assert!(detect("disk-management-controller-service").is_empty());
         assert!(detect("the risk-assessment-framework-v2 doc").is_empty());
+    }
+
+    #[test]
+    fn a_bearer_credential_is_found_by_its_label_alone() {
+        // Low entropy on purpose: no other layer can see it, so removing the
+        // bearer rule makes this test (and the seam test built on it) red.
+        let opaque = "0123456789abcdef0123456789abcdef";
+        let input = format!("Authorization: Bearer {opaque}");
+        let regions = detect(&input);
+        assert_eq!(regions.len(), 1);
+        assert_eq!(&input[regions[0].start..regions[0].end], opaque);
     }
 
     #[test]

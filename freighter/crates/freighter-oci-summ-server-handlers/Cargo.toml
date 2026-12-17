@@ -28,8 +28,8 @@ tracing = "0.1"
 clap = { version = "4", features = ["derive", "env"] }
 uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
-# The ONE redaction core, for the metadata the registry publishes.
-conduit-redact = { path = "../../../third_party/conduit-redact" }
+# The ONE composed redaction function, for the metadata the registry publishes.
+caretaker-redact = { path = "../../../caretaker-redact" }
 
 [dev-dependencies]
 tempfile = "3"

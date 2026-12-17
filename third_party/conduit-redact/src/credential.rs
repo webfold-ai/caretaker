@@ -373,7 +373,7 @@ mod tests {
 
     #[test]
     fn the_present_working_directory_variable_is_not_a_password() {
-        assert!(spans("PWD=/Users/nafiz/Development/atlas").is_empty());
+        assert!(spans("PWD=/home/user/Development/atlas").is_empty());
     }
 
     #[test]

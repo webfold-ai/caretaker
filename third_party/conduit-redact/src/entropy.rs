@@ -53,11 +53,157 @@ pub(crate) fn detect(input: &str) -> Vec<Region> {
             }
         }
 
+        if is_digest(input, start, end, &input[start..end]) {
+            continue;
+        }
         if shannon_entropy(&input[start..end]) > ENTROPY_THRESHOLD {
             regions.push(Region::new(start, end, Category::Entropy));
         }
     }
     regions
+}
+
+/// Is this token a content digest rather than a credential?
+///
+/// A hash is high-entropy by construction, so the layer above flags every one -
+/// and a tool result is full of them: `sha256sum` output, a git commit, a Docker
+/// image digest, an npm lockfile's `sha512-` integrity. Redacting those destroys
+/// the very identifiers a transcript exists to record. The shapes are narrow and
+/// format-anchored (hex of a digest length, an SRI algorithm prefix, an
+/// algorithm label immediately before the value), so a key that merely happens to
+/// be hex is still caught unless it is exactly a digest's length.
+///
+/// The cost is deliberate: a hex-encoded secret of exactly 32/40/64/128
+/// characters passes this layer. The vendor corpus and the provider prefixes
+/// still see it, and a digest is the far more common thing in a tool result.
+fn is_digest(input: &str, start: usize, end: usize, token: &str) -> bool {
+    if matches!(token.len(), 32 | 40 | 64 | 128) && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return true;
+    }
+    let lower = token.to_ascii_lowercase();
+    if ["sha1-", "sha256-", "sha384-", "sha512-", "md5-", "blake3-"]
+        .iter()
+        .any(|algo| lower.starts_with(algo))
+    {
+        return true;
+    }
+    // The token is one segment of a digest, split by `/` or `+` in its base64:
+    // judge the whole word, not the segment, so every segment of
+    // `sha256:47DEQpj8HBSa+/TImW+...` is exempt, not only the first.
+    let word_char =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '+' | '/' | '_' | '=' | '-');
+    let word_start = input[..start]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !word_char(*c))
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let word_end = input[end..]
+        .find(|c: char| !word_char(c))
+        .map_or(input.len(), |i| end + i);
+    let raw_word = &input[word_start..word_end];
+    if is_ksuid(raw_word) {
+        return true;
+    }
+    let word = raw_word.to_ascii_lowercase();
+    if is_base64_digest(&word) {
+        return true;
+    }
+    [
+        "sha1:", "sha256:", "sha384:", "sha512:", "md5:", "blake3:", "crc32:", "etag:", "h1:",
+        "sha1-", "sha256-", "sha384-", "sha512-", "md5-", "blake3-",
+    ]
+    .iter()
+    .any(|label| word.starts_with(label))
+}
+
+/// Is this word a bare base64 digest - `47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=` or
+/// its unpadded form `47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU`?
+///
+/// The shape is narrow on purpose: standard base64, padding only at the end,
+/// and the decoded length exactly one a hash produces (MD5 16, SHA-1 20,
+/// SHA-224 28, SHA-256 32, SHA-384 48, SHA-512 64). Padding is optional because
+/// a digest printed by `openssl dgst -binary | base64 | tr -d '='`, or by an
+/// `ETag`, has none - and the decoded length arithmetic is the same either way.
+/// A random 40-character token decodes to 30 bytes and stays flagged, so the
+/// entropy layer still catches an unknown key format - this only stops it
+/// eating the identifiers a transcript exists to record.
+fn is_base64_digest(word: &str) -> bool {
+    let len = word.len();
+    if len < 22 {
+        return false;
+    }
+    let pad = word.bytes().rev().take_while(|b| *b == b'=').count();
+    if pad > 2 {
+        return false;
+    }
+    let body = &word[..len - pad];
+    if body.is_empty()
+        || !body
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+    {
+        return false;
+    }
+    // Padding is only valid where the last group is short: 2 leftover chars
+    // take `==`, 3 take `=`.
+    if pad > 0 && !matches!((body.len() % 4, pad), (2, 2) | (3, 1)) {
+        return false;
+    }
+    let decoded = match body.len() % 4 {
+        0 => body.len() / 4 * 3,
+        // A single leftover character encodes nothing: not a base64 length.
+        1 => return false,
+        2 => body.len() / 4 * 3 + 1,
+        _ => body.len() / 4 * 3 + 2,
+    };
+    // A 27-character unpadded run is both a sha1-width base64 digest and a
+    // KSUID; the KSUID shape (a leading timestamp) decides it in is_ksuid, so
+    // the generic rule does not swallow every 27-character word here.
+    if pad == 0 && decoded == 20 {
+        return false;
+    }
+    matches!(decoded, 16 | 20 | 28 | 32 | 48 | 64)
+}
+
+/// The base62 alphabet a KSUID is written in.
+const KSUID_ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// Is this word a KSUID - a 27-character base62 id whose leading four bytes are
+/// a plausible Unix timestamp?
+///
+/// The LangWatch fork's own ids (`TenantId`, `EventId`, `IdempotencyKey`) are
+/// KSUIDs: 4 timestamp bytes and a payload, base62, fixed width 27. They are
+/// high-entropy by construction, so a rule that flags "any high-entropy
+/// 27-character word" eats 41 of 200 of them. A timestamp in the window a
+/// KSUID's epoch lands in (2015..2100) is structure no secret has, so it is what
+/// separates an id from a key.
+///
+/// The residual is stated rather than hidden: a 27-character base62 secret
+/// whose leading four bytes happen to fall in that window is exempted. No
+/// token class this crate names is 27 characters, and the labelled and
+/// URL-userinfo rules run before any of this - a credential in a context that
+/// names it is still redacted.
+fn is_ksuid(word: &str) -> bool {
+    if word.len() != 27 {
+        return false;
+    }
+    let mut value = [0u8; 20];
+    for c in word.bytes() {
+        let Some(mut carry) = KSUID_ALPHABET.iter().position(|a| *a == c) else {
+            return false;
+        };
+        for byte in value.iter_mut().rev() {
+            let current = u32::from(*byte) * 62 + carry as u32;
+            *byte = (current & 0xff) as u8;
+            carry = (current >> 8) as usize;
+        }
+        // More than 20 bytes of value: not a KSUID's fixed width.
+        if carry != 0 {
+            return false;
+        }
+    }
+    let timestamp = u32::from_be_bytes([value[0], value[1], value[2], value[3]]);
+    (1_420_070_400..=4_102_444_800).contains(&timestamp)
 }
 
 /// Shannon entropy in bits per byte. Byte-wise rather than char-wise: the input
@@ -108,6 +254,48 @@ mod tests {
                 "{value} would be redacted"
             );
         }
+    }
+
+    #[test]
+    fn digest_shapes_are_not_credentials() {
+        for value in [
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "da069f1e47761ea0d882a9da21e60aa900e4ea2a",
+            "9e107d9d372bb6826bd81d3542a419d6",
+            "sha512-YnB0bU5vDm9vZ2Z1bmN0aW9uIGlzIG5vdCBhIHNlY3JldCBidXQgaXQgaXMgYmFzZTY0IGFuZCBoYXMgZW5vdWdoIGxlbmd0aCB0byBjbGVhciB0aGUgdGhyZXNob2xk",
+            "image sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+            // A bare base64 digest with no label at all (review finding 3).
+            "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=",
+            "XUFAKrxLKna5cZ2REBfFkg==",
+        ] {
+            assert!(detect(value).is_empty(), "redacted a digest: {value}");
+        }
+    }
+
+    #[test]
+    fn unpadded_base64_digests_are_not_credentials() {
+        // The padding is optional in the wild (`openssl dgst -binary | base64 |
+        // tr -d '='`, an ETag, a digest pasted from a log), and the decoded
+        // length is what makes it a digest. sha384 needs no padding at all.
+        for value in [
+            "CzBVep/E6Q4zWH2ix+wRNluApcrvFDleg6jN8hc8YYY",
+            "CzBVep/E6Q4zWH2ix+wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW",
+            "CzBVep/E6Q4zWH2ix+wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW+yBFao+02f4jSG2St9wBJg",
+        ] {
+            assert!(detect(value).is_empty(), "redacted a digest: {value}");
+        }
+    }
+
+    #[test]
+    fn an_unpadded_forty_char_token_is_still_a_candidate() {
+        // 40 chars is a whole number of base64 groups but decodes to 30 bytes,
+        // which is no digest width - the shape stays a secret candidate.
+        let token = format!("{}{}", "xJ3kQ9vB2mZ7pL5rT8wN4cF6yH1sD0gA", "Q7wE9rT2");
+        assert_eq!(token.len(), 40);
+        assert!(
+            !detect(&token).is_empty(),
+            "an opaque 40-char token was exempted"
+        );
     }
 
     #[test]

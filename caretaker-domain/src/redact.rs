@@ -28,101 +28,15 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use serde_json::Value;
-
-/// The marker conduit replaces a secret with.
-pub use conduit_redact::PLACEHOLDER;
-
-/// Every redaction category the core can report.
-pub use conduit_redact::Category;
-
-/// A scrubbed string and the tally of what was taken out of it.
-pub use conduit_redact::Redacted;
-
-/// The deterministic PII/secret detector, configured the way conduit uses it
-/// for the non-model pass: regex and checksum recognisers only. NER (a model
-/// download), the identity denylist (operator data) and the resonance model are
-/// off, so this is pure, fast and needs no environment.
-fn pii_engine() -> pii_core::Engine {
-    pii_core::Engine::new(
-        pii_core::PassConfig {
-            regex: true,
-            ner: false,
-            identity: false,
-            resonance: false,
-        },
-        None,
-        None,
-    )
-}
-
-fn redact_pii(input: &str) -> String {
-    pii_engine().redact(input).redacted_text
-}
-
-/// Redact one string: the shared secret core first (credential/DSN rules, URL
-/// userinfo, token shapes), then the PII detector over what is left.
-///
-/// This is the function every emission seam calls. It is pure and total: it
-/// never fails and never needs a credential of its own.
-#[must_use]
-pub fn redact_text(input: &str) -> String {
-    if input.is_empty() {
-        return String::new();
-    }
-    let secrets = conduit_redact::redact(input);
-    redact_pii(&secrets.text)
-}
-
-/// Redact every string leaf of a JSON value in place, keeping the structure and
-/// the field names. Arrays and objects are walked; numbers, booleans and null
-/// are untouched.
-pub fn redact_value(value: &mut Value) {
-    match value {
-        Value::String(text) => *text = redact_text(text),
-        Value::Array(items) => items.iter_mut().for_each(redact_value),
-        Value::Object(fields) => fields.values_mut().for_each(redact_value),
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
-/// Redact a JSON document (or JSONL) with the shared core's JSON-aware walk,
-/// then the PII detector on every string leaf. Input that is not JSON goes
-/// through [`redact_text`] as one string, so nothing is ever dropped.
-#[must_use]
-pub fn redact_json_text(input: &str) -> String {
-    let secrets = conduit_redact::redact_json(input);
-    match serde_json::from_str::<Value>(&secrets.text) {
-        Ok(mut value) => {
-            redact_pii_value(&mut value);
-            serde_json::to_string(&value).unwrap_or(secrets.text)
-        }
-        Err(_) => redact_pii(&secrets.text),
-    }
-}
-
-/// Like [`redact_json_text`] but pretty-prints a JSON document (the SBOM stage
-/// writes a human-readable artefact). Non-JSON falls back to [`redact_text`].
-#[must_use]
-pub fn redact_json_pretty(input: &str) -> String {
-    let secrets = conduit_redact::redact_json(input);
-    match serde_json::from_str::<Value>(&secrets.text) {
-        Ok(mut value) => {
-            redact_pii_value(&mut value);
-            serde_json::to_string_pretty(&value).unwrap_or(secrets.text)
-        }
-        Err(_) => redact_pii(&secrets.text),
-    }
-}
-
-fn redact_pii_value(value: &mut Value) {
-    match value {
-        Value::String(text) => *text = redact_pii(text),
-        Value::Array(items) => items.iter_mut().for_each(redact_pii_value),
-        Value::Object(fields) => fields.values_mut().for_each(redact_pii_value),
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
+/// The ONE composed function lives in `caretaker-redact`; this is its canonical
+/// re-export for every dependent of the domain crate. It is the shared conduit
+/// secret core plus terredactal's PII detector - nothing here reimplements a
+/// rule. `caretaker-evidence` and the freighter registry handlers depend on
+/// `caretaker-redact` directly because depending on this crate from evidence
+/// would be a cycle.
+pub use caretaker_redact::{
+    redact_json_pretty, redact_json_text, redact_text, redact_value, Category, Redacted, PLACEHOLDER,
+};
 
 /// A `std::io::Write` that redacts complete lines before forwarding them.
 ///
@@ -299,6 +213,7 @@ pub fn redact_evidence(evidence: &mut crate::evidence::Evidence) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn redact_short_token() {
@@ -480,11 +395,20 @@ mod tests {
             let mut w = RedactingWriter::new(&mut out);
             // a value split across two writes, then a clean line
             w.write_all(b"deploy with token ghp_SYNTHET").unwrap();
-            w.write_all(b"IC0000000000000000000000000000\npath /repo/.git\n")
-                .unwrap();
+            w.write_all(
+                b"IC0000000000000000000000000000\nmail jane.doe@example.com ssn 123-45-6789 opaque https://a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2@x.io\npath /repo/.git\n",
+            )
+            .unwrap();
         }
         let text = String::from_utf8(out).unwrap();
-        assert!(!text.contains("SYNTHETIC0000000000000000000000000000"), "{text}");
+        for needle in [
+            "SYNTHETIC0000000000000000000000000000",
+            "jane.doe@example.com",
+            "123-45-6789",
+            "a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2",
+        ] {
+            assert!(!text.contains(needle), "the log line leaked {needle:?}: {text}");
+        }
         assert!(text.contains("/repo/.git"));
         assert!(
             text.contains(PLACEHOLDER) || text.contains("[GITHUB_TOKEN]"),

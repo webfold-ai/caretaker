@@ -193,7 +193,7 @@ mod tests {
     fn a_release_note_does_not_carry_a_synthetic_secret() {
         // Mutation control: the same summary without the seam is the raw
         // commit text, which does carry the shapes.
-        let header = "fix: rotate ghp_SYNTHETIC0000000000000000000000000000 at https://user:SYNTHETIC-password-000@example.invalid/x with Bearer SYNTHETIC-bearer-000000000000000000000000";
+        let header = "fix: rotate ghp_SYNTHETIC0000000000000000000000000000 at https://user:SYNTHETIC-password-000@example.invalid/x with Bearer SYNTHETIC-bearer-000000000000000000000000 opaque https://a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2@github.invalid/o/r mail jane.doe@example.com ssn 123-45-6789";
         assert!(header.contains("SYNTHETIC0000000000000000000000000000"));
         let commits = vec![ConventionalCommit::parse_header(header, "abc1234").unwrap()];
         let section = render_changelog_section(
@@ -205,6 +205,9 @@ mod tests {
             "SYNTHETIC0000000000000000000000000000",
             "SYNTHETIC-password-000",
             "SYNTHETIC-bearer-000000000000000000000000",
+            "a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2",
+            "jane.doe@example.com",
+            "123-45-6789",
         ] {
             assert!(
                 !section.contains(needle),

@@ -146,11 +146,14 @@ redact-on-emit policy**, not a per-publisher layer: every evidence record (the
 signed stream in `caretaker-evidence` and the `Evidence` rows a verification
 profile returns), release note, SBOM, registry metadata payload,
 `caretakerctl`/`caretakerd` log line and doc-claim finding passes the ONE
-function, `redact_text` / `redact_json_text` in `caretaker-domain/src/redact.rs`.
-That function composes the shared secret core (`conduit-redact`, vendored
-verbatim from conduit at a pinned commit: credential and DSN rules, URL
-userinfo, provider token shapes) with terredactal's deterministic PII detector;
-no seam carries a pattern list of its own. The `redact_token` / `redact_bearer`
+function, `redact_text` / `redact_json_text`, defined once in
+`caretaker-redact` and surfaced as `caretaker-domain::redact` (the evidence and
+registry seams depend on `caretaker-redact` directly because depending on the
+domain crate from evidence would be a cycle). That function composes the shared
+secret core (`conduit-redact`, vendored verbatim from telos main at a pinned
+commit: credential and DSN rules, URL userinfo, provider token shapes) with
+terredactal's deterministic PII detector; no seam carries a pattern list of its
+own. The `redact_token` / `redact_bearer`
 field masks remain for `Debug` impls only: they expose a suffix (and all
 characters of short inputs) and are not payload scrubbers. The policy is pinned
 by tests, one per seam: `the_sink_redacts_a_token_a_userinfo_url_and_a_bearer_header`,

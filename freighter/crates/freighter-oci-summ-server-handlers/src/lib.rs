@@ -64,8 +64,8 @@ pub fn redact_annotations(
         .into_iter()
         .map(|(key, value)| {
             (
-                conduit_redact::redact(&key).text,
-                conduit_redact::redact(&value).text,
+                caretaker_redact::redact_text(&key),
+                caretaker_redact::redact_text(&value),
             )
         })
         .collect()
@@ -93,14 +93,28 @@ mod redaction_tests {
             "org.example.auth".to_owned(),
             "Bearer SYNTHETIC-bearer-000000000000000000000000".to_owned(),
         );
+        raw.insert(
+            "org.example.opaque".to_owned(),
+            "https://a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2@github.invalid/o/r".to_owned(),
+        );
+        raw.insert(
+            "org.example.mail".to_owned(),
+            "jane.doe@example.com".to_owned(),
+        );
+        raw.insert("org.example.ssn".to_owned(), "123-45-6789".to_owned());
         let raw_json = serde_json::to_string(&raw).unwrap();
         assert!(raw_json.contains("SYNTHETIC0000000000000000000000000000"));
+        assert!(raw_json.contains("jane.doe@example.com"));
+        assert!(raw_json.contains("123-45-6789"));
 
         let out = serde_json::to_string(&redact_annotations(raw)).unwrap();
         for needle in [
             "SYNTHETIC0000000000000000000000000000",
             "SYNTHETIC-password-000",
             "SYNTHETIC-bearer-000000000000000000000000",
+            "a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2",
+            "jane.doe@example.com",
+            "123-45-6789",
         ] {
             assert!(
                 !out.contains(needle),
@@ -108,7 +122,7 @@ mod redaction_tests {
             );
         }
         assert!(
-            out.contains(conduit_redact::PLACEHOLDER),
+            out.contains(caretaker_redact::PLACEHOLDER),
             "no marker: {out}"
         );
         // The key survives; the value is what is scrubbed.
