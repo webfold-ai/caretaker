@@ -1,8 +1,8 @@
-# The 2026-12 tag ladder (rounds 1-8)
+# The 2026-12 tag ladder (rounds 1-9)
 
 The rule in [git-pins.md](git-pins.md) - a repository that releases is consumed by `tag = "vX.Y.Z"`,
 never by a `rev` - was applied to the fleet's crates bottom-up in December 2026 (Orca item 426).
-Twenty-eight releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 rows), with the two consumer
+Twenty-nine releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 + 1 rows), with the two consumer
 re-pins round 6 made beside its second release. Rounds 1-6 were each cut with
 `caretakers-bump`: `plan` recorded, `apply --no-sign` (the owner's ruling: unsigned annotated tags
 until a signing key exists; the evidence key is generated per bump and not kept, so each receipt
@@ -16,6 +16,10 @@ written into the release commit; its row and refusals say so. Round 7 (apeiron) 
 tool's forced path again: the planner read a patch under a `gpu/proof:` prefix it cannot parse, so
 the minor was forced with the reason in the release commit, and a forced bump writes no CHANGELOG
 section. Round 8 (apeiron again) needed no force: six conventional merge subjects planned the minor 0.3.0 -> 0.4.0.
+Round 9 (apeiron's v0.4.1) needed no force either: PR 86's conventional `fix(gpu):` subject planned the
+patch 0.4.0 -> 0.4.1 - the rung that carries the item 631 fix for the regression v0.4.0 itself carries (PR 80's
+one-pass quantize emitter lost its loop bounds). v0.4.0 is unmoved; the gate added the three 631 reproductions
+on the build box's GPU to the usual full-tree count.
 
 ## Rounds 1-3
 
@@ -124,6 +128,31 @@ affinity test, the `/tmp/apeiron` fixture the pack test assumes, and two doc-tes
 | repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
 |---|---|---|---|---|---|---|
 | apeiron | 0.3.0 | **0.4.0** | v0.4.0 (54934c11 -> 921ee002bd98322d3f28a4c96030a7044acf8c5f = main 921ee002) | c0f09038 (v0.3.0 derefs b1113637, unmoved; v0.2.0 derefs e98d525f, unmoved) | 921ee002 `release(apeiron): bump 0.3.0 → 0.4.0 [caretakers-bump]` | `plan` read 0.3.0 -> 0.4.0 (minor, 6 commits: PR 80 f4e15ed, PR 81 f6b20f7, PR 84 06205c0, PR 83 fe1af74, PR 85 c0f0903), no force; the tag is annotated and unsigned per the ladder's owner ruling; full gate at 06205c0f 1,534 / 8 / 128 over 130 binaries plus doc-tests 9 / 2 / 5, delta gate at c0f09038 69 / 5, no new failure class |
+
+## Round 9
+
+apeiron, seated at main 1fcaf267 (PR 86, the item 631 fix: `fix(gpu): restore the block bound in the
+one-pass quantize emitter`): one commit over v0.4.0. `plan` read 0.4.0 -> 0.4.1 (patch, 1 commit) with no
+force, so the tool's own path cut it; the registry guard reads `not-configured` for apeiron (the repository
+declares no release target, and the crates.io name belongs to another project). The clone was fresh on the
+build box (`fetch --tags` first) and main and the tag were pushed in one session. The full-tree gate ran at
+the release commit 1fcaf267 in an ephemeral 4-core container: `cargo build --locked --workspace --features
+gpu` rc 0, `cargo build --locked --workspace` rc 0, then `cargo test --locked --workspace --no-run` and each
+of the 133 test binaries on its own under a per-binary timeout, 1,528 passed / 6 failed / 123
+ignored, plus doc-tests 9 / 2 / 5; the main binary reads 872 / 3 / 58 against v0.4.0's 870 / 3 / 58. The
+failures are the known environment classes (four coopmat SPIR-V rows - the container has no `glslc`; both `spirv_storage_race` rows pass on the build box with the pinned one -, the 4-core affinity test, the `/tmp/apeiron` fixture the pack test assumes, and two doc-tests; each reproduces at v0.4.0). Main did not move during the gate, so no delta gate
+was needed. The three 631 reproductions ran at the same commit on the build box's RTX 3060 under the item
+lease, the serving crate pinned to the commit in a private clone: the five quantize-emitting builders are
+byte-identical to their ea6d077a forms (apeiron's own pin 5/5 `same` at 903 / 1069 / 843 / 955 / 1125 words;
+the serving crate's 44-row `basis_identity` table reads 34 of 44 `same`, the ea6d077a table, with the five
+rows at 3612 / 4276 / 3372 / 3820 / 4500 as at ea6d077a and 3692 / 4356 / 3452 / 3900 / 4580 at v0.4.0);
+`every_width_pins_the_sequential_greedy_tokens` is pinned at every width 2..=40 (width 4 included); and
+`vram_pool_device_chain_weighted_sum_and_eviction` reads worst |dev| 0.615 over row scale 35.46 (62.85 at
+v0.4.0).
+
+| repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
+|---|---|---|---|---|---|---|
+| apeiron | 0.4.0 | **0.4.1** | v0.4.1 (a770b4b6 -> f9969a86651ea7736aedfde571efe8db704be898 = main f9969a86) | 1fcaf267 (v0.4.0 derefs 921ee002, unmoved; v0.3.0 derefs b1113637, unmoved) | f9969a86 `release(apeiron): bump 0.4.0 → 0.4.1 [caretakers-bump]` | `plan` read 0.4.0 -> 0.4.1 (patch, 1 commit: PR 86 1fcaf26), no force; the tag is annotated and unsigned per the ladder's owner ruling; full gate at 1fcaf267 1,528 / 6 / 123 over 133 binaries plus doc-tests 9 / 2 / 5, no new failure class; the three 631 device rows green on the build box's GPU |
 
 ## Refusals, verbatim
 
