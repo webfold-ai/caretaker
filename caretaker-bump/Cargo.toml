@@ -35,6 +35,7 @@ tokio = { workspace = true }
 url = { workspace = true }
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
 blake3 = "1.5"
+sha2 = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]

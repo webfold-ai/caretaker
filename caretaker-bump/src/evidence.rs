@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use caretaker_evidence::{emit, install_sink, reset_sink, EventSink, JsonlFileSink, Signer};
 
+use crate::image::ImageDigest;
+
 /// What we put on the wire. `kind = "version_bump"` is a new
 /// variant — the auditor's `select(.kind=="version_bump") | .next`
 /// query lands on this row.
@@ -24,6 +26,10 @@ pub struct VersionBumpEvent {
     /// reason is cryptographically signed into the release evidence log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_note: Option<String>,
+    /// OCI images pushed for this release, each with its digest. Empty when no image target is
+    /// configured; the digest is what makes the published image identifiable later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageDigest>,
 }
 
 impl VersionBumpEvent {
@@ -38,6 +44,7 @@ impl VersionBumpEvent {
             principal: "release-bot".to_owned(),
             runner: std::env::var("CARETAKER_EVIDENCE_RUNNER").unwrap_or_else(|_| "ci".to_owned()),
             registry_note: None,
+            images: Vec::new(),
         }
     }
 
@@ -46,21 +53,37 @@ impl VersionBumpEvent {
         self.registry_note = note;
         self
     }
+
+    #[must_use]
+    pub fn with_images(mut self, images: Vec<ImageDigest>) -> Self {
+        self.images = images;
+        self
+    }
 }
 
 /// Send the event through the global sink. Caller is responsible
 /// for `install_sink` first; we don't auto-install to avoid
 /// surprising side effects in tests.
 pub fn emit_bump(event: &VersionBumpEvent) -> Result<(), String> {
+    emit(&bump_evidence_event(event));
+    Ok(())
+}
+
+/// The evidence event a bump writes. Exposed so a test can send it through the real
+/// [`caretaker_evidence::JsonlFileSink`] instead of hand-writing a line the sink would never produce.
+pub fn bump_evidence_event(event: &VersionBumpEvent) -> caretaker_evidence::EvidenceEvent {
     // The evidence crate uses serde_json to round-trip; for version
     // bump we co-opt the `AuthorizerVerdictEvent` schema and
     // override `action = "version_bump"` so the §3.2 query lands
     // cleanly. The schema is documented in docs/COMPLIANCE.md §3.2.
     use caretaker_evidence::AuthorizerVerdictEvent;
-    let detail = match &event.registry_note {
+    let mut detail = match &event.registry_note {
         Some(note) => format!("from {} to {} ({}); {note}", event.from, event.to, event.bump),
         None => format!("from {} to {} ({})", event.from, event.to, event.bump),
     };
+    for image in &event.images {
+        detail.push_str(&format!("; image {image}"));
+    }
     let verdict = AuthorizerVerdictEvent::allow(
         &event.principal,
         "version_bump",
@@ -71,8 +94,7 @@ pub fn emit_bump(event: &VersionBumpEvent) -> Result<(), String> {
         &event.package,
         &event.to,
     );
-    emit(&caretaker_evidence::EvidenceEvent::AuthorizerVerdict(verdict));
-    Ok(())
+    caretaker_evidence::EvidenceEvent::AuthorizerVerdict(verdict)
 }
 
 /// Install a file-backed sink for use in tests or for callers
@@ -97,5 +119,6 @@ mod tests {
         assert_eq!(e.commits, 4);
         assert_eq!(e.principal, "release-bot");
         assert_eq!(e.registry_note, None);
+        assert!(e.images.is_empty());
     }
 }

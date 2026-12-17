@@ -111,8 +111,15 @@ fn spawn_mock_docker_hub(
 }
 
 fn run_bump(dir: &Path, hub_url: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_caretakers-bump"))
-        .env("CARETAKERS_BUMP_DOCKER_HUB_URL", hub_url)
+    run_bump_env(dir, &[("CARETAKERS_BUMP_DOCKER_HUB_URL", hub_url)], args)
+}
+
+fn run_bump_env(dir: &Path, envs: &[(&str, &str)], args: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_caretakers-bump"));
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command
         .args([
             "--repo",
             dir.to_str().unwrap(),
@@ -132,6 +139,52 @@ fn checkout_state(dir: &Path) -> (Vec<u8>, Vec<u8>, String, String) {
         git(dir, &["rev-parse", "HEAD"]),
         git(dir, &["tag", "-l"]),
     )
+}
+
+#[test]
+fn cli_plans_an_image_target_and_apply_fails_closed_without_the_push_slot() {
+    let (_remote, work) = fixture_with_remote(&["v0.1.0"]);
+    put(
+        work.path(),
+        ".caretaker/release-targets.toml",
+        "[[target]]\nkind = \"image\"\nregistry = \"private\"\nregistry_name = \"mock\"\napi = \"oci\"\nrepository = \"0security/console\"\n",
+    );
+    let tags = r#"{"name":"0security/console","tags":["v0.1.0"]}"#.to_owned();
+
+    // plan: the image target is planned, and the published tag matches history.
+    let (oci_url, server) = spawn_mock_docker_hub(1, 200, tags.clone());
+    let plan = run_bump_env(
+        work.path(),
+        &[("CARETAKERS_BUMP_REGISTRY_MOCK_URL", &oci_url)],
+        &["plan"],
+    );
+    let plan_out = String::from_utf8_lossy(&plan.stdout);
+    let plan_err = String::from_utf8_lossy(&plan.stderr);
+    assert!(plan.status.success(), "{plan_out}\n{plan_err}");
+    assert!(
+        plan_out.contains("image:           image:mock/oci/0security/console v0.1.1"),
+        "{plan_out}"
+    );
+    server.join().unwrap();
+
+    // apply: no push slot -> typed refusal, nothing written.
+    let before = checkout_state(work.path());
+    let (oci_url, server) = spawn_mock_docker_hub(1, 200, tags);
+    let slots = tempfile::tempdir().unwrap();
+    let apply = run_bump_env(
+        work.path(),
+        &[
+            ("CARETAKERS_BUMP_REGISTRY_MOCK_URL", &oci_url),
+            ("CARETAKER_REGISTRY_SLOT_DIR", slots.path().to_str().unwrap()),
+        ],
+        &["apply"],
+    );
+    let apply_err = String::from_utf8_lossy(&apply.stderr);
+    assert!(!apply.status.success(), "apply must fail closed");
+    assert!(apply_err.contains("no push credential slot"), "{apply_err}");
+    assert!(apply_err.contains("PUSH_TOKEN_FILE"), "{apply_err}");
+    assert_eq!(checkout_state(work.path()), before);
+    server.join().unwrap();
 }
 
 #[test]

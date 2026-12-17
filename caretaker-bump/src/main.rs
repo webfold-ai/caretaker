@@ -16,10 +16,11 @@ use serde::Serialize;
 use caretaker_bump::apply::{apply, ApplyRequest, RegistryGuardOptions};
 use caretaker_bump::commit::ConventionalCommit;
 use caretaker_bump::history::{git_log, latest_tag, release_range};
+use caretaker_bump::image::{ImageReleaseOptions, ImageTagRecovery};
 use caretaker_bump::plan::{forced_bump_note, plan_bump};
 use caretaker_bump::registry::{
-    check_repo_registry, validate_unverified_allowance, HttpRegistrySource, RegistryCheckReport,
-    RegistryStatus,
+    check_repo_registry, load_release_targets, validate_unverified_allowance, HttpRegistrySource,
+    RegistryCheckReport, RegistryStatus,
 };
 use caretaker_bump::version::SemVer;
 
@@ -119,6 +120,17 @@ enum Cmd {
         /// receipt. Never waives `registry-ahead-of-history` or `registry-tag-history-never-earned`.
         #[arg(long = "allow-unverified-registry", value_name = "REASON")]
         allow_unverified_registry: Option<String>,
+
+        /// A prebuilt OCI image layout directory for `kind = "image"` release targets (built at the
+        /// reviewed head). Without it, `--image-build-command` must produce the layout.
+        #[arg(long)]
+        image_layout: Option<PathBuf>,
+
+        /// A command that builds the OCI image layout for `kind = "image"` targets. It runs at the
+        /// repository root, in the ephemeral build infrastructure the caller points it at; it is
+        /// never run on the workstation by default.
+        #[arg(long)]
+        image_build_command: Option<String>,
     },
 
     /// Tag an existing commit without rewriting files.
@@ -130,6 +142,23 @@ enum Cmd {
         /// Push the tag.
         #[arg(long)]
         push: bool,
+    },
+
+    /// Write the registry tag for an image release whose git release already exists (recovery
+    /// after a failed tag write: the manifests are in the registry by digest).
+    ImageTag {
+        /// The released version whose tag (`v<version>`) to write.
+        #[arg(long)]
+        version: String,
+
+        /// The OCI image layout directory of the release (defaults to
+        /// `<repo>/.caretaker/image-layout`).
+        #[arg(long)]
+        image_layout: Option<PathBuf>,
+
+        /// The signed evidence to read (defaults to `<repo>/evidence.jsonl`).
+        #[arg(long)]
+        evidence: Option<PathBuf>,
     },
 }
 
@@ -218,6 +247,15 @@ fn main() -> Result<()> {
                     }
                     RegistryStatus::Refused => {}
                 }
+                if let Some(cfg) = load_release_targets(&cli.repo, cli.release_targets.as_deref())? {
+                    for target in cfg.targets.iter().filter(|t| t.is_image()) {
+                        println!(
+                            "image:           {} {} (built at HEAD, pushed to the private registry)",
+                            target.display_id(),
+                            caretaker_bump::image::image_tag(target, plan.next)
+                        );
+                    }
+                }
                 println!();
                 println!("---");
                 println!();
@@ -234,6 +272,8 @@ fn main() -> Result<()> {
             range,
             no_evidence,
             allow_unverified_registry,
+            image_layout,
+            image_build_command,
         } => {
             if no_evidence {
                 anyhow::bail!(
@@ -279,6 +319,12 @@ fn main() -> Result<()> {
                     source: None,
                     remote_tags_override: None,
                 },
+                images: ImageReleaseOptions {
+                    publisher: None,
+                    layout_dir: image_layout.as_deref(),
+                    build_command: image_build_command.as_deref(),
+                    slot_dir: None,
+                },
             })?;
             println!(
                 "bumped {} {} → {} (tag {})",
@@ -286,6 +332,9 @@ fn main() -> Result<()> {
             );
             if let Some(reg_line) = outcome.registry.describe() {
                 println!("{reg_line}");
+            }
+            for image in &outcome.images {
+                println!("image:           {image}");
             }
             if let Some(note) = &outcome.changelog {
                 println!("{note}");
@@ -323,6 +372,27 @@ fn main() -> Result<()> {
                 }
             }
             println!("tagged {tag}");
+        }
+        Cmd::ImageTag {
+            version,
+            image_layout,
+            evidence,
+        } => {
+            let v = SemVer::parse(version.trim_start_matches('v'))?;
+            let cfg = load_release_targets(&cli.repo, cli.release_targets.as_deref())?
+                .ok_or_else(|| anyhow::anyhow!("no .caretaker/release-targets.toml: nothing to tag"))?;
+            let recovery = ImageTagRecovery {
+                package: &cli.package,
+                version: v,
+                repo_root: &cli.repo,
+                evidence_path: evidence.as_deref(),
+                layout_dir: image_layout.as_deref(),
+                publisher: None,
+                slot_dir: None,
+            };
+            for digest in caretaker_bump::image::tag_image_layout(&cfg.targets, &recovery)? {
+                println!("image:           {digest}");
+            }
         }
     }
     Ok(())

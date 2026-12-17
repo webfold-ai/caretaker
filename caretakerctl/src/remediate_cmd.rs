@@ -21,6 +21,7 @@ use clap::{Args, ValueEnum};
 use caretaker_bump::{
     apply::{apply, ApplyRequest, RegistryGuardOptions},
     history::commits_for_plan,
+    image::ImageReleaseOptions,
     plan::{forced_bump_note, plan_bump},
     registry::{check_repo_registry, validate_unverified_allowance, HttpRegistrySource, RegistryStatus},
     version::BumpKind,
@@ -104,6 +105,12 @@ pub struct BumpArgs {
     /// Never waives `registry-ahead-of-history` or `registry-tag-history-never-earned`.
     #[arg(long = "allow-unverified-registry", value_name = "REASON")]
     allow_unverified_registry: Option<String>,
+    /// A prebuilt OCI image layout directory for `kind = "image"` targets.
+    #[arg(long)]
+    image_layout: Option<PathBuf>,
+    /// A command that builds the OCI image layout for `kind = "image"` targets.
+    #[arg(long)]
+    image_build_command: Option<String>,
 }
 
 pub fn bump(a: BumpArgs) -> Result<()> {
@@ -200,6 +207,12 @@ pub fn bump(a: BumpArgs) -> Result<()> {
             source: None,
             remote_tags_override: None,
         },
+        images: ImageReleaseOptions {
+            publisher: None,
+            layout_dir: a.image_layout.as_deref(),
+            build_command: a.image_build_command.as_deref(),
+            slot_dir: None,
+        },
     })
     .context("applying the bump")?;
     if a.json {
@@ -221,6 +234,9 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         );
         if let Some(reg_line) = outcome.registry.describe() {
             println!("{reg_line}");
+        }
+        for image in &outcome.images {
+            println!("image:           {image}");
         }
         println!("{}", outcome.evidence.describe());
     }

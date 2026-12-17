@@ -51,17 +51,25 @@ pub mod changelog;
 pub mod commit;
 pub mod evidence;
 pub mod history;
+pub mod image;
 pub mod plan;
 pub mod registry;
 pub mod rewrite;
 pub mod version;
 
 pub use commit::{parse_log_range, CommitKind, ConventionalCommit};
+pub use image::{
+    check_credential_metadata, default_slot_dir, default_slot_path, image_tag, owner_setup_line,
+    owner_verdict, publish_image_tags, push_slot_env, release_images, tag_image_layout, CredentialSlotError,
+    ImageDigest, ImageLayoutError, ImagePublishError, ImagePublishRequest, ImagePublisher, ImageReleaseError,
+    ImageReleaseOptions, ImageTagRecovery, ImageTagRequest, OciLayout, OciLayoutManifest,
+    OciRegistryPublisher, PushCredential, PushCredentialSlot, PushedImage,
+};
 pub use plan::{plan_bump, BumpDecision, BumpPlan};
 pub use registry::{
     check_registry, check_repo_registry, private_registry_env_prefix, HttpRegistrySource, PrivateRegistryApi,
     PrivateRegistryEndpoint, PrivateRegistrySource, PublishedInventory, RegistryCheckReport,
     RegistryGuardError, RegistryKind, RegistryReason, RegistryReceipt, RegistrySource, RegistryStatus,
-    ReleaseTarget, ReleaseTargetsConfig,
+    ReleaseTarget, ReleaseTargetsConfig, TargetKind,
 };
 pub use version::{BumpKind, SemVer};
