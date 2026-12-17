@@ -258,6 +258,7 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 | `spbench-web-gui-spec.md`, `spbench-third-party-notices.md` | the bench GUI and its notices |
 | `throw-apeiron-at-it.md` — the operating model | deciding how to solve a workload |
 | `autofa-and-the-failure-bank.md` — AutoFA | the failure bank |
+| `harness-policy.md` — harness policy by deployment (pointer) | the agent harness's owner floors as a caretaker policy artefact: where the design lives (telos) and what M1 adds here |
 
 ## Practices
 
