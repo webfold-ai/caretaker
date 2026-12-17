@@ -291,7 +291,7 @@ impl From<ManifestInfo> for ManifestBody {
             blobs: info.blobs,
             children: info.children,
             tags: info.tags,
-            annotations: info.annotations,
+            annotations: crate::redact_annotations(info.annotations),
         }
     }
 }

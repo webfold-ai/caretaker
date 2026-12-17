@@ -1251,6 +1251,7 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "caretaker-domain",
  "caretaker-evidence",
  "chrono",
  "clap",
@@ -1378,7 +1379,9 @@ version = "0.5.0"
 dependencies = [
  "caretaker-evidence",
  "chrono",
+ "conduit-redact",
  "hex",
+ "pii-core",
  "schemars 0.8.22",
  "serde",
  "serde_json",
@@ -1424,6 +1427,7 @@ dependencies = [
  "blake3",
  "caretaker-domain",
  "chrono",
+ "conduit-redact",
  "ed25519-compact",
  "parking_lot",
  "serde",
@@ -2240,6 +2244,14 @@ name = "compression-core"
 version = "0.4.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e8ccc4ea9f6acc32d102c0f6d471d11d913ad15f20c04de743374861fa1d414"
+
+[[package]]
+name = "conduit-redact"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
+]
 
 [[package]]
 name = "conquer-once"
@@ -3483,6 +3495,7 @@ dependencies = [
  "axum 0.8.9",
  "bytes",
  "clap",
+ "conduit-redact",
  "freighter-oci-summ-core",
  "freighter-oci-summ-meta",
  "freighter-oci-summ-registry",
@@ -5768,6 +5781,17 @@ name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
+
+[[package]]
+name = "pii-core"
+version = "0.1.2"
+source = "git+https://github.com/webfold-ai/terredactal?tag=v0.1.2#a2c5f5977d8200cf9b99c71d457f45fd702a20b5"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tracing",
+]
 
 [[package]]
 name = "pin-project"

@@ -19,6 +19,8 @@ path = "src/main.rs"
 
 [dependencies]
 caretaker-evidence = { path = "../caretaker-evidence" }
+# The ONE redaction function; release notes are an emission seam.
+caretaker-domain = { path = "../caretaker-domain" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

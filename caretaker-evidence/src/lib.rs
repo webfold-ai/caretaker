@@ -397,11 +397,45 @@ pub struct SignedEvidence {
 impl From<EvidenceEvent> for SignedEvidence {
     fn from(event: EvidenceEvent) -> Self {
         Self {
-            event,
+            event: redact_event(&event),
             signing_key_id: String::new(),
             signature: String::new(),
         }
     }
+}
+
+/// The evidence sink is an emission seam: every string in an event goes
+/// through the ONE redaction core before it is signed or written. The JSON
+/// round trip keeps the typed event (and therefore the signature over it)
+/// while scrubbing token, userinfo and Bearer shapes out of every field.
+fn redact_event(event: &EvidenceEvent) -> EvidenceEvent {
+    let Ok(value) = serde_json::to_value(event) else {
+        error!("evidence: could not serialise an event for redaction");
+        return safe_fallback();
+    };
+    let Ok(text) = serde_json::to_string(&value) else {
+        error!("evidence: could not render an event for redaction");
+        return safe_fallback();
+    };
+    let redacted = conduit_redact::redact_json(&text);
+    match serde_json::from_str(&redacted.text) {
+        Ok(event) => event,
+        Err(e) => {
+            error!(error = %e, "evidence: a redacted event no longer parsed; carrying a redaction event instead");
+            safe_fallback()
+        }
+    }
+}
+
+/// What an event becomes when it cannot be redacted and re-parsed: a record
+/// that says so, carrying no payload at all. Losing one event is recoverable;
+/// leaking one is not.
+fn safe_fallback() -> EvidenceEvent {
+    EvidenceEvent::RedactionEvent(RedactionEvent::new(
+        "evidence_event",
+        "unredactable",
+        "caretaker-evidence::redact_event",
+    ))
 }
 
 impl SignedEvidence {
@@ -1423,6 +1457,42 @@ mod tests {
         assert!(!json.contains("tok_"), "should not contain token-shaped value");
         // The field name IS recorded (that's the point).
         assert!(json.contains("gitea_token"));
+    }
+
+    #[test]
+    fn the_sink_redacts_a_token_a_userinfo_url_and_a_bearer_header() {
+        // The evidence record is an emission seam: the signed line must not
+        // carry the synthetic shapes, and the mutation control (the raw event)
+        // must, so deleting the seam turns this red.
+        let token = "ghp_SYNTHETIC0000000000000000000000000000";
+        let url = "https://user:SYNTHETIC-password-000@example.invalid/repo.git";
+        let bearer = "Bearer SYNTHETIC-bearer-000000000000000000000000";
+        let event = EvidenceEvent::Rank0Gate(Rank0GateResult::new(
+            "gate",
+            format!("token {token} url {url} header {bearer}"),
+            0,
+            "ci",
+        ));
+        let raw = serde_json::to_string(&event).unwrap();
+        assert!(raw.contains(token));
+
+        let sink = StdoutJsonlSink::in_memory(Signer::generate());
+        sink.emit(&event);
+        let line = String::from_utf8(sink.snapshot()).unwrap();
+        for needle in [
+            token,
+            "SYNTHETIC-password-000",
+            "SYNTHETIC-bearer-000000000000000000000000",
+        ] {
+            assert!(
+                !line.contains(needle),
+                "the evidence sink leaked {needle:?}: {line}"
+            );
+        }
+        assert!(
+            line.contains(conduit_redact::PLACEHOLDER) || line.contains("[GITHUB_TOKEN]"),
+            "no redaction marker: {line}"
+        );
     }
 
     #[test]

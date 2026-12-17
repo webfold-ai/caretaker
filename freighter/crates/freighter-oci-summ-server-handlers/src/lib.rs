@@ -48,3 +48,70 @@ pub use auth::AuthPolicy;
 pub use config::ServerConfig;
 pub use counters::PullCounters;
 pub use error::{ApiError, ErrorCode};
+
+/// Redact an annotation map that a registry API response publishes.
+///
+/// Manifest bodies stay byte-for-byte: a client's digest is a contract over
+/// them, and a registry that rewrites a body serves something nobody asked
+/// for. The metadata the registry derives from a body (referrers descriptors,
+/// manifest info, discovery rows) is an emission, and it passes the shared
+/// secret-redaction core like every other emission seam.
+#[must_use]
+pub fn redact_annotations(
+    annotations: std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    annotations
+        .into_iter()
+        .map(|(key, value)| {
+            (
+                conduit_redact::redact(&key).text,
+                conduit_redact::redact(&value).text,
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::redact_annotations;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_published_annotation_map_carries_no_synthetic_secret() {
+        // Mutation control: the raw map carries the shapes, so removing the
+        // redaction turns this test red.
+        let mut raw = BTreeMap::new();
+        raw.insert(
+            "org.opencontainers.image.revision".to_owned(),
+            "ghp_SYNTHETIC0000000000000000000000000000".to_owned(),
+        );
+        raw.insert(
+            "org.example.source".to_owned(),
+            "https://user:SYNTHETIC-password-000@example.invalid/repo.git".to_owned(),
+        );
+        raw.insert(
+            "org.example.auth".to_owned(),
+            "Bearer SYNTHETIC-bearer-000000000000000000000000".to_owned(),
+        );
+        let raw_json = serde_json::to_string(&raw).unwrap();
+        assert!(raw_json.contains("SYNTHETIC0000000000000000000000000000"));
+
+        let out = serde_json::to_string(&redact_annotations(raw)).unwrap();
+        for needle in [
+            "SYNTHETIC0000000000000000000000000000",
+            "SYNTHETIC-password-000",
+            "SYNTHETIC-bearer-000000000000000000000000",
+        ] {
+            assert!(
+                !out.contains(needle),
+                "the registry payload leaked {needle:?}: {out}"
+            );
+        }
+        assert!(
+            out.contains(conduit_redact::PLACEHOLDER),
+            "no marker: {out}"
+        );
+        // The key survives; the value is what is scrubbed.
+        assert!(out.contains("org.opencontainers.image.revision"));
+    }
+}

@@ -1209,7 +1209,7 @@ impl Registry for Backend {
                         digest: entry.digest,
                         size: entry.record.size,
                         artifact_type: entry.record.artifact_type,
-                        annotations: entry.record.annotations,
+                        annotations: crate::redact_annotations(entry.record.annotations),
                     })
                     .collect(),
                 filter_applied: list.filter_applied,

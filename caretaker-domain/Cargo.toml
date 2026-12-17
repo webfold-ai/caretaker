@@ -20,3 +20,7 @@ tracing = { workspace = true }
 url = { workspace = true }
 schemars = { workspace = true }
 caretaker-evidence = { path = "../caretaker-evidence" }
+# The ONE redaction core (conduit/redact, vendored verbatim) and the detector it
+# composes (terredactal's pii-core, deterministic pass only). See src/redact.rs.
+conduit-redact = { path = "../third_party/conduit-redact" }
+pii-core = { git = "https://github.com/webfold-ai/terredactal", tag = "v0.1.2", default-features = false }
