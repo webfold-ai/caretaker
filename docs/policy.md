@@ -134,9 +134,18 @@ through `gh api` and the repository's `origin` (GitHub only):
 Three yeses are the basis `pull-request-approval`, and the signed record carries it: `review_basis`, `pr_number`,
 `pr_merge_commit`, `pr_reviewer`, `pr_review_id`. The working file must also be that commit's bytes: an edit after
 the merge is `uncommitted-change`. Anything else the forge says is `unreviewed-change`; a forge that cannot be
-asked at all (no `origin`, a repository that is not on GitHub, `gh` failing, a token without the scope) is
-`review-unverifiable`. Both refuse at sign and at apply, and both are recorded as a signed `refused` record whose
-`review_basis` says which.
+asked at all (no `origin`, a repository that is not on GitHub, `gh` failing, a token without the scope, a page of a
+list that cannot be read) is `review-unverifiable`. Both refuse at sign and at apply, and both are recorded as a
+signed `refused` record whose `review_basis` says which.
+
+**Every list is read to its last page** (`gh api --paginate`, 100 items asked for per page; fix round 2, G3).
+GitHub pages a list at 30 items by default, and this repository's own change that introduced the proof carried 45
+files with the artefact the 32nd: reading one page, the proof refused its own merge ("did not change the
+artefact"). A page that cannot be read makes the whole list an error, so the refusal is `review-unverifiable`;
+a first page alone is never taken for the list, whatever it holds. Through the binary, with a stand-in `gh` that
+pages like GitHub: a pull request whose artefact and approval are past the first page is signed; a next page
+that cannot be read is refused as `review-unverifiable`, with the artefact on the first page and without it
+(0 of 3 at `bd404e6`, 3 of 3 after).
 
 **The precondition this proof enforces itself.** A change to the artefact reaches the base branch only through a
 merged pull request that at least one person other than its author approved. The repository's `Main` ruleset does
@@ -163,7 +172,7 @@ and pass `--keys-dir D` to `apply`, `show` and `load`: a record under a key the 
 |---|---|---|---|
 | `schema-invalid` | sign, apply | the artefact does not parse strictly | a `refused` record, a receipt |
 | `check-failed` | sign, apply | `policy check` has a finding | a `refused` record, a receipt |
-| `review-unverifiable` | sign, apply | the forge could not be asked: no `origin`, a repository not on GitHub, `gh` failing, a token without the scope | a `refused` record (`review_basis: unverifiable`), a receipt |
+| `review-unverifiable` | sign, apply | the forge could not be asked: no `origin`, a repository not on GitHub, `gh` failing, a token without the scope, a page of a list that cannot be read | a `refused` record (`review_basis: unverifiable`), a receipt |
 | `unreviewed-change` | sign, apply | the forge lists no merged pull request naming the commit as its merge, or the pull request's head is not the reviewed tree, or nobody but its author approved it | a `refused` record (`review_basis: none`), a receipt |
 | `uncommitted-change` | sign, apply | the working file is not the reviewed commit's bytes | a `refused` record, a receipt |
 | `unsigned-record` | apply | no `signed` record covers the artefact's path, or the record's signature is blank | a `refused` record, a receipt |
@@ -177,7 +186,8 @@ the stream, and installs nothing. The negative controls are tests, one per row: 
 `caretaker-harness-policy/src/apply.rs` (unit; CI's `--lib` run executes them) and through the real binary, with a
 stand-in `gh` on `PATH`, in `caretakerctl/tests/harness_policy.rs` and `caretakerctl/tests/harness_policy_forge.rs`
 (a forged `(#N)` subject, a local `--no-ff` merge, a merged pull request nobody but its author approved, an
-unreachable API: each refused and recorded; a merged, approved pull request signed with its basis in the record).
+unreachable API: each refused and recorded; a merged, approved pull request signed with its basis in the record) and, for G3, a pull request with more files than
+one page read to its last page, and a next page that cannot be read refused.
 
 ## What lands where
 

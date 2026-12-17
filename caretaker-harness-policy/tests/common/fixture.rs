@@ -280,9 +280,14 @@ impl PullRequests for FakeForge {
     }
 }
 
-/// A stand-in `gh` in front of the real binary: `bin/gh` answers `gh api <endpoint>` from `pulls.json`,
-/// `reviews.json` and `files.json` under `answers`, or fails like an API whose token lacks the scope once
-/// `down` exists. The binary finds it on `PATH` as it would find the real one; nothing in the product knows.
+/// A stand-in `gh` in front of the real binary: `bin/gh` answers `gh api [--paginate] <endpoint>` for the
+/// three lists the proof asks (`pulls`, `reviews`, `files`) from `<list>.json` under `answers`, or in pages
+/// from `<list>.page1.json`, `page2`, ... as GitHub pages a long list: a call without `--paginate` gets the
+/// first page and success (GitHub's default page is 30 items), a call with it gets every page. A
+/// `<list>.next-unreachable` marker makes the call print the first page and fail, the worst a streaming `gh`
+/// can show the proof. `down` fails every call like an API whose token lacks the scope. Every call is
+/// appended to `calls.log`. The binary finds the stand-in on `PATH` as it would find the real one; nothing in
+/// the product knows.
 pub struct StandInGh {
     pub bin: PathBuf,
     pub answers: PathBuf,
@@ -296,7 +301,37 @@ impl StandInGh {
         std::fs::create_dir_all(&answers).unwrap();
         std::fs::write(
             bin.join("gh"),
-            "#!/bin/sh\nif [ -f \"$FAKE_GH_DIR/down\" ]; then echo \"gh: HTTP 401: Bad credentials (https://docs.github.com/rest)\" >&2; exit 1; fi\ncase \"$2\" in\n  */commits/*/pulls) exec cat \"$FAKE_GH_DIR/pulls.json\" ;;\n  */pulls/*/reviews) exec cat \"$FAKE_GH_DIR/reviews.json\" ;;\n  */pulls/*/files) exec cat \"$FAKE_GH_DIR/files.json\" ;;\n  *) echo \"fake gh: unexpected endpoint $2\" >&2; exit 1 ;;\nesac\n",
+            concat!(
+                "#!/bin/sh\n",
+                "if [ -f \"$FAKE_GH_DIR/down\" ]; then echo \"gh: HTTP 401: Bad credentials (https://docs.github.com/rest)\" >&2; exit 1; fi\n",
+                "echo \"$*\" >> \"$FAKE_GH_DIR/calls.log\"\n",
+                "paginate=0\n",
+                "endpoint=\n",
+                "for arg in \"$@\"; do\n",
+                "  case \"$arg\" in\n",
+                "    --paginate) paginate=1 ;;\n",
+                "    api) ;;\n",
+                "    *) endpoint=\"$arg\" ;;\n",
+                "  esac\n",
+                "done\n",
+                "case \"$endpoint\" in\n",
+                "  */commits/*/pulls*) name=pulls ;;\n",
+                "  */pulls/*/reviews*) name=reviews ;;\n",
+                "  */pulls/*/files*) name=files ;;\n",
+                "  *) echo \"fake gh: unexpected endpoint $endpoint\" >&2; exit 1 ;;\n",
+                "esac\n",
+                "d=\"$FAKE_GH_DIR\"\n",
+                "if [ ! -f \"$d/$name.page1.json\" ]; then exec cat \"$d/$name.json\"; fi\n",
+                "if [ \"$paginate\" = 0 ]; then exec cat \"$d/$name.page1.json\"; fi\n",
+                "cat \"$d/$name.page1.json\"\n",
+                "p=2\n",
+                "while [ -f \"$d/$name.page$p.json\" ]; do\n",
+                "  if [ -f \"$d/$name.next-unreachable\" ]; then echo \"gh: HTTP 502: Bad Gateway (https://docs.github.com/rest)\" >&2; exit 1; fi\n",
+                "  cat \"$d/$name.page$p.json\"\n",
+                "  p=$((p+1))\n",
+                "done\n",
+                "exit 0\n",
+            ),
         )
         .unwrap();
         set_mode(&bin.join("gh"), 0o755);
@@ -305,12 +340,54 @@ impl StandInGh {
         gh
     }
 
+    /// The three lists the proof asks, as the stand-in names their answer files.
+    const LISTS: [&'static str; 3] = ["pulls", "reviews", "files"];
+
+    /// Forgets the paged answer of `list` (its marker too).
+    fn clear_pages(&self, list: &str) {
+        for i in 1..=8 {
+            let page = self.answers.join(format!("{list}.page{i}.json"));
+            if page.exists() {
+                std::fs::remove_file(page).unwrap();
+            }
+        }
+        let _ = std::fs::remove_file(self.answers.join(format!("{list}.next-unreachable")));
+    }
+
+    /// A list answered in pages, as GitHub pages a long one: `pages[0]` is the first page. A call without
+    /// `--paginate` gets that page and success; with it, every page.
+    pub fn pages(&self, list: &str, pages: &[&str]) {
+        assert!(Self::LISTS.contains(&list), "{list}");
+        assert!(!pages.is_empty(), "at least one page");
+        self.clear_pages(list);
+        for (i, page) in pages.iter().enumerate() {
+            std::fs::write(self.answers.join(format!("{list}.page{}.json", i + 1)), page).unwrap();
+        }
+    }
+
+    /// The page after the first of `list` cannot be read: `gh` prints the first page and fails.
+    pub fn next_unreachable(&self, list: &str) {
+        assert!(Self::LISTS.contains(&list), "{list}");
+        std::fs::write(self.answers.join(format!("{list}.next-unreachable")), "").unwrap();
+    }
+
+    /// Every command line the stand-in was given, in order.
+    pub fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.answers.join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// No pull request, no review, no file, the API up.
     pub fn reset(&self) {
-        std::fs::write(self.answers.join("pulls.json"), "[]").unwrap();
-        std::fs::write(self.answers.join("reviews.json"), "[]").unwrap();
-        std::fs::write(self.answers.join("files.json"), "[]").unwrap();
+        for list in Self::LISTS {
+            std::fs::write(self.answers.join(format!("{list}.json")), "[]").unwrap();
+            self.clear_pages(list);
+        }
         let _ = std::fs::remove_file(self.answers.join("down"));
+        let _ = std::fs::remove_file(self.answers.join("calls.log"));
     }
 
     /// The environment a child needs to find the stand-in: `PATH` in front, the answers directory.
@@ -328,6 +405,7 @@ impl StandInGh {
 
     /// One open (unmerged) pull request `n` by `author`: never a review.
     pub fn open_pull(&self, n: u32, author: &str) {
+        self.clear_pages("pulls");
         let head = "0".repeat(40);
         std::fs::write(
             self.answers.join("pulls.json"),
@@ -340,6 +418,7 @@ impl StandInGh {
 
     /// A merged pull request `n` by `author` whose merge commit is the fixture repository's HEAD.
     pub fn merged_pull(&self, repo: &Path, n: u32, author: &str) {
+        self.clear_pages("pulls");
         let head = git(repo, &["rev-parse", "HEAD"]).trim().to_owned();
         std::fs::write(
             self.answers.join("pulls.json"),
@@ -353,6 +432,7 @@ impl StandInGh {
     /// The artefact's blob at the fixture repository's HEAD, as the pull request's head holds it; another
     /// `blob` is a merge whose tree is not the head.
     pub fn artefact_file(&self, repo: &Path, blob: Option<&str>) {
+        self.clear_pages("files");
         let blob = match blob {
             Some(b) => b.to_owned(),
             None => git(repo, &["rev-parse", &format!("HEAD:{POLICY}")])
@@ -367,6 +447,7 @@ impl StandInGh {
     }
 
     pub fn reviews(&self, json: &str) {
+        self.clear_pages("reviews");
         std::fs::write(self.answers.join("reviews.json"), json).unwrap();
     }
 

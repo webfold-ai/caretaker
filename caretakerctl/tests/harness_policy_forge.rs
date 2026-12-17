@@ -8,6 +8,12 @@
 //!
 //! Red-then-green: 0 of 6 against the binary at `5b7033a` (it signed the forged subject, the local merge and
 //! the unreviewed pull request, and never asked the forge), 6 of 6 after.
+//!
+//! G3 of round 2 (PR comment 7817325308), the last three tests: GitHub pages a list, 30 items by default,
+//! and this pull request's own file list is 45 files with the artefact at the 32nd, so a proof that read one
+//! page refused its own merge ("did not change the artefact"). Every list is now read to its last page, and a
+//! next page that cannot be read is `review-unverifiable`: a list is either whole or an error, and a first
+//! page alone is never taken for it. Red-then-green: 0 of 3 against the binary at `bd404e6`, 3 of 3 after.
 
 #![cfg(unix)]
 
@@ -278,4 +284,136 @@ fn an_unmerged_pull_request_and_a_merge_that_is_not_its_head_are_refused() {
     );
     assert_eq!(c.apply().status.code(), Some(2));
     assert!(c.fx.applied_copies().is_empty());
+}
+
+/// `count` files of a pull request that are not the artefact, each with a blob of its own.
+fn other_files(count: usize, first: usize) -> String {
+    let items: Vec<String> = (first..first + count)
+        .map(|i| format!(r#"{{"filename":"src/file_{i}.rs","sha":"{:040x}"}}"#, i))
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// The artefact's entry, as the stand-in writes it for a pull request whose head holds it.
+fn artefact_entry(c: &Cli) -> String {
+    c.gh.artefact_file(c.fx.root(), None);
+    let whole = std::fs::read_to_string(c.gh.answers.join("files.json")).unwrap();
+    whole
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned()
+}
+
+/// `count` reviews that approve nothing.
+fn commented_reviews(count: usize) -> String {
+    let items: Vec<String> = (0..count)
+        .map(|i| {
+            format!(r#"{{"id":{i},"state":"COMMENTED","user":{{"login":"commenter-{i}"}},"commit_id":"x"}}"#)
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+const APPROVAL: &str = r#"{"id":11,"state":"APPROVED","user":{"login":"reviewer-one"},"commit_id":"x"}"#;
+
+#[test]
+fn a_pull_request_with_more_files_than_one_page_is_read_to_its_last_page() {
+    let mut c = cli();
+    c.fx.pr_merge(12);
+    c.gh.merged_pull(c.fx.root(), 12, "someone");
+    let artefact = artefact_entry(&c);
+    let rest = other_files(14, 30);
+    let rest = rest.trim_start_matches('[').trim_end_matches(']');
+    // Thirty other files, then the artefact and the rest: the artefact is the 31st file, past GitHub's
+    // default page. The approval is the 31st review too.
+    c.gh.pages("files", &[&other_files(30, 0), &format!("[{artefact},{rest}]")]);
+    c.gh.pages("reviews", &[&commented_reviews(30), &format!("[{APPROVAL}]")]);
+    let out = c.sign();
+    assert!(
+        out.status.success(),
+        "refused a pull request whose artefact and approval are past the first page:\n{}",
+        stdout(&out)
+    );
+    assert_eq!(json(&out)["outcome"], "signed");
+    let last = evidence(&c.fx).last().cloned().unwrap();
+    assert_eq!(
+        (
+            last["review_basis"].as_str(),
+            last["pr_number"].as_str(),
+            last["pr_reviewer"].as_str()
+        ),
+        (Some("pull-request-approval"), Some("12"), Some("reviewer-one")),
+        "{last}"
+    );
+    // Every ask the proof made was paged: the three lists, each with --paginate and a 100-item page.
+    let calls = c.gh.calls();
+    assert_eq!(calls.len(), 3, "{calls:#?}");
+    for (call, list) in calls.iter().zip(["/pulls?", "/files?", "/reviews?"]) {
+        assert!(
+            call.starts_with("api --paginate ") && call.ends_with(&format!("{list}per_page=100")),
+            "{call}"
+        );
+    }
+    let out = c.apply();
+    assert!(out.status.success(), "{}", stdout(&out));
+    assert_eq!(json(&out)["outcome"], "applied");
+    assert_eq!(c.fx.applied_copies().len(), 1);
+}
+
+#[test]
+fn a_first_page_alone_is_never_trusted_when_the_next_page_cannot_be_read() {
+    // Negative control: the first page holds the artefact with the right blob, so a proof that took a
+    // truncated first page for the list would sign. The second page cannot be read: the list is not whole,
+    // so the forge could not be asked, and the refusal says so.
+    let mut c = cli();
+    c.fx.pr_merge(13);
+    c.gh.merged_pull(c.fx.root(), 13, "someone");
+    let artefact = artefact_entry(&c);
+    c.gh.pages("files", &[&format!("[{artefact}]"), &other_files(14, 30)]);
+    c.gh.next_unreachable("files");
+    c.gh.reviews(&format!("[{APPROVAL}]"));
+    let out = c.sign();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "signed on a first page whose next page could not be read:\n{}",
+        stdout(&out)
+    );
+    assert_eq!(json(&out)["reason"], "review-unverifiable");
+    let last = evidence(&c.fx).last().cloned().unwrap();
+    assert_eq!(
+        (
+            last["outcome"].as_str(),
+            last["reason"].as_str(),
+            last["review_basis"].as_str()
+        ),
+        (Some("refused"), Some("review-unverifiable"), Some("unverifiable")),
+        "{last}"
+    );
+    assert!(last["detail"].as_str().unwrap().contains("502"), "{last}");
+    assert!(c.fx.signed_copies().is_empty() && c.fx.applied_copies().is_empty());
+    let out = c.apply();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(json(&out)["reason"], "review-unverifiable");
+    assert!(c.fx.applied_copies().is_empty());
+}
+
+#[test]
+fn an_unreachable_next_page_is_unverifiable_not_unreviewed() {
+    // The artefact is on the second page and that page cannot be read. The refusal is "could not be asked",
+    // never "did not change the artefact": the proof does not know that, and must not say it.
+    let mut c = cli();
+    c.fx.pr_merge(14);
+    c.gh.merged_pull(c.fx.root(), 14, "someone");
+    let artefact = artefact_entry(&c);
+    c.gh.pages("files", &[&other_files(30, 0), &format!("[{artefact}]")]);
+    c.gh.next_unreachable("files");
+    c.gh.reviews(&format!("[{APPROVAL}]"));
+    let out = c.sign();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(json(&out)["reason"], "review-unverifiable", "{}", stdout(&out));
+    let last = evidence(&c.fx).last().cloned().unwrap();
+    assert_eq!(last["review_basis"], "unverifiable", "{last}");
+    assert!(c.fx.signed_copies().is_empty() && c.fx.applied_copies().is_empty());
 }

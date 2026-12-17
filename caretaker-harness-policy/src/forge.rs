@@ -15,6 +15,12 @@
 //! origin, a forge this cannot query, `gh` failing, a token without the scope) is `review-unverifiable`. Both
 //! refuse, and both are recorded: the proof fails closed.
 //!
+//! Every list is read to its last page (fix round 2, G3). GitHub pages a list at 30 items by default, and
+//! this repository's own pull request carries 45 files with the artefact the 32nd, so a proof that read one
+//! page refused its own merge. `gh api --paginate` follows the `Link` header and fails when a page cannot be
+//! read; a list is therefore either whole or an error, and an error is `review-unverifiable`. A first page
+//! alone is never taken for the list, whatever it holds.
+//!
 //! The implementation of [`PullRequests`] that ships asks GitHub through `gh api`; the tests supply their
 //! own answers, and the CLI test drives the real binary with a stand-in `gh` on `PATH`.
 
@@ -143,17 +149,22 @@ impl GhApi {
         &self.repo
     }
 
-    /// One `gh api <endpoint>` call, answered with its JSON; a failure is `Unreachable` with `gh`'s own
-    /// message (which names a missing login, a missing scope or the network).
-    fn get(&self, endpoint: &str) -> Result<Value, ForgeError> {
+    /// One list endpoint, read to its last page: `gh api --paginate` follows the `Link` header through the
+    /// pages (100 items asked for per page) and fails when one cannot be read, so the answer is every item
+    /// of every page, or an error. A failure is `Unreachable` with `gh`'s own message (which names a missing
+    /// login, a missing scope, the network, or the page it could not read).
+    fn get_list(&self, endpoint: &str) -> Result<Vec<Value>, ForgeError> {
+        let endpoint = format!("{endpoint}?per_page=100");
         let out = Command::new(&self.program)
             .arg("api")
-            .arg(endpoint)
+            .arg("--paginate")
+            .arg(&endpoint)
             .stdin(Stdio::null())
             .env("GH_PROMPT_DISABLED", "1")
             .output()
             .map_err(|e| ForgeError::Unreachable(format!("gh: {e}")))?;
         if !out.status.success() {
+            // Not one item of a failed call's output is read: `gh` may have printed the pages it did get.
             let stderr = String::from_utf8_lossy(&out.stderr);
             let message = String::from_utf8_lossy(if stderr.trim().is_empty() {
                 &out.stdout
@@ -165,9 +176,25 @@ impl GhApi {
                 message.trim()
             )));
         }
-        serde_json::from_slice(&out.stdout)
-            .map_err(|e| ForgeError::Unreachable(format!("gh api {endpoint}: not JSON: {e}")))
+        parse_pages(&String::from_utf8_lossy(&out.stdout))
+            .map_err(|e| ForgeError::Unreachable(format!("gh api {endpoint}: {e}")))
     }
+}
+
+/// What `gh api --paginate` prints for a list: the pages already merged into one JSON array (`gh` 2.46,
+/// measured), or one array per page, back to back (older `gh`). Either way: every item of every page, in
+/// order. Output that is not whole JSON arrays to its last byte is an error, never a shorter list.
+fn parse_pages(text: &str) -> Result<Vec<Value>, String> {
+    let mut items = Vec::new();
+    let mut documents = 0;
+    for page in serde_json::Deserializer::from_str(text).into_iter::<Vec<Value>>() {
+        items.extend(page.map_err(|e| format!("not JSON pages: {e}"))?);
+        documents += 1;
+    }
+    if documents == 0 {
+        return Err("no page: an empty answer is not a list".to_owned());
+    }
+    Ok(items)
 }
 
 fn string(v: &Value, key: &str) -> Option<String> {
@@ -183,10 +210,7 @@ fn number(v: &Value, key: &str) -> Option<u64> {
 
 impl PullRequests for GhApi {
     fn pulls_for_commit(&self, sha: &str) -> Result<Vec<PullRequestRef>, ForgeError> {
-        let v = self.get(&format!("repos/{}/{}/commits/{sha}/pulls", self.owner, self.repo))?;
-        let Some(list) = v.as_array() else {
-            return Err(ForgeError::Unreachable("commit pulls: not a list".to_owned()));
-        };
+        let list = self.get_list(&format!("repos/{}/{}/commits/{sha}/pulls", self.owner, self.repo))?;
         Ok(list
             .iter()
             .map(|p| PullRequestRef {
@@ -200,10 +224,7 @@ impl PullRequests for GhApi {
     }
 
     fn reviews(&self, n: u64) -> Result<Vec<ReviewRef>, ForgeError> {
-        let v = self.get(&format!("repos/{}/{}/pulls/{n}/reviews", self.owner, self.repo))?;
-        let Some(list) = v.as_array() else {
-            return Err(ForgeError::Unreachable("reviews: not a list".to_owned()));
-        };
+        let list = self.get_list(&format!("repos/{}/{}/pulls/{n}/reviews", self.owner, self.repo))?;
         Ok(list
             .iter()
             .map(|r| ReviewRef {
@@ -215,10 +236,7 @@ impl PullRequests for GhApi {
     }
 
     fn files(&self, n: u64) -> Result<Vec<FileRef>, ForgeError> {
-        let v = self.get(&format!("repos/{}/{}/pulls/{n}/files", self.owner, self.repo))?;
-        let Some(list) = v.as_array() else {
-            return Err(ForgeError::Unreachable("files: not a list".to_owned()));
-        };
+        let list = self.get_list(&format!("repos/{}/{}/pulls/{n}/files", self.owner, self.repo))?;
         Ok(list
             .iter()
             .map(|f| FileRef {
@@ -283,6 +301,40 @@ mod tests {
         assert_eq!(closed.pulls_for_commit("abc"), Err(ForgeError::NoOrigin));
         assert_eq!(closed.reviews(1), Err(ForgeError::NoOrigin));
         assert_eq!(closed.files(1), Err(ForgeError::NoOrigin));
+    }
+
+    fn items(text: &str) -> usize {
+        parse_pages(text).unwrap_or_else(|e| panic!("{text}: {e}")).len()
+    }
+
+    #[test]
+    fn pages_are_one_list_whatever_gh_prints() {
+        // `gh` 2.46 with --paginate: the pages merged into one array.
+        assert_eq!(items(r#"[{"filename":"a"},{"filename":"b"}]"#), 2);
+        // An older `gh`: one pretty-printed array per page, back to back.
+        assert_eq!(
+            items(
+                "[
+  {\"n\": 1\n}\n]\n[\n  {\"n\": 2},\n  {\"n\": 3\n}]\n"
+            ),
+            3
+        );
+        // An empty list is one empty page, not an error.
+        assert_eq!(items("[]"), 0);
+        assert_eq!(items("[]\n[]"), 0);
+    }
+
+    #[test]
+    fn output_that_is_not_whole_pages_is_an_error_never_a_shorter_list() {
+        for cut in [
+            "",
+            "[{\"n\": 1}",
+            "[{\"n\": 1}] [{\"n\":",
+            "[{\"n\": 1}] trailing",
+            "{\"message\": \"not a list\"}",
+        ] {
+            assert!(parse_pages(cut).is_err(), "{cut:?} was taken for a list");
+        }
     }
 
     #[test]

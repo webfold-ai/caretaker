@@ -63,7 +63,8 @@ is the pull-request stage; `policy sign` writes a `policy_apply` evidence record
 (`--signing-key-file`, no throwaway fallback) and asks the forge for the review proof: through `gh api` and the
 repository's `origin`, the commit must be the merge commit of a **merged pull request approved by a login other
 than its author**, whose head holds the artefact's blob (never the commit's text: a `(#N)` subject or a local merge
-is refused); a forge that cannot be asked refuses too. The basis is in the signed record. `policy apply` re-asks,
+is refused), every list read to its last page; a forge that cannot be asked, or a page that cannot be read, refuses
+too. The basis is in the signed record. `policy apply` re-asks,
 verifies the signed record against `--keys-dir`, compares the bytes with the signed copy and installs them with a
 receipt (one step per stage); `policy show --receipt` prints the digest chain, every link verified; `policy load
 --digest` is the read API T4's hook will call and refuses by name (no applied record, unsigned or untrusted record,
@@ -79,8 +80,8 @@ asked is refused as `review-unverifiable`; a missing, blanked, untrusted or forg
 an altered copy (the applied one or the signed one) is named by byte offset at read-back, and at apply when the
 signed record is for other bytes (an uncommitted edit after sign is `uncommitted-change`, from git's comparison);
 an edited stream line breaks the chain. The CLI half drives the real binary with a stand-in `gh` on `PATH` in
-`caretakerctl/tests/harness_policy.rs` (6 rows) and `caretakerctl/tests/harness_policy_forge.rs` (6 rows; the
-review's G1: 0 of 6 against the binary at `5b7033a`, 6 of 6 after).
+`caretakerctl/tests/harness_policy.rs` (6 rows) and `caretakerctl/tests/harness_policy_forge.rs` (9 rows; the
+review's G1: 0 of 6 against the binary at `5b7033a`, 6 of 6 after; its G3: 0 of 3 at `bd404e6`, 3 of 3 after).
 
 ### `caretakerctl webfold-ml`
 
@@ -160,7 +161,7 @@ What is done about it, for the evidence receipt and the mode guard: those rows' 
 - `caretakerctl/tests/remediate.rs` (33 rows) and the `caretakerctl` bin unit tests (5): the rows drive the real binary (`CARGO_BIN_EXE_caretakerctl` exists only in integration tests), so they cannot be moved into a unit test without re-implementing the process-level check;
 - `caretaker-bump/tests/force_reason.rs` (4 rows): the same, for the `caretakers-bump` binary;
 - `caretaker-merge/tests/isolation.rs` (8 rows), the proof that a merge candidate never touches the checkout it was pointed at. Not moved here; it could be moved the same way;
-- `caretakerctl/tests/harness_policy.rs` (6 rows) and `caretakerctl/tests/harness_policy_forge.rs` (6 rows): the
+- `caretakerctl/tests/harness_policy.rs` (6 rows) and `caretakerctl/tests/harness_policy_forge.rs` (9 rows): the
   harness policy change path through the real binary. The negative controls themselves are unit tests in
   `caretaker-harness-policy` and do run under `--lib`;
 - everything else under `tests/`, for example `caretaker-drift/tests/checks.rs` (24 rows). A drift test failed on `main` for a while without CI noticing, because CI never ran it.

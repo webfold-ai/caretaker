@@ -29,5 +29,8 @@ copy every upstream file over this directory, and keep the two files of this rep
 which changed upstream, which are new) and after it (only `src/entropy.rs` may differ). Re-apply the one `h1:`
 label if upstream still lacks it, then run the crate's own tests
 (`cargo test --manifest-path third_party/conduit-redact/Cargo.toml`) and caretaker's controls over it
-(`cargo test -p caretaker-redact`). This directory is excluded from the workspace, so `cargo fmt --all` of the
-workspace does not touch it: a file that differs from upstream by whitespace is a copy that went wrong.
+(`cargo test -p caretaker-redact`). `cargo fmt --all` of the workspace formats this directory too (a path
+dependency is formatted with its dependents; the review of round 2 measured it), so the copy is held to caretaker's
+fmt gate: after a copy, run it, and count every file it changes as part of the local delta (`src/entropy.rs` wraps
+the label's line). The crate's own test run writes a `Cargo.lock` beside it, its own workspace's; upstream ships none
+and it is not committed.
