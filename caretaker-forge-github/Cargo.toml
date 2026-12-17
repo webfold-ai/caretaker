@@ -28,3 +28,9 @@ jsonwebtoken = { workspace = true }
 tokio = { workspace = true }
 caretaker-evidence = { path = "../caretaker-evidence" }
 base64 = { workspace = true }
+
+[dev-dependencies]
+rsa = { version = "0.9", features = ["pem"] }
+# rsa 0.9 signs key generation with rand_core 0.6; the workspace's rand is 0.9.
+rand08 = { package = "rand", version = "0.8" }
+tempfile = { workspace = true }
