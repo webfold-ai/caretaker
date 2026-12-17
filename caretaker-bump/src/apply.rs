@@ -43,6 +43,7 @@ use std::path::{Path, PathBuf};
 use crate::changelog;
 use crate::commit::ConventionalCommit;
 use crate::evidence::{emit_bump, install_file_sink, VersionBumpEvent};
+use crate::image::{publish_image_tags, release_images, ImageDigest, ImageReleaseError, ImageReleaseOptions};
 use crate::plan::BumpPlan;
 use crate::registry::{
     check_repo_registry, validate_unverified_allowance, HttpRegistrySource, RegistryCheckSetupError,
@@ -103,6 +104,8 @@ pub struct ApplyRequest<'a> {
     pub signing_key_file: Option<&'a Path>,
     /// Registry guard options (reads `.caretaker/release-targets.toml` when present).
     pub registry: RegistryGuardOptions<'a>,
+    /// How `kind = "image"` targets are released (credential slot, OCI layout, publisher).
+    pub images: ImageReleaseOptions<'a>,
 }
 
 /// What `Snapshot::restore` did: files it put back, and files it could not.
@@ -212,14 +215,26 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
         restored: "nothing had been written".to_owned(),
     })?;
 
-    // The key is chosen before a byte is written: a configured key that cannot be loaded stops the
-    // bump here, rather than quietly signing with a throwaway one.
+    // The key is chosen before the image push: a configured key that cannot be loaded stops the
+    // bump here, rather than after a registry side effect.
     let (signer, signer_receipt) =
         select_signer(req.signing_key_file).map_err(|cause| ApplyError::RolledBack {
             step: "signer",
             cause,
             restored: "nothing had been written".to_owned(),
         })?;
+
+    // Push the image manifests BY DIGEST. The tag is written only after the release commit and git
+    // tag exist (publish_image_tags), so a failed push leaves no release behind and a failed tag
+    // write leaves a complete git release rather than a registry tag git history never earned.
+    let pushed = match crate::registry::load_release_targets(req.repo_root, req.registry.targets_file)
+        .map_err(RegistryCheckSetupError::from)
+    {
+        Ok(Some(cfg)) => release_images(&cfg.targets, req.plan.next, req.repo_root, &req.images)?,
+        Ok(None) => Vec::new(),
+        Err(e) => return Err(ApplyError::RegistrySetup(e)),
+    };
+    let images: Vec<ImageDigest> = pushed.iter().map(|p| p.digest.clone()).collect();
 
     let mut committed = false;
     let ctx = StepCtx {
@@ -230,9 +245,10 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
         signer: &signer,
         signer_receipt: &signer_receipt,
         registry_receipt: &registry_receipt,
+        images: &images,
     };
-    match run_steps(&req, &ctx, &mut committed) {
-        Ok(outcome) => finish(&req, outcome, &tag),
+    let outcome = match run_steps(&req, &ctx, &mut committed) {
+        Ok(outcome) => finish(&req, outcome, &tag)?,
         Err((step, cause)) => {
             let mut notes = Vec::new();
             if let Err(e) = undo_git(&req, &orig_head, &snapshot, committed) {
@@ -247,20 +263,27 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
                 } else {
                     format!("restored {} byte-identically", report.restored.join(", "))
                 };
-                Err(ApplyError::RolledBack {
+                return Err(ApplyError::RolledBack {
                     step,
                     cause: cause.to_string(),
                     restored,
-                })
-            } else {
-                Err(ApplyError::RestoreFailed {
-                    step,
-                    cause: cause.to_string(),
-                    left: notes.join("; "),
-                })
+                });
             }
+            return Err(ApplyError::RestoreFailed {
+                step,
+                cause: cause.to_string(),
+                left: notes.join("; "),
+            });
         }
-    }
+    };
+
+    // The registry tag is the LAST side effect. If it fails, the release commit and tag are already
+    // in git and the recovery is to re-run only the tag step (the manifests are there by digest).
+    publish_image_tags(&pushed, &req.images).map_err(|e| ApplyError::ImageTagAfterRelease {
+        tag: outcome.tag.clone(),
+        cause: e.to_string(),
+    })?;
+    Ok(outcome)
 }
 
 /// Everything that can be refused before a byte is written. Returns the HEAD to roll back to.
@@ -294,6 +317,7 @@ struct StepCtx<'a> {
     signer: &'a Signer,
     signer_receipt: &'a SignerReceipt,
     registry_receipt: &'a RegistryReceipt,
+    images: &'a [ImageDigest],
 }
 
 fn run_steps(
@@ -309,6 +333,7 @@ fn run_steps(
         signer,
         signer_receipt,
         registry_receipt,
+        images,
     } = *ctx;
     // Step 1: rewrite Cargo.toml.
     let cargo_src = std::fs::read_to_string(req.cargo_toml).map_err(|e| {
@@ -364,6 +389,7 @@ fn run_steps(
         snapshot,
         signer.clone(),
         registry_note.clone(),
+        images,
     );
 
     // Step 5: stage and commit exactly the files this bump changed. The pathspec on `commit` is what
@@ -401,6 +427,16 @@ fn run_steps(
         commit_msg.push_str("\n\n");
         commit_msg.push_str(reg_note);
     }
+    if !images.is_empty() {
+        commit_msg.push_str("\n\n");
+        commit_msg.push_str(
+            &images
+                .iter()
+                .map(|image| format!("image {image}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
     let mut commit: Vec<&str> = vec!["commit", "-m", &commit_msg, "--"];
     commit.extend(paths.iter().map(String::as_str));
     git_run(req.repo_root, &commit).map_err(|e| ("commit", e))?;
@@ -420,6 +456,7 @@ fn run_steps(
         changelog: changelog_note,
         evidence,
         registry: registry_receipt.clone(),
+        images: images.to_vec(),
     })
 }
 
@@ -431,6 +468,7 @@ fn write_evidence(
     snapshot: &Snapshot,
     signer: Signer,
     registry_note: Option<String>,
+    images: &[ImageDigest],
 ) -> Result<(), String> {
     install_file_sink(path, signer).map_err(|e| format!("{e:#}"))?;
     let event = VersionBumpEvent::new(
@@ -440,7 +478,8 @@ fn write_evidence(
         &format!("{:?}", req.plan.bump).to_lowercase(),
         req.plan.commits.len() as u32,
     )
-    .with_registry_note(registry_note);
+    .with_registry_note(registry_note)
+    .with_images(images.to_vec());
     emit_bump(&event)?;
     let before = snapshot
         .files
@@ -576,6 +615,9 @@ pub struct ApplyOutcome {
     pub changelog: Option<String>,
     /// What the registry guard checked (and any explicit unverified-registry allowance recorded).
     pub registry: RegistryReceipt,
+    /// The OCI images pushed for this release, with their digests (empty when no image target is
+    /// configured). Also recorded in the release commit body and the signed evidence.
+    pub images: Vec<ImageDigest>,
 }
 
 /// Where the bump's signed evidence event went.
@@ -725,6 +767,16 @@ pub enum ApplyError {
     /// Could not load `.caretaker/release-targets.toml` or read remote git tags.
     #[error(transparent)]
     RegistrySetup(#[from] RegistryCheckSetupError),
+    /// The image half of the release failed before anything was written.
+    #[error(transparent)]
+    ImageRelease(#[from] ImageReleaseError),
+    /// The release commit and git tag exist, but the registry tag was not written.
+    #[error(
+        "release {tag} is committed and tagged in git, but the registry tag was not published: \
+         {cause}; the image manifests are already in the registry by digest, so re-running \
+         `caretakers-bump image-tag --version <version>` is safe"
+    )]
+    ImageTagAfterRelease { tag: String, cause: String },
 }
 
 #[cfg(test)]
@@ -781,6 +833,7 @@ mod tests {
             note: None,
             signing_key_file: None,
             registry: RegistryGuardOptions::default(),
+            images: ImageReleaseOptions::default(),
         });
         assert!(matches!(commit_msg, Err(ApplyError::NothingToDo)));
     }
@@ -808,6 +861,7 @@ mod evidence_receipt_tests {
             note: None,
             signing_key_file: None,
             registry: RegistryGuardOptions::default(),
+            images: ImageReleaseOptions::default(),
         }
     }
 
@@ -839,6 +893,7 @@ mod evidence_receipt_tests {
             &snap,
             Signer::generate(),
             None,
+            &[],
         )
         .unwrap_err();
         assert!(!err.is_empty());
@@ -851,7 +906,7 @@ mod evidence_receipt_tests {
         let path = tmp.path().join("evidence.jsonl");
         let req = request(tmp.path(), plan());
         let snap = Snapshot::take(&[&path]).unwrap();
-        write_evidence(&req, &path, &snap, Signer::generate(), None).unwrap();
+        write_evidence(&req, &path, &snap, Signer::generate(), None, &[]).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
     }
 
@@ -1178,10 +1233,70 @@ mod registry_guard_apply_tests {
                 remote_tags_override: Some(&remote_tags),
                 ..Default::default()
             },
+            images: ImageReleaseOptions::default(),
         })
         .unwrap_err();
 
         assert!(err.to_string().contains("registry-ahead-of-history"), "{err}");
+        assert_eq!(std::fs::read(p.join("Cargo.toml")).unwrap(), before_cargo);
+        assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
+        assert_eq!(git(p, &["tag", "-l"]), before_tags);
+    }
+
+    #[test]
+    fn apply_refuses_a_missing_push_slot_for_an_image_target_before_writing_anything() {
+        let d = repo_with_targets();
+        let p = d.path();
+        std::fs::write(
+            p.join(".caretaker/release-targets.toml"),
+            "[[target]]\nkind = \"image\"\nregistry = \"private\"\nregistry_name = \"freighter\"\napi = \"oci\"\nrepository = \"0security/console\"\n",
+        )
+        .unwrap();
+        let before_cargo = std::fs::read(p.join("Cargo.toml")).unwrap();
+        let before_head = git(p, &["rev-parse", "HEAD"]);
+        let before_tags = git(p, &["tag", "-l"]);
+
+        let (from, commits) = commits_for_plan(p, None).unwrap();
+        let cargo = p.join("Cargo.toml");
+        let plan = plan_bump(&cargo, from, commits).unwrap();
+        let commits = plan.commits.clone();
+        let source = StaticSource(Ok(PublishedInventory::from_tags(["v0.1.0"])));
+        let remote_tags: BTreeSet<String> = ["v0.1.0".to_owned()].into_iter().collect();
+        let empty_slots = tempfile::tempdir().unwrap();
+
+        let err = apply(ApplyRequest {
+            repo_root: p,
+            cargo_toml: &cargo,
+            changelog: &p.join("CHANGELOG.md"),
+            package_name: "td",
+            plan,
+            commits: &commits,
+            auto_push: false,
+            sign: false,
+            note: None,
+            signing_key_file: None,
+            registry: RegistryGuardOptions {
+                source: Some(&source),
+                remote_tags_override: Some(&remote_tags),
+                ..Default::default()
+            },
+            images: ImageReleaseOptions {
+                slot_dir: Some(empty_slots.path()),
+                ..Default::default()
+            },
+        })
+        .unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                ApplyError::ImageRelease(ImageReleaseError::Credential(
+                    crate::image::CredentialSlotError::Missing { .. }
+                ))
+            ),
+            "{err}"
+        );
+        assert!(err.to_string().contains("PUSH_TOKEN_FILE"), "{err}");
         assert_eq!(std::fs::read(p.join("Cargo.toml")).unwrap(), before_cargo);
         assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
         assert_eq!(git(p, &["tag", "-l"]), before_tags);
@@ -1222,6 +1337,7 @@ mod registry_guard_apply_tests {
                 remote_tags_override: Some(&remote_tags),
                 ..Default::default()
             },
+            images: ImageReleaseOptions::default(),
         })
         .unwrap_err();
         assert!(err.to_string().contains("registry-unverified"), "{err}");
@@ -1245,6 +1361,7 @@ mod registry_guard_apply_tests {
                 allow_unverified_reason: Some("initial release before hub repository exists"),
                 ..Default::default()
             },
+            images: ImageReleaseOptions::default(),
         })
         .unwrap();
 
@@ -1264,5 +1381,373 @@ mod registry_guard_apply_tests {
             evidence.contains("registry-unverified allowed: initial release before hub repository exists"),
             "{evidence}"
         );
+    }
+}
+
+#[cfg(test)]
+mod image_release_tests {
+    use super::*;
+    use crate::history::commits_for_plan;
+    use crate::image::{ImagePublishError, ImagePublishRequest, ImagePublisher, ImageTagRequest};
+    use crate::plan::plan_bump;
+    use crate::registry::{PublishedInventory, RegistryReadError, RegistrySource, ReleaseTarget};
+    use sha2::{Digest as _, Sha256};
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
+    }
+
+    /// A crate with a private image target, a bare `origin`, tag `v0.1.0` and one `fix:` commit.
+    fn repo_with_image_target() -> tempfile::TempDir {
+        let remote = tempfile::tempdir().unwrap();
+        git(remote.path(), &["init", "-q", "--bare"]);
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        git(p, &["init", "-q", "-b", "main"]);
+        git(p, &["remote", "add", "origin", remote.path().to_str().unwrap()]);
+        git(p, &["config", "user.name", "t"]);
+        git(p, &["config", "user.email", "t@example.invalid"]);
+        git(p, &["config", "commit.gpgsign", "false"]);
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::create_dir_all(p.join(".caretaker")).unwrap();
+        std::fs::write(p.join("src/lib.rs"), "").unwrap();
+        std::fs::write(
+            p.join("Cargo.toml"),
+            "[package]\nname = \"td\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            p.join("Cargo.lock"),
+            "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n[[package]]\nname = \"td\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(p.join("CHANGELOG.md"), "# Changelog\n").unwrap();
+        std::fs::write(
+            p.join(".caretaker/release-targets.toml"),
+            "[[target]]\nkind = \"image\"\nregistry = \"private\"\nregistry_name = \"freighter\"\napi = \"oci\"\nrepository = \"0sec-labs/0security\"\n",
+        )
+        .unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "feat: init"]);
+        git(p, &["tag", "v0.1.0"]);
+        git(p, &["push", "-q", "origin", "main", "--tags"]);
+        std::fs::write(p.join("src/lib.rs"), "// fix\n").unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "fix: patch"]);
+        d
+    }
+
+    fn plan_for(repo: &Path) -> BumpPlan {
+        let (from, commits) = commits_for_plan(repo, None).unwrap();
+        plan_bump(repo.join("Cargo.toml"), from, commits).unwrap()
+    }
+
+    fn remote_tags() -> BTreeSet<String> {
+        ["v0.1.0".to_owned()].into_iter().collect()
+    }
+
+    struct StaticSource(Result<PublishedInventory, RegistryReadError>);
+
+    impl RegistrySource for StaticSource {
+        fn fetch_published(&self, _target: &ReleaseTarget) -> Result<PublishedInventory, RegistryReadError> {
+            self.0.clone()
+        }
+    }
+
+    fn write_blob(root: &Path, bytes: &[u8]) -> String {
+        let digest = format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+        std::fs::write(
+            root.join("blobs/sha256")
+                .join(digest.trim_start_matches("sha256:")),
+            bytes,
+        )
+        .unwrap();
+        digest
+    }
+
+    /// A one-manifest OCI layout; returns its root and the top digest.
+    fn layout_fixture(root: &Path) -> String {
+        std::fs::create_dir_all(root.join("blobs/sha256")).unwrap();
+        std::fs::write(root.join("oci-layout"), r#"{"imageLayoutVersion":"1.0.0"}"#).unwrap();
+        let config = write_blob(root, b"{}");
+        let layer = write_blob(root, b"layer");
+        let manifest = format!(
+            r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"{config}","size":2}},"layers":[{{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":"{layer}","size":3}}]}}"#
+        );
+        let top = write_blob(root, manifest.as_bytes());
+        std::fs::write(
+            root.join("index.json"),
+            format!(
+                r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"{top}","size":{}}}]}}"#,
+                manifest.len()
+            ),
+        )
+        .unwrap();
+        top
+    }
+
+    fn slot_dir() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("freighter.push-token");
+        std::fs::write(&path, "fixture-token\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        dir
+    }
+
+    /// Records the order of the registry side effects and the git HEAD each saw.
+    struct RecordingPublisher {
+        events: Mutex<Vec<String>>,
+        repo_root: PathBuf,
+        fail_push: bool,
+        fail_tag: bool,
+        digest: String,
+    }
+
+    impl ImagePublisher for RecordingPublisher {
+        fn push(&self, request: &ImagePublishRequest<'_>) -> Result<ImageDigest, ImagePublishError> {
+            if self.fail_push {
+                return Err(ImagePublishError::Registry {
+                    registry: request.registry_name.to_owned(),
+                    detail: "push refused".to_owned(),
+                });
+            }
+            let head = git(&self.repo_root, &["log", "-1", "--format=%s"]);
+            self.events.lock().unwrap().push(format!("push@{head}"));
+            Ok(ImageDigest {
+                registry: request.registry_name.to_owned(),
+                repository: request.repository.to_owned(),
+                tag: String::new(),
+                digest: self.digest.clone(),
+                media_type: request.layout.media_type().to_owned(),
+                manifests: request.layout.child_manifest_digests(),
+            })
+        }
+
+        fn tag(&self, request: &ImageTagRequest<'_>) -> Result<(), ImagePublishError> {
+            if self.fail_tag {
+                return Err(ImagePublishError::Registry {
+                    registry: request.registry_name.to_owned(),
+                    detail: "tag refused".to_owned(),
+                });
+            }
+            let head = git(&self.repo_root, &["log", "-1", "--format=%s"]);
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("tag@{}@{}", head, request.tag));
+            Ok(())
+        }
+    }
+
+    fn publisher(repo: &Path, digest: &str, fail_push: bool, fail_tag: bool) -> RecordingPublisher {
+        RecordingPublisher {
+            events: Mutex::new(Vec::new()),
+            repo_root: repo.to_path_buf(),
+            fail_push,
+            fail_tag,
+            digest: digest.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_guard_refuses_before_the_image_is_built_or_pushed() {
+        let d = repo_with_image_target();
+        let p = d.path();
+        let before_head = git(p, &["rev-parse", "HEAD"]);
+        let source = StaticSource(Ok(PublishedInventory::from_tags(["v0.2.0"])));
+        let rec = publisher(p, "sha256:aa", false, false);
+        let marker = p.join("built-marker");
+        let layout = p.join(".caretaker/image-layout");
+
+        let err = apply(ApplyRequest {
+            repo_root: p,
+            cargo_toml: &p.join("Cargo.toml"),
+            changelog: &p.join("CHANGELOG.md"),
+            package_name: "td",
+            plan: plan_for(p),
+            commits: &[],
+            auto_push: false,
+            sign: false,
+            note: None,
+            signing_key_file: None,
+            registry: RegistryGuardOptions {
+                source: Some(&source),
+                remote_tags_override: Some(&remote_tags()),
+                ..Default::default()
+            },
+            images: ImageReleaseOptions {
+                publisher: Some(&rec),
+                layout_dir: Some(&layout),
+                build_command: Some("touch built-marker"),
+                slot_dir: Some(slot_dir().path()),
+            },
+        })
+        .unwrap_err();
+
+        assert!(matches!(err, ApplyError::RegistryGuard(_)), "{err}");
+        assert!(!marker.exists(), "the build ran before the guard refused");
+        assert!(rec.events.lock().unwrap().is_empty(), "the push ran");
+        assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
+    }
+
+    #[test]
+    fn a_failed_push_leaves_no_release_commit_tag_or_evidence() {
+        let d = repo_with_image_target();
+        let p = d.path();
+        let before_head = git(p, &["rev-parse", "HEAD"]);
+        let before_tags = git(p, &["tag", "-l"]);
+        let layout = p.join(".caretaker/image-layout");
+        layout_fixture(&layout);
+        let slots = slot_dir();
+        let rec = publisher(p, "sha256:aa", true, false);
+        let source = StaticSource(Ok(PublishedInventory::from_tags(["v0.1.0"])));
+
+        let err = apply(ApplyRequest {
+            repo_root: p,
+            cargo_toml: &p.join("Cargo.toml"),
+            changelog: &p.join("CHANGELOG.md"),
+            package_name: "td",
+            plan: plan_for(p),
+            commits: &[],
+            auto_push: false,
+            sign: false,
+            note: None,
+            signing_key_file: None,
+            registry: RegistryGuardOptions {
+                source: Some(&source),
+                remote_tags_override: Some(&remote_tags()),
+                ..Default::default()
+            },
+            images: ImageReleaseOptions {
+                publisher: Some(&rec),
+                layout_dir: Some(&layout),
+                build_command: None,
+                slot_dir: Some(slots.path()),
+            },
+        })
+        .unwrap_err();
+
+        assert!(matches!(err, ApplyError::ImageRelease(_)), "{err}");
+        assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
+        assert_eq!(git(p, &["tag", "-l"]), before_tags);
+        assert!(!p.join("evidence.jsonl").exists());
+        assert!(rec.events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_registry_tag_is_written_only_after_the_release_commit_and_the_digest_is_recorded() {
+        let d = repo_with_image_target();
+        let p = d.path();
+        let layout = p.join(".caretaker/image-layout");
+        let top = layout_fixture(&layout);
+        let slots = slot_dir();
+        let rec = publisher(p, "sha256:0123456789abcdef", false, false);
+        let source = StaticSource(Ok(PublishedInventory::from_tags(["v0.1.0"])));
+
+        let outcome = apply(ApplyRequest {
+            repo_root: p,
+            cargo_toml: &p.join("Cargo.toml"),
+            changelog: &p.join("CHANGELOG.md"),
+            package_name: "td",
+            plan: plan_for(p),
+            commits: &[],
+            auto_push: false,
+            sign: false,
+            note: None,
+            signing_key_file: None,
+            registry: RegistryGuardOptions {
+                source: Some(&source),
+                remote_tags_override: Some(&remote_tags()),
+                ..Default::default()
+            },
+            images: ImageReleaseOptions {
+                publisher: Some(&rec),
+                layout_dir: Some(&layout),
+                build_command: None,
+                slot_dir: Some(slots.path()),
+            },
+        })
+        .unwrap();
+
+        // Push happened while HEAD was still the pre-release commit; the tag only afterwards.
+        let events = rec.events.lock().unwrap().clone();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0], "push@fix: patch");
+        assert!(
+            events[1].starts_with("tag@release(td): bump 0.1.0 → 0.1.1"),
+            "{events:?}"
+        );
+        assert!(events[1].ends_with("@v0.1.1"), "{events:?}");
+
+        assert_eq!(outcome.images.len(), 1);
+        let commit_body = git(p, &["log", "-1", "--format=%B"]);
+        assert!(
+            commit_body.contains("image freighter/0sec-labs/0security:v0.1.1@sha256:0123456789abcdef"),
+            "{commit_body}"
+        );
+        let evidence = std::fs::read_to_string(p.join("evidence.jsonl")).unwrap();
+        assert!(evidence.contains("sha256:0123456789abcdef"), "{evidence}");
+        assert!(evidence.contains("0sec-labs/0security"), "{evidence}");
+        // The layout's top digest is what a real publisher pushed; the fake named its own.
+        assert!(top.starts_with("sha256:"));
+    }
+
+    #[test]
+    fn a_failed_tag_after_the_commit_reports_the_typed_error_and_keeps_the_release() {
+        let d = repo_with_image_target();
+        let p = d.path();
+        let layout = p.join(".caretaker/image-layout");
+        layout_fixture(&layout);
+        let slots = slot_dir();
+        let rec = publisher(p, "sha256:aa", false, true);
+        let source = StaticSource(Ok(PublishedInventory::from_tags(["v0.1.0"])));
+
+        let err = apply(ApplyRequest {
+            repo_root: p,
+            cargo_toml: &p.join("Cargo.toml"),
+            changelog: &p.join("CHANGELOG.md"),
+            package_name: "td",
+            plan: plan_for(p),
+            commits: &[],
+            auto_push: false,
+            sign: false,
+            note: None,
+            signing_key_file: None,
+            registry: RegistryGuardOptions {
+                source: Some(&source),
+                remote_tags_override: Some(&remote_tags()),
+                ..Default::default()
+            },
+            images: ImageReleaseOptions {
+                publisher: Some(&rec),
+                layout_dir: Some(&layout),
+                build_command: None,
+                slot_dir: Some(slots.path()),
+            },
+        })
+        .unwrap_err();
+
+        assert!(matches!(err, ApplyError::ImageTagAfterRelease { .. }), "{err}");
+        assert_eq!(git(p, &["tag", "-l"]), "v0.1.0\nv0.1.1");
+        assert!(git(p, &["log", "-1", "--format=%s"]).starts_with("release(td)"));
     }
 }

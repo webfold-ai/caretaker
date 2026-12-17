@@ -20,6 +20,19 @@
 //! repository = "pii-core"
 //! ```
 //!
+//! A target is a Cargo artifact by default. An OCI image is the same schema with
+//! `kind = "image"`; its tags are read through the OCI distribution API and its push credential
+//! comes from a 0400 slot (see `crate::image`):
+//!
+//! ```toml
+//! [[target]]
+//! kind = "image"
+//! registry = "private"
+//! registry_name = "freighter"
+//! api = "oci"
+//! repository = "0security/console"
+//! ```
+//!
 //! Rules are fail-closed with named reasons:
 //! - (a) `registry-ahead-of-history`: a published semver version is strictly greater than the
 //!   version git history earned.
@@ -40,6 +53,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::history::{remote_git_tags, HistoryError};
+use crate::image::PushCredentialSlot;
 use crate::version::SemVer;
 
 /// Default path to the per-repository release target configuration, relative to the repo root.
@@ -71,6 +85,45 @@ pub enum RegistryKind {
     CratesIo,
     #[serde(rename = "private")]
     Private,
+}
+
+/// What a release target publishes: a Cargo artifact (the default) or an OCI image.
+///
+/// The kind is not a new guard: an image target is read through the same registry adapters and is
+/// judged by the same rules (a published tag ahead of history refuses, an unreadable registry never
+/// passes). It adds what only an image has: a push credential slot and a pushed digest.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum TargetKind {
+    #[default]
+    #[serde(rename = "cargo")]
+    Cargo,
+    #[serde(rename = "image")]
+    Image,
+}
+
+impl TargetKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cargo => "cargo",
+            Self::Image => "image",
+        }
+    }
+
+    pub const fn is_image(self) -> bool {
+        matches!(self, Self::Image)
+    }
+}
+
+impl fmt::Display for TargetKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// `skip_serializing_if` helper: a Cargo target keeps the exact TOML shape it had before `kind`
+/// existed, so adding the field changes no existing repository's config round-trip.
+fn is_cargo_kind(kind: &TargetKind) -> bool {
+    matches!(kind, TargetKind::Cargo)
 }
 
 impl RegistryKind {
@@ -119,6 +172,9 @@ impl fmt::Display for RegistryKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseTarget {
+    /// Cargo artifact (the default) or OCI image.
+    #[serde(default, skip_serializing_if = "is_cargo_kind")]
+    pub kind: TargetKind,
     pub registry: RegistryKind,
     pub repository: String,
     /// Optional tag namespace prefix (e.g. `"freighter-"` for `freighter-v2.0.1`).
@@ -138,6 +194,7 @@ pub struct ReleaseTarget {
 impl ReleaseTarget {
     pub fn new(registry: RegistryKind, repository: impl Into<String>) -> Self {
         Self {
+            kind: TargetKind::Cargo,
             registry,
             repository: repository.into(),
             tag_prefix: None,
@@ -154,6 +211,7 @@ impl ReleaseTarget {
         repository: impl Into<String>,
     ) -> Self {
         Self {
+            kind: TargetKind::Cargo,
             registry: RegistryKind::Private,
             repository: repository.into(),
             tag_prefix: None,
@@ -162,18 +220,45 @@ impl ReleaseTarget {
         }
     }
 
+    /// An OCI image target on a named private registry. Its address is deployment configuration and
+    /// its push credential comes from a 0400 slot, never from this file.
+    pub fn image_private(registry_name: impl Into<String>, repository: impl Into<String>) -> Self {
+        Self {
+            kind: TargetKind::Image,
+            registry: RegistryKind::Private,
+            repository: repository.into(),
+            tag_prefix: None,
+            registry_name: Some(registry_name.into()),
+            api: Some(PrivateRegistryApi::Oci),
+        }
+    }
+
+    pub fn with_kind(mut self, kind: TargetKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
     pub fn with_tag_prefix(mut self, prefix: impl Into<String>) -> Self {
         self.tag_prefix = Some(prefix.into());
         self
     }
 
+    /// Whether this target publishes an OCI image.
+    pub const fn is_image(&self) -> bool {
+        self.kind.is_image()
+    }
+
     pub fn display_id(&self) -> String {
-        match (self.registry, self.registry_name.as_deref(), self.api) {
+        let base = match (self.registry, self.registry_name.as_deref(), self.api) {
             (RegistryKind::Private, Some(name), Some(api)) => {
                 format!("{name}/{api}/{}", self.repository)
             }
             (RegistryKind::Private, Some(name), None) => format!("{name}/{}", self.repository),
             _ => format!("{}/{}", self.registry, self.repository),
+        };
+        match self.kind {
+            TargetKind::Cargo => base,
+            TargetKind::Image => format!("image:{base}"),
         }
     }
 
@@ -231,6 +316,13 @@ impl ReleaseTarget {
                                 .to_owned(),
                         });
                     }
+                    Some(PrivateRegistryApi::Cargo) if self.is_image() => {
+                        return Err(TargetConfigError::InvalidTarget {
+                            target: self.display_id(),
+                            reason: "an image target is read through the OCI distribution API; set `api = \"oci\"`"
+                                .to_owned(),
+                        });
+                    }
                     Some(PrivateRegistryApi::Cargo) if repo.contains('/') => {
                         return Err(TargetConfigError::InvalidTarget {
                             target: self.display_id(),
@@ -242,6 +334,13 @@ impl ReleaseTarget {
                 }
             }
             kind => {
+                if self.is_image() {
+                    return Err(TargetConfigError::InvalidTarget {
+                        target: self.display_id(),
+                        reason: "an image target publishes to the private registry: set registry = \"private\" with registry_name and api = \"oci\""
+                            .to_owned(),
+                    });
+                }
                 if self.registry_name.is_some() || self.api.is_some() {
                     return Err(TargetConfigError::InvalidTarget {
                         target: self.display_id(),
@@ -251,6 +350,12 @@ impl ReleaseTarget {
                     });
                 }
                 match kind {
+                    RegistryKind::CratesIo if self.is_image() => {
+                        return Err(TargetConfigError::InvalidTarget {
+                            target: self.display_id(),
+                            reason: "crates.io publishes crates, not OCI images".to_owned(),
+                        });
+                    }
                     RegistryKind::CratesIo if repo.contains('/') => {
                         return Err(TargetConfigError::InvalidTarget {
                             target: self.display_id(),
@@ -1488,24 +1593,22 @@ impl PrivateRegistrySource {
 
     fn token(
         &self,
+        registry_name: &str,
         endpoint: &PrivateRegistryEndpoint,
         target_id: &str,
     ) -> Result<Option<String>, RegistryReadError> {
         let Some(path) = &endpoint.token_file else {
             return Ok(None);
         };
-        let token = std::fs::read_to_string(path).map_err(|e| RegistryReadError::Network {
-            target: target_id.to_owned(),
-            detail: format!("could not read the credential file at {}: {e}", path.display()),
-        })?;
-        let token = token.trim();
-        if token.is_empty() {
-            return Err(RegistryReadError::Network {
+        // The read token is held to the same standard as the push slot: regular, 0400, owned by
+        // the caller. A token file that is world-readable is not a credential file.
+        let credential = PushCredentialSlot::at(registry_name, path)
+            .open_existing()
+            .map_err(|e| RegistryReadError::Network {
                 target: target_id.to_owned(),
-                detail: format!("the credential file at {} is empty", path.display()),
-            });
-        }
-        Ok(Some(token.to_owned()))
+                detail: e.to_string(),
+            })?;
+        Ok(Some(credential.expose().to_owned()))
     }
 
     fn fetch_cargo(
@@ -1678,7 +1781,7 @@ impl RegistrySource for PrivateRegistrySource {
         })?;
         let endpoint = self.endpoint_for(name);
         let prefix = private_registry_env_prefix(name);
-        let token = self.token(&endpoint, &target_id)?;
+        let token = self.token(name, &endpoint, &target_id)?;
         match api {
             PrivateRegistryApi::Cargo => {
                 let Some(base) = endpoint.cargo_index_url.as_deref() else {
@@ -2291,6 +2394,75 @@ repository = "webfold/pii-svc"
         ] {
             assert!(parse_release_targets(bad, "x").is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_image_target_is_the_same_guard_over_a_kind_field() {
+        let cfg = parse_release_targets(
+            "[[target]]\nkind = \"image\"\nregistry = \"private\"\nregistry_name = \"freighter\"\napi = \"oci\"\nrepository = \"0security/console\"\n",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(cfg.targets[0].kind, TargetKind::Image);
+        assert!(cfg.targets[0].is_image());
+        assert_eq!(
+            cfg.targets[0].display_id(),
+            "image:freighter/oci/0security/console"
+        );
+
+        // A published image tag ahead of history refuses, exactly like a crate version.
+        let source = FakeRegistrySource::default().with_tags(
+            RegistryKind::Private,
+            "0security/console",
+            &["v0.2.0", "v0.1.1", "latest"],
+        );
+        let report = check_registry(&cfg.targets, v("0.1.1"), &tag_set(&["v0.1.0", "v0.1.1"]), &source);
+        assert_eq!(report.status, RegistryStatus::Refused);
+        assert!(report.has_reason(RegistryReason::RegistryAheadOfHistory));
+        assert!(report.enforce_for_plan().is_err());
+
+        // An unreadable registry never passes, image or not.
+        let unreadable = FakeRegistrySource::default().with_error(
+            RegistryKind::Private,
+            "0security/console",
+            RegistryReadError::HttpStatus {
+                target: "image:freighter/oci/0security/console".to_owned(),
+                status: 401,
+                detail: "auth required".to_owned(),
+            },
+        );
+        let report = check_registry(&cfg.targets, v("0.1.1"), &tag_set(&[]), &unreadable);
+        assert_eq!(report.status, RegistryStatus::Unverified);
+        assert!(report.enforce_for_plan().is_err());
+    }
+
+    #[test]
+    fn an_image_target_must_be_read_through_an_oci_api_and_never_crates_io() {
+        for bad in [
+            "[[target]]\nkind = \"image\"\nregistry = \"private\"\nregistry_name = \"freighter\"\napi = \"cargo\"\nrepository = \"0security/console\"\n",
+            "[[target]]\nkind = \"image\"\nregistry = \"crates.io\"\nrepository = \"caretaker\"\n",
+            "[[target]]\nkind = \"image\"\nregistry = \"docker.io\"\nrepository = \"webfold/terredactal\"\n",
+            "[[target]]\nkind = \"image\"\nregistry = \"ghcr.io\"\nrepository = \"webfold-ai/console\"\n",
+            "[[target]]\nkind = \"image\"\nregistry = \"docker.io\"\n",
+            "[[target]]\nkind = \"layer\"\nregistry = \"docker.io\"\nrepository = \"webfold/terredactal\"\n",
+        ] {
+            assert!(parse_release_targets(bad, "x").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_repo_without_a_target_file_is_unchanged_and_one_with_an_image_target_loads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_release_targets(dir.path(), None).unwrap().is_none());
+        std::fs::create_dir_all(dir.path().join(".caretaker")).unwrap();
+        std::fs::write(
+            dir.path().join(".caretaker/release-targets.toml"),
+            "[[target]]\nkind = \"image\"\nregistry = \"private\"\nregistry_name = \"freighter\"\napi = \"oci\"\nrepository = \"0security/console\"\n",
+        )
+        .unwrap();
+        let cfg = load_release_targets(dir.path(), None).unwrap().unwrap();
+        assert_eq!(cfg.targets.len(), 1);
+        assert!(cfg.targets[0].is_image());
     }
 
     #[test]
