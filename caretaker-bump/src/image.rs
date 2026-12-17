@@ -1040,6 +1040,39 @@ pub enum ImageReleaseError {
     UnnamedRegistry { target: String },
     #[error(transparent)]
     Layout(#[from] ImageLayoutError),
+    #[error("git {command} failed in {repo}: {detail}")]
+    Git {
+        command: String,
+        repo: PathBuf,
+        detail: String,
+    },
+    #[error("image-tag refused: no local git tag {tag}; the release it recovers must exist")]
+    ImageTagTagMissing { tag: String },
+    #[error(
+        "image-tag refused: {tag} does not dereference to the release commit recorded in the signed \
+         evidence: {detail}"
+    )]
+    ImageTagCommitMismatch { tag: String, detail: String },
+    #[error(
+        "image-tag refused: the layout digest {actual} is not the digest {expected} recorded for \
+         {target} in {recorded_in}"
+    )]
+    ImageTagDigestMismatch {
+        target: String,
+        expected: String,
+        actual: String,
+        recorded_in: String,
+    },
+    #[error("image-tag refused: no signed evidence for {package} {version} at {path}")]
+    ImageTagNoEvidence {
+        package: String,
+        version: String,
+        path: PathBuf,
+    },
+    #[error("image-tag refused: the signed evidence at {path} cannot be read: {detail}")]
+    ImageTagEvidenceUnreadable { path: PathBuf, detail: String },
+    #[error("image-tag refused: the signed evidence is not parseable: {detail}")]
+    ImageTagEvidenceUnparseable { detail: String },
 }
 
 /// The tag an image target releases for `version`: `<tag_prefix>v<version>`.
@@ -1179,18 +1212,241 @@ pub fn publish_image_tags(
 /// Tag a layout that was already pushed (the recovery step after a failed tag write): the same
 /// immutability check and read-back as [`publish_image_tags`], resolving the digests from the
 /// layout directory.
+/// Inputs for the `image-tag` recovery step: re-write the registry tag of a release that is
+/// already committed, but only after proving the tag and the layout are the release's own.
+pub struct ImageTagRecovery<'a> {
+    /// The package name the release was cut for (`[package] name`, or the bump's `--package`).
+    pub package: &'a str,
+    pub version: SemVer,
+    pub repo_root: &'a Path,
+    /// The signed evidence to read (default `<repo_root>/evidence.jsonl`).
+    pub evidence_path: Option<&'a Path>,
+    pub layout_dir: Option<&'a Path>,
+    pub publisher: Option<&'a dyn ImagePublisher>,
+    pub slot_dir: Option<&'a Path>,
+}
+
+impl fmt::Debug for ImageTagRecovery<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImageTagRecovery")
+            .field("package", &self.package)
+            .field("version", &self.version)
+            .field("repo_root", &self.repo_root)
+            .field("evidence_path", &self.evidence_path)
+            .field("layout_dir", &self.layout_dir)
+            .field("publisher", &self.publisher.map(|_| "<publisher>"))
+            .field("slot_dir", &self.slot_dir)
+            .finish()
+    }
+}
+
+/// A release as recorded in the signed evidence: the version it was cut from and to, and the image
+/// digests (top-level plus platform manifests) it published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecordedRelease {
+    from: String,
+    to: String,
+    images: Vec<ImageDigest>,
+}
+
+fn git_stdout(repo: &Path, args: &[&str]) -> Result<std::process::Output, ImageReleaseError> {
+    std::process::Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .map_err(|e| ImageReleaseError::Git {
+            command: format!("git {}", args.join(" ")),
+            repo: repo.to_path_buf(),
+            detail: e.to_string(),
+        })
+}
+
+fn git_required(repo: &Path, args: &[&str]) -> Result<String, ImageReleaseError> {
+    let out = git_stdout(repo, args)?;
+    if !out.status.success() {
+        return Err(ImageReleaseError::Git {
+            command: format!("git {}", args.join(" ")),
+            repo: repo.to_path_buf(),
+            detail: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn parse_image_record(segment: &str) -> Option<ImageDigest> {
+    let (core, manifests) = match segment.split_once(" manifests=") {
+        Some((core, list)) => (
+            core,
+            list.split(',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        ),
+        None => (segment, Vec::new()),
+    };
+    let (name_tag, digest) = core.rsplit_once('@')?;
+    if !digest.starts_with("sha256:") || digest.len() != "sha256:".len() + 64 {
+        return None;
+    }
+    let (name, tag) = name_tag.rsplit_once(':')?;
+    let (registry, repository) = name.split_once('/')?;
+    if registry.is_empty() || repository.is_empty() || tag.is_empty() {
+        return None;
+    }
+    Some(ImageDigest {
+        registry: registry.to_owned(),
+        repository: repository.to_owned(),
+        tag: tag.to_owned(),
+        digest: digest.to_owned(),
+        media_type: String::new(),
+        manifests,
+    })
+}
+
+fn parse_recorded_reason(reason: &str, version: SemVer) -> Result<RecordedRelease, ImageReleaseError> {
+    let (head, images) = match reason.split_once("; image ") {
+        Some((head, rest)) => (head, rest.split("; image ").collect::<Vec<_>>()),
+        None => (reason, Vec::new()),
+    };
+    let from = head
+        .split_once("from ")
+        .and_then(|(_, rest)| rest.split_once(" to ").map(|(from, _)| from.to_owned()))
+        .unwrap_or_default();
+    let to = head
+        .split_once(" to ")
+        .and_then(|(_, rest)| rest.split([' ', '(']).next())
+        .unwrap_or_default()
+        .to_owned();
+    if to != version.to_string() || from.is_empty() {
+        return Err(ImageReleaseError::ImageTagEvidenceUnparseable {
+            detail: format!("the version bump record does not name {version}: from {from:?} to {to:?}"),
+        });
+    }
+    let mut parsed = Vec::new();
+    for segment in images {
+        let Some(image) = parse_image_record(segment) else {
+            return Err(ImageReleaseError::ImageTagEvidenceUnparseable {
+                detail: format!("unparseable image record {segment:?}"),
+            });
+        };
+        parsed.push(image);
+    }
+    if parsed.is_empty() {
+        return Err(ImageReleaseError::ImageTagEvidenceUnparseable {
+            detail: format!("the version bump record for {version} names no image digest"),
+        });
+    }
+    Ok(RecordedRelease {
+        from,
+        to,
+        images: parsed,
+    })
+}
+
+/// Read the release recorded for `package` `version` from the signed evidence (the last matching
+/// event wins; the commit body is checked against it separately).
+fn recorded_release(
+    package: &str,
+    version: SemVer,
+    evidence_path: &Path,
+) -> Result<RecordedRelease, ImageReleaseError> {
+    let text = std::fs::read_to_string(evidence_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ImageReleaseError::ImageTagNoEvidence {
+                package: package.to_owned(),
+                version: version.to_string(),
+                path: evidence_path.to_path_buf(),
+            }
+        } else {
+            ImageReleaseError::ImageTagEvidenceUnreadable {
+                path: evidence_path.to_path_buf(),
+                detail: e.to_string(),
+            }
+        }
+    })?;
+    let mut found = None;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let event = &value["event"];
+        if event["kind"] != "authorizer_verdict"
+            || event["action"] != "version_bump"
+            || event["repository_id"] != package
+            || event["change_id"] != version.to_string()
+        {
+            continue;
+        }
+        let reason = event["reason"].as_str().unwrap_or_default();
+        found = Some(parse_recorded_reason(reason, version)?);
+    }
+    found.ok_or_else(|| ImageReleaseError::ImageTagNoEvidence {
+        package: package.to_owned(),
+        version: version.to_string(),
+        path: evidence_path.to_path_buf(),
+    })
+}
+
+/// Re-write the registry tag of an already-committed release, after proving it is that release:
+///
+/// 1. `refs/tags/v<version>` exists and dereferences to a commit whose message is the release of
+///    that version from the recorded predecessor, carrying the recorded image digests.
+/// 2. The signed evidence records the same digests for the package and version.
+/// 3. The layout's top digest and platform manifests are exactly the recorded ones.
+///
+/// Any mismatch is a typed refusal; nothing is tagged. (The evidence carries no commit id, so the
+/// tag's commit is bound to it by the release subject + the recorded digest lines in its body: a
+/// hand-named commit would have to be a byte-for-byte copy of the release commit.)
 pub fn tag_image_layout(
     targets: &[ReleaseTarget],
-    version: SemVer,
-    repo_root: &Path,
-    options: &ImageReleaseOptions<'_>,
+    recovery: &ImageTagRecovery<'_>,
 ) -> Result<Vec<ImageDigest>, ImageReleaseError> {
     let images = image_targets(targets);
     if images.is_empty() {
         return Ok(Vec::new());
     }
-    let path = layout_path(options, repo_root);
-    let layout = OciLayout::open(&path)?;
+    let tag_name = format!("v{}", recovery.version);
+    let tag_ref = format!("refs/tags/{tag_name}");
+    let exists = git_stdout(recovery.repo_root, &["rev-parse", "-q", "--verify", &tag_ref])?;
+    if !exists.status.success() {
+        return Err(ImageReleaseError::ImageTagTagMissing { tag: tag_name });
+    }
+    let commit = git_required(
+        recovery.repo_root,
+        &["rev-parse", "--verify", &format!("{tag_name}^{{commit}}")],
+    )?;
+    let body = git_required(recovery.repo_root, &["log", "-1", "--format=%B", &commit])?;
+    let evidence_path = recovery
+        .evidence_path
+        .map_or_else(|| recovery.repo_root.join("evidence.jsonl"), Path::to_path_buf);
+    let recorded = recorded_release(recovery.package, recovery.version, &evidence_path)?;
+
+    let subject = format!(
+        "release({}): bump {} → {}",
+        recovery.package, recorded.from, recorded.to
+    );
+    if !body.contains(&subject) {
+        return Err(ImageReleaseError::ImageTagCommitMismatch {
+            tag: tag_name,
+            detail: format!("{commit} is not the release commit: its message has no {subject:?}"),
+        });
+    }
+    for image in &recorded.images {
+        let line = format!("image {}", image.render_full());
+        if !body.contains(&line) {
+            return Err(ImageReleaseError::ImageTagCommitMismatch {
+                tag: tag_name,
+                detail: format!("{commit} does not record {line:?}"),
+            });
+        }
+    }
+
+    let layout = OciLayout::open(recovery.layout_dir.map_or_else(
+        || recovery.repo_root.join(".caretaker").join("image-layout"),
+        Path::to_path_buf,
+    ))?;
+    let top = layout.top().digest.clone();
+    let children = layout.child_manifest_digests();
     let mut out = Vec::new();
     for target in images {
         let registry_name =
@@ -1200,27 +1456,71 @@ pub fn tag_image_layout(
                 .ok_or_else(|| ImageReleaseError::UnnamedRegistry {
                     target: target.display_id(),
                 })?;
-        let credential = slot_for(options, registry_name).open()?;
+        let tag = image_tag(target, recovery.version);
+        let recorded_image = recorded
+            .images
+            .iter()
+            .find(|i| i.repository == target.repository)
+            .ok_or_else(|| ImageReleaseError::ImageTagDigestMismatch {
+                target: target.display_id(),
+                expected: "<no digest recorded in the signed evidence>".to_owned(),
+                actual: top.clone(),
+                recorded_in: evidence_path.display().to_string(),
+            })?;
+        let mut recorded_children = recorded_image.manifests.clone();
+        recorded_children.sort();
+        let mut layout_children = children.clone();
+        layout_children.sort();
+        let manifests = if layout_children.is_empty() {
+            String::new()
+        } else {
+            format!(" manifests={}", layout_children.join(","))
+        };
+        if recorded_image.tag != tag || recorded_image.digest != top || recorded_children != layout_children {
+            return Err(ImageReleaseError::ImageTagDigestMismatch {
+                target: target.display_id(),
+                expected: format!(
+                    "{}:{}@{}",
+                    recorded_image.repository,
+                    recorded_image.tag,
+                    recorded_image.render_full()
+                ),
+                actual: format!("{tag}@{top}{manifests}"),
+                recorded_in: evidence_path.display().to_string(),
+            });
+        }
+        let credential = match recovery.slot_dir {
+            Some(dir) => {
+                PushCredentialSlot::at(registry_name, dir.join(format!("{registry_name}.push-token")))
+            }
+            None => PushCredentialSlot::from_env(registry_name),
+        }
+        .open()?;
         let mut default = None;
-        let publisher = publisher_for(options, registry_name, &mut default)?;
-        let digest = ImageDigest {
-            registry: registry_name.to_owned(),
-            repository: target.repository.clone(),
-            tag: image_tag(target, version),
-            digest: layout.top().digest.clone(),
-            media_type: layout.media_type().to_owned(),
-            manifests: layout.child_manifest_digests(),
+        let publisher: &dyn ImagePublisher = match recovery.publisher {
+            Some(p) => p,
+            None => {
+                let p = OciRegistryPublisher::from_env(registry_name)?;
+                &*default.insert(p)
+            }
         };
         publisher.tag(&ImageTagRequest {
             registry_name,
             repository: &target.repository,
-            tag: &digest.tag,
-            digest: &digest.digest,
-            media_type: &digest.media_type,
+            tag: &tag,
+            digest: &top,
+            media_type: layout.media_type(),
             manifest_bytes: layout.top_bytes(),
             credential: &credential,
         })?;
-        out.push(digest);
+        out.push(ImageDigest {
+            registry: registry_name.to_owned(),
+            repository: target.repository.clone(),
+            tag,
+            digest: top.clone(),
+            media_type: layout.media_type().to_owned(),
+            manifests: children.clone(),
+        });
     }
     Ok(out)
 }
@@ -1807,5 +2107,243 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ImagePublishError::TagImmutable { .. }), "{err}");
         mock.handle.join().unwrap();
+    }
+
+    // ---- image-tag recovery: the tag must be the release's, and the layout its digest ----
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A repository holding the release commit for `recorded` (subject + digest line), the tag
+    /// `v0.1.1` on it, and the signed evidence event that recorded the same digest.
+    fn release_fixture(recorded: &ImageDigest) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        git(p, &["init", "-q", "-b", "main"]);
+        git(p, &["config", "user.name", "t"]);
+        git(p, &["config", "user.email", "t@example.invalid"]);
+        git(p, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(p.join("README.md"), "x").unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "feat: init"]);
+        std::fs::write(p.join("README.md"), "y").unwrap();
+        git(p, &["add", "."]);
+        let message = format!(
+            "release(td): bump 0.1.0 → {}\n\nimage {}",
+            recorded.tag.trim_start_matches('v'),
+            recorded.render_full()
+        );
+        git(p, &["commit", "-q", "-m", &message]);
+        git(p, &["tag", "-a", &recorded.tag, "-m", "release"]);
+        let evidence = format!(
+            r#"{{"event":{{"kind":"authorizer_verdict","action":"version_bump","repository_id":"td","change_id":"{}","reason":"from 0.1.0 to 0.1.1 (patch); image {}"}},"signing_key_id":"","signature":""}}"#,
+            recorded.tag.trim_start_matches('v'),
+            recorded.render_full()
+        );
+        std::fs::write(p.join("evidence.jsonl"), format!("{evidence}\n")).unwrap();
+        dir
+    }
+
+    fn recovery<'a>(
+        repo: &'a Path,
+        layout: &'a Path,
+        slot_dir: &'a Path,
+        publisher: &'a FakePublisher,
+    ) -> ImageTagRecovery<'a> {
+        ImageTagRecovery {
+            package: "td",
+            version: SemVer {
+                major: 0,
+                minor: 1,
+                patch: 1,
+            },
+            repo_root: repo,
+            evidence_path: None,
+            layout_dir: Some(layout),
+            publisher: Some(publisher),
+            slot_dir: Some(slot_dir),
+        }
+    }
+
+    fn recorded_from_layout(layout: &OciLayout) -> ImageDigest {
+        ImageDigest {
+            registry: "freighter".to_owned(),
+            repository: "0sec-labs/0security".to_owned(),
+            tag: "v0.1.1".to_owned(),
+            digest: layout.top().digest.clone(),
+            media_type: layout.media_type().to_owned(),
+            manifests: layout.child_manifest_digests(),
+        }
+    }
+
+    #[test]
+    fn image_tag_writes_the_tag_when_the_release_and_the_layout_agree() {
+        let (_layout_dir, layout) = single_layout();
+        let recorded = recorded_from_layout(&layout);
+        let repo = release_fixture(&recorded);
+        let (_slot_dir, slot) = slot_fixture(0o400);
+        let publisher = FakePublisher::default();
+        let out = tag_image_layout(
+            &[image_target()],
+            &recovery(
+                repo.path(),
+                layout.root(),
+                slot.path().parent().unwrap(),
+                &publisher,
+            ),
+        )
+        .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].digest, recorded.digest);
+        assert_eq!(out[0].tag, "v0.1.1");
+        assert_eq!(
+            publisher.tags.lock().unwrap().as_slice(),
+            ["0sec-labs/0security:v0.1.1"]
+        );
+    }
+
+    #[test]
+    fn image_tag_refuses_when_the_git_tag_is_missing() {
+        let (_layout_dir, layout) = single_layout();
+        let recorded = recorded_from_layout(&layout);
+        let repo = release_fixture(&recorded);
+        git(repo.path(), &["tag", "-d", "v0.1.1"]);
+        let (_slot_dir, slot) = slot_fixture(0o400);
+        let publisher = FakePublisher::default();
+        let err = tag_image_layout(
+            &[image_target()],
+            &recovery(
+                repo.path(),
+                layout.root(),
+                slot.path().parent().unwrap(),
+                &publisher,
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ImageReleaseError::ImageTagTagMissing { .. }),
+            "{err}"
+        );
+        assert!(publisher.tags.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn image_tag_refuses_a_tag_that_derefs_to_another_commit() {
+        let (_layout_dir, layout) = single_layout();
+        let recorded = recorded_from_layout(&layout);
+        let repo = release_fixture(&recorded);
+        // Move the tag back to the pre-release commit: it exists, but is not the release.
+        git(
+            repo.path(),
+            &["tag", "-f", "-a", "v0.1.1", "-m", "moved", "HEAD~1"],
+        );
+        let (_slot_dir, slot) = slot_fixture(0o400);
+        let publisher = FakePublisher::default();
+        let err = tag_image_layout(
+            &[image_target()],
+            &recovery(
+                repo.path(),
+                layout.root(),
+                slot.path().parent().unwrap(),
+                &publisher,
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ImageReleaseError::ImageTagCommitMismatch { .. }),
+            "{err}"
+        );
+        assert!(publisher.tags.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn image_tag_refuses_a_layout_digest_the_release_never_recorded() {
+        let (_layout_dir, layout) = single_layout();
+        let mut recorded = recorded_from_layout(&layout);
+        recorded.digest = format!("sha256:{}", "0".repeat(64));
+        let repo = release_fixture(&recorded);
+        let (_slot_dir, slot) = slot_fixture(0o400);
+        let publisher = FakePublisher::default();
+        let err = tag_image_layout(
+            &[image_target()],
+            &recovery(
+                repo.path(),
+                layout.root(),
+                slot.path().parent().unwrap(),
+                &publisher,
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ImageReleaseError::ImageTagDigestMismatch { .. }),
+            "{err}"
+        );
+        assert!(publisher.tags.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn image_tag_refuses_a_platform_set_the_release_never_recorded() {
+        let (_layout_dir, layout) = single_layout();
+        let mut recorded = recorded_from_layout(&layout);
+        recorded.manifests = vec![format!("sha256:{}", "1".repeat(64))];
+        let repo = release_fixture(&recorded);
+        let (_slot_dir, slot) = slot_fixture(0o400);
+        let publisher = FakePublisher::default();
+        let err = tag_image_layout(
+            &[image_target()],
+            &recovery(
+                repo.path(),
+                layout.root(),
+                slot.path().parent().unwrap(),
+                &publisher,
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ImageReleaseError::ImageTagDigestMismatch { .. }),
+            "{err}"
+        );
+        assert!(publisher.tags.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn image_tag_refuses_when_the_signed_evidence_has_no_release_for_the_version() {
+        let (_layout_dir, layout) = single_layout();
+        let recorded = recorded_from_layout(&layout);
+        let repo = release_fixture(&recorded);
+        std::fs::remove_file(repo.path().join("evidence.jsonl")).unwrap();
+        let (_slot_dir, slot) = slot_fixture(0o400);
+        let publisher = FakePublisher::default();
+        let err = tag_image_layout(
+            &[image_target()],
+            &recovery(
+                repo.path(),
+                layout.root(),
+                slot.path().parent().unwrap(),
+                &publisher,
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ImageReleaseError::ImageTagNoEvidence { .. }),
+            "{err}"
+        );
+        assert!(publisher.tags.lock().unwrap().is_empty());
     }
 }

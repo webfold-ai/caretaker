@@ -16,7 +16,7 @@ use serde::Serialize;
 use caretaker_bump::apply::{apply, ApplyRequest, RegistryGuardOptions};
 use caretaker_bump::commit::ConventionalCommit;
 use caretaker_bump::history::{git_log, latest_tag, release_range};
-use caretaker_bump::image::ImageReleaseOptions;
+use caretaker_bump::image::{ImageReleaseOptions, ImageTagRecovery};
 use caretaker_bump::plan::{forced_bump_note, plan_bump};
 use caretaker_bump::registry::{
     check_repo_registry, load_release_targets, validate_unverified_allowance, HttpRegistrySource,
@@ -155,6 +155,10 @@ enum Cmd {
         /// `<repo>/.caretaker/image-layout`).
         #[arg(long)]
         image_layout: Option<PathBuf>,
+
+        /// The signed evidence to read (defaults to `<repo>/evidence.jsonl`).
+        #[arg(long)]
+        evidence: Option<PathBuf>,
     },
 }
 
@@ -372,17 +376,21 @@ fn main() -> Result<()> {
         Cmd::ImageTag {
             version,
             image_layout,
+            evidence,
         } => {
             let v = SemVer::parse(version.trim_start_matches('v'))?;
             let cfg = load_release_targets(&cli.repo, cli.release_targets.as_deref())?
                 .ok_or_else(|| anyhow::anyhow!("no .caretaker/release-targets.toml: nothing to tag"))?;
-            let options = ImageReleaseOptions {
-                publisher: None,
+            let recovery = ImageTagRecovery {
+                package: &cli.package,
+                version: v,
+                repo_root: &cli.repo,
+                evidence_path: evidence.as_deref(),
                 layout_dir: image_layout.as_deref(),
-                build_command: None,
+                publisher: None,
                 slot_dir: None,
             };
-            for digest in caretaker_bump::image::tag_image_layout(&cfg.targets, v, &cli.repo, &options)? {
+            for digest in caretaker_bump::image::tag_image_layout(&cfg.targets, &recovery)? {
                 println!("image:           {digest}");
             }
         }

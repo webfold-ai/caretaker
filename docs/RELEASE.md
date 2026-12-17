@@ -112,7 +112,12 @@ So a failed push leaves no release commit and no tag, and a failed tag write lea
 git release whose only missing piece is the tag - never a registry tag that git history has not
 earned (which the unwaivable rule (b) would then refuse forever). Recover a failed tag write with
 `caretakers-bump image-tag --repo <repo> --package <pkg> --version <X.Y.Z>`; the manifests are
-already in the registry by digest.
+already in the registry by digest. The recovery verifies before it writes: `refs/tags/v<version>`
+must exist and dereference to a commit whose message is that release (subject and recorded digest
+lines), the signed evidence must record the same image digests for the package and version, and
+the layout's top digest and platform manifests must be exactly those recorded. Any mismatch is a
+typed refusal (`ImageTagTagMissing`, `ImageTagCommitMismatch`, `ImageTagDigestMismatch`,
+`ImageTagNoEvidence`) and nothing is tagged.
 
 Residual: a HEAD-then-PUT on a tag is not atomic, so a concurrent push can move the tag between
 the check and the write. No registry offers a conditional PUT; the read-back after the write
