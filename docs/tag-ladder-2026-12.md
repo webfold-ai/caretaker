@@ -1,8 +1,8 @@
-# The 2026-12 tag ladder (rounds 1-7)
+# The 2026-12 tag ladder (rounds 1-8)
 
 The rule in [git-pins.md](git-pins.md) - a repository that releases is consumed by `tag = "vX.Y.Z"`,
 never by a `rev` - was applied to the fleet's crates bottom-up in December 2026 (Orca item 426).
-Twenty-seven releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 rows), with the two consumer
+Twenty-eight releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 rows), with the two consumer
 re-pins round 6 made beside its second release. Rounds 1-6 were each cut with
 `caretakers-bump`: `plan` recorded, `apply --no-sign` (the owner's ruling: unsigned annotated tags
 until a signing key exists; the evidence key is generated per bump and not kept, so each receipt
@@ -15,7 +15,7 @@ non-conventional subject), so the coordinator forced the semver-correct minor wi
 written into the release commit; its row and refusals say so. Round 7 (apeiron) took the same
 tool's forced path again: the planner read a patch under a `gpu/proof:` prefix it cannot parse, so
 the minor was forced with the reason in the release commit, and a forced bump writes no CHANGELOG
-section.
+section. Round 8 (apeiron again) needed no force: six conventional merge subjects planned the minor 0.3.0 -> 0.4.0.
 
 ## Rounds 1-3
 
@@ -106,6 +106,24 @@ forced bump wrote no CHANGELOG section.
 | repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
 |---|---|---|---|---|---|---|
 | apeiron | 0.2.0 | **0.3.0** | v0.3.0 (ba6cf1d2 -> b111363732f3c5361dad07cfc26bf1057d14b68c = main b1113637) | 1560b88d (v0.2.0 derefs e98d525f, unmoved) | b1113637 `release(apeiron): bump 0.2.0 → 0.3.0 [caretakers-bump]` | `plan` read 0.2.0 -> 0.2.1 (patch, 2 commits: `fix:` e90f887 and `gpu/proof:` 1560b88d, the latter a chore to the planner), so the minor was forced: `apply --no-sign --force minor --reason "gpu/proof feature merges the parser cannot see (PR 79 at 1560b88d; PR 80 open, not seated at the 09:00Z stop): device kernels + glue; caretakers-bump plans a patch under the gpu/proof prefix (Orca item 585, Operately orchestrate-active-pi-11-FJNEflstpE6xKp7tB2o4OR)"`; the tag is annotated and unsigned per the ladder's owner ruling; gated at the tag in an ephemeral 4-core container: build rc 0, 1,531 / 7 / 128 over 127 test binaries (3 h 25 min), main 866 / 3 / 58 vs v0.2.0's 837 / 2 / 57, all seven failures reproducing at v0.2.0 |
+
+## Round 8
+
+apeiron, seated at main c0f09038 (PR 85 after PR 83): the release covers PRs 80, 81, 84, 83 and 85.
+`plan` read 0.3.0 -> 0.4.0 (minor, 6 commits) with no force, so the tool's own path cut it. The clone
+was fresh on the build box (`fetch --tags` first) and main and the tag were pushed in one session.
+The full-tree gate ran at 06205c0f (the commit before PRs 83 and 85) in an ephemeral 4-core
+container: `cargo build --locked --workspace` rc 0 and each of the 130 test binaries run on its own
+under a per-binary timeout, 1,534 passed / 8 failed / 128 ignored, plus doc-tests 9 / 2 / 5. The
+delta gate at the release target c0f09038 - the changed files are `proof/` (PR 83), the two
+`src/gpu/` files and `tests/gpu_dp4a_batch_parity.rs` (PR 85), so it ran the `gpu::` unit-test filter,
+the 36 gpu/simt/spirv test binaries and the doc-tests - read 69 passed / 5 failed. (`proof/` is a Lean package, not a Cargo crate: it has no Rust test binary, and its `regen.sh --check` freshness check needs the pinned proof toolchain, so it stays the recorded non-blocking proof gate.) Every failure is in
+the known environment classes: four coopmat SPIR-V rows (the distribution `glslc`), the 4-core
+affinity test, the `/tmp/apeiron` fixture the pack test assumes, and two doc-tests.
+
+| repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
+|---|---|---|---|---|---|---|
+| apeiron | 0.3.0 | **0.4.0** | v0.4.0 (54934c11 -> 921ee002bd98322d3f28a4c96030a7044acf8c5f = main 921ee002) | c0f09038 (v0.3.0 derefs b1113637, unmoved; v0.2.0 derefs e98d525f, unmoved) | 921ee002 `release(apeiron): bump 0.3.0 → 0.4.0 [caretakers-bump]` | `plan` read 0.3.0 -> 0.4.0 (minor, 6 commits: PR 80 f4e15ed, PR 81 f6b20f7, PR 84 06205c0, PR 83 fe1af74, PR 85 c0f0903), no force; the tag is annotated and unsigned per the ladder's owner ruling; full gate at 06205c0f 1,534 / 8 / 128 over 130 binaries plus doc-tests 9 / 2 / 5, delta gate at c0f09038 69 / 5, no new failure class |
 
 ## Refusals, verbatim
 
