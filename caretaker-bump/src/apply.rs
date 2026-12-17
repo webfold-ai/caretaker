@@ -243,7 +243,17 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
 
     // Publish crates BEFORE the release commit: the crate name, version and digest go into the
     // commit body and the signed evidence, and a failed publish then leaves no commit or tag.
-    let crates = release_crates(targets, req.plan.next, req.repo_root, req.cargo_toml, &req.crates)?;
+    // cargo packages what is on disk, so the manifest must carry the release version first; the
+    // snapshot puts it back if the publish fails.
+    let crates = if crate::crates::has_crate_targets(targets) {
+        with_snapshot_rollback(&snapshot, "publish crates", || {
+            stage_release_manifest(&req)?;
+            release_crates(targets, req.plan.next, req.repo_root, req.cargo_toml, &req.crates)
+                .map_err(ApplyError::CrateRelease)
+        })?
+    } else {
+        Vec::new()
+    };
 
     // The image half: push by digest now, tag after the commit.
     let pushed = release_images(targets, req.plan.next, req.repo_root, &req.images)?;
@@ -298,6 +308,46 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
         cause: e.to_string(),
     })?;
     Ok(outcome)
+}
+
+/// Write the release version into the manifest before `cargo publish`: cargo packages what is on
+/// disk, so publishing from the pre-bump manifest would upload the old version while the receipt
+/// records the new one. `run_steps` re-applies the same (idempotent) rewrite.
+fn stage_release_manifest(req: &ApplyRequest<'_>) -> Result<(), ApplyError> {
+    let src = std::fs::read_to_string(req.cargo_toml).map_err(|e| ApplyError::Io {
+        path: req.cargo_toml.display().to_string(),
+        error: e.to_string(),
+    })?;
+    let bumped = rewrite_cargo_toml(&src, req.plan.next).map_err(|e| ApplyError::Rewrite(e.to_string()))?;
+    std::fs::write(req.cargo_toml, bumped).map_err(|e| ApplyError::Io {
+        path: req.cargo_toml.display().to_string(),
+        error: e.to_string(),
+    })
+}
+
+/// Run `f`; on failure restore the pre-write snapshot so a failed publish leaves the checkout as it
+/// was. (The crate already uploaded cannot be unpublished; a publish that failed uploads nothing of
+/// the release commit, because there is no commit yet.)
+fn with_snapshot_rollback<T>(
+    snapshot: &Snapshot,
+    step: &'static str,
+    f: impl FnOnce() -> Result<T, ApplyError>,
+) -> Result<T, ApplyError> {
+    match f() {
+        Ok(value) => Ok(value),
+        Err(cause) => {
+            let report = snapshot.restore();
+            if report.failed.is_empty() {
+                Err(cause)
+            } else {
+                Err(ApplyError::RestoreFailed {
+                    step,
+                    cause: cause.to_string(),
+                    left: report.failed.join("; "),
+                })
+            }
+        }
+    }
 }
 
 /// Everything that can be refused before a byte is written. Returns the HEAD to roll back to.
@@ -2099,5 +2149,49 @@ mod crate_release_tests {
             evidence.contains("crate freighter/td@0.1.1 sha256:deadbeef"),
             "{evidence}"
         );
+    }
+
+    struct ManifestReadingPublisher {
+        manifest: PathBuf,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl CratePublisher for ManifestReadingPublisher {
+        fn publish(&self, request: &CratePublishRequest<'_>) -> Result<CrateReceipt, CrateReleaseError> {
+            let version = crate::crates::manifest_version(&self.manifest)?.to_string();
+            self.seen.lock().unwrap().push(version.clone());
+            Ok(CrateReceipt {
+                registry: request.registry_name.to_owned(),
+                name: request.crate_name.to_owned(),
+                version,
+                digest: "sha256:aa".to_owned(),
+            })
+        }
+    }
+
+    /// G1: the publish reads the BUMPED manifest, so the uploaded version is exactly plan.next.
+    #[test]
+    fn the_publish_reads_the_bumped_manifest_not_the_pre_bump_one() {
+        let _sink = super::receipt_rows::sink_lock();
+        let d = repo_with_crate_target();
+        let p = d.path();
+        let reader = ManifestReadingPublisher {
+            manifest: p.join("Cargo.toml"),
+            seen: Mutex::new(Vec::new()),
+        };
+        let source = StaticSource(PublishedInventory::from_versions(["0.1.0"]));
+        let opts = CrateReleaseOptions {
+            publisher: Some(&reader),
+            index_url: Some("sparse+https://registry.invalid/index/"),
+            credential_provider: Some("cargo:token-from-stdin"),
+            cargo: None,
+            target_dir: None,
+        };
+
+        let outcome = apply(request(p, &source, opts)).unwrap();
+
+        assert_eq!(reader.seen.lock().unwrap().as_slice(), ["0.1.1"]);
+        assert_eq!(outcome.crates[0].version, "0.1.1");
+        assert!(git(p, &["log", "-1", "--format=%s"]).contains("0.1.0 → 0.1.1"));
     }
 }

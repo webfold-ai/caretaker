@@ -178,9 +178,14 @@ repository = "wirefold"
 The order of the entries is the publish order: a dependency before its consumer.
 
 At `apply`, each private Cargo crate target is published with `cargo publish --registry <name>`
-**before** the release commit and git tag are made. The crate name, version and the sha256 of the
-packaged `.crate` are recorded in the release commit body (`crate <registry>/<name>@<version>
-sha256:...`) and in the signed `evidence.jsonl` receipt, exactly like image digests.
+**before** the release commit and git tag are made. The manifest is bumped to the release version
+before the publish (cargo packages what is on disk), and the publisher refuses a manifest whose
+version is not the release version before it runs cargo; the receipt's version is read from that
+manifest at publish time. The crate name, version and the sha256 of the packaged `.crate` are
+recorded in the release commit body (`crate <registry>/<name>@<version> sha256:...`) and in the
+signed `evidence.jsonl` receipt, exactly like image digests. If the publish fails, the manifest,
+lockfile, changelog and evidence are restored from the pre-write snapshot and no release commit or
+tag exists.
 
 ### The publish credential
 

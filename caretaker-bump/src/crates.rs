@@ -171,6 +171,19 @@ pub enum CrateReleaseError {
     },
     #[error("the packaged crate at {path} could not be read: {detail}")]
     PackageArtifactUnreadable { path: PathBuf, detail: String },
+    #[error(
+        "the manifest at {path} carries version {found}, not the release version {expected}; \
+         refusing to publish a version the receipt would not name"
+    )]
+    ManifestVersionMismatch {
+        path: PathBuf,
+        found: String,
+        expected: String,
+    },
+    #[error("the manifest at {path} has no [workspace.package] or [package] version")]
+    ManifestVersionMissing { path: PathBuf },
+    #[error("the manifest at {path} could not be read: {detail}")]
+    ManifestUnreadable { path: PathBuf, detail: String },
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {
@@ -201,6 +214,42 @@ fn crate_targets(targets: &[ReleaseTarget]) -> Vec<&ReleaseTarget> {
             t.is_crate() && t.registry == RegistryKind::Private && t.api == Some(PrivateRegistryApi::Cargo)
         })
         .collect()
+}
+
+/// Whether any configured target would be published by [`release_crates`].
+pub fn has_crate_targets(targets: &[ReleaseTarget]) -> bool {
+    !crate_targets(targets).is_empty()
+}
+
+/// The version the manifest at `path` declares for the package: `[workspace.package]` first (what
+/// the bump rewrites), then `[package]`. Read at publish time so the receipt names the version the
+/// manifest actually carries, never `plan.next` alone.
+pub fn manifest_version(path: &Path) -> Result<SemVer, CrateReleaseError> {
+    let text = std::fs::read_to_string(path).map_err(|e| CrateReleaseError::ManifestUnreadable {
+        path: path.to_path_buf(),
+        detail: e.to_string(),
+    })?;
+    let doc: toml::Value =
+        text.parse()
+            .map_err(|e: toml::de::Error| CrateReleaseError::ManifestUnreadable {
+                path: path.to_path_buf(),
+                detail: e.to_string(),
+            })?;
+    let raw = doc
+        .get("workspace")
+        .and_then(|w| w.get("package"))
+        .and_then(|p| p.get("version"))
+        .or_else(|| doc.get("package").and_then(|p| p.get("version")))
+        .and_then(toml::Value::as_str);
+    let Some(raw) = raw else {
+        return Err(CrateReleaseError::ManifestVersionMissing {
+            path: path.to_path_buf(),
+        });
+    };
+    SemVer::parse(raw).map_err(|e| CrateReleaseError::ManifestUnreadable {
+        path: path.to_path_buf(),
+        detail: format!("version {raw:?} is not semver: {e}"),
+    })
 }
 
 /// Refuse a crate version the registry already holds, before any upload. The registry guard
@@ -330,7 +379,18 @@ impl CargoRegistryPublisher {
 
 impl CratePublisher for CargoRegistryPublisher {
     fn publish(&self, request: &CratePublishRequest<'_>) -> Result<CrateReceipt, CrateReleaseError> {
-        let version = request.version.to_string();
+        // The uploaded version is the manifest's, not the caller's claim: cargo packages what is
+        // on disk. Refuse before running cargo when they disagree - the receipt would otherwise
+        // name a version that was never uploaded.
+        let manifest_version = manifest_version(request.manifest_path)?;
+        if manifest_version != request.version {
+            return Err(CrateReleaseError::ManifestVersionMismatch {
+                path: request.manifest_path.to_path_buf(),
+                found: manifest_version.to_string(),
+                expected: request.version.to_string(),
+            });
+        }
+        let version = manifest_version.to_string();
         let output = Command::new(request.cargo)
             .arg("publish")
             .arg("--registry")
@@ -655,5 +715,100 @@ mod tests {
         .unwrap();
         assert!(receipts.is_empty());
         assert!(publisher.calls.lock().unwrap().is_empty());
+    }
+
+    fn fake_cargo(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("fake-cargo");
+        std::fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn request<'a>(
+        manifest: &'a Path,
+        target_dir: &'a Path,
+        cargo: &'a Path,
+        version: SemVer,
+    ) -> CratePublishRequest<'a> {
+        CratePublishRequest {
+            registry_name: "freighter",
+            crate_name: "td",
+            version,
+            manifest_path: manifest,
+            index_url: "sparse+https://registry.invalid/index/",
+            credential_provider: "cargo:token-from-stdin",
+            target_dir,
+            cargo,
+        }
+    }
+
+    /// G1: the real publisher refuses a manifest that is not the release version, before cargo runs.
+    #[test]
+    fn the_real_publisher_refuses_a_pre_bump_manifest_before_running_cargo() {
+        let d = tempfile::tempdir().unwrap();
+        let manifest = d.path().join("Cargo.toml");
+        std::fs::write(&manifest, "[package]\nname = \"td\"\nversion = \"0.1.0\"\n").unwrap();
+        let target = d.path().join("target");
+        let marker = d.path().join("cargo-ran");
+        let cargo = fake_cargo(d.path(), &format!("touch '{}'\n", marker.display()));
+
+        let err = CargoRegistryPublisher
+            .publish(&request(
+                &manifest,
+                &target,
+                &cargo,
+                SemVer {
+                    major: 0,
+                    minor: 1,
+                    patch: 1,
+                },
+            ))
+            .unwrap_err();
+
+        assert!(
+            matches!(err, CrateReleaseError::ManifestVersionMismatch { .. }),
+            "{err}"
+        );
+        assert!(!marker.exists(), "cargo ran before the manifest version check");
+    }
+
+    /// G1: the receipt names the version the manifest carried (the one cargo uploaded), and the
+    /// digest is the packaged artefact's.
+    #[test]
+    fn the_real_publisher_receipts_the_version_the_manifest_carried() {
+        let d = tempfile::tempdir().unwrap();
+        let manifest = d.path().join("Cargo.toml");
+        std::fs::write(&manifest, "[package]\nname = \"td\"\nversion = \"0.1.1\"\n").unwrap();
+        let target = d.path().join("target");
+        let cargo = fake_cargo(
+            d.path(),
+            &format!(
+                "mkdir -p '{}'\nprintf 'fake crate' > '{}'\n",
+                target.join("package").display(),
+                target.join("package/td-0.1.1.crate").display()
+            ),
+        );
+
+        let receipt = CargoRegistryPublisher
+            .publish(&request(
+                &manifest,
+                &target,
+                &cargo,
+                SemVer {
+                    major: 0,
+                    minor: 1,
+                    patch: 1,
+                },
+            ))
+            .unwrap();
+
+        assert_eq!(receipt.version, "0.1.1");
+        assert_eq!(receipt.name, "td");
+        assert_eq!(receipt.registry, "freighter");
+        assert_eq!(
+            receipt.digest,
+            format!("sha256:{}", hex::encode(Sha256::digest(b"fake crate")))
+        );
     }
 }
