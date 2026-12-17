@@ -141,13 +141,30 @@ this repository, and no every-command read-only sandbox is certified by this
 page.
 
 Redaction: never publish bearer tokens, signing keys, credentials,
-credential-shaped canaries or raw incident payloads. `redact_token` and
-`redact_bearer` (`caretaker-domain/src/redact.rs:30,51`) and selected custom
-`Debug` implementations are real protections but not a universal payload
-scrubber: `redact_token` exposes a suffix (and all characters of short
-inputs), and `init_tracing` (`caretakerd/src/main.rs:258`) installs a plain fmt
-layer, not a global redact-on-emit policy. Incident evidence is handed over as
-allowlisted metadata, never by copying raw logs.
+credential-shaped canaries or raw incident payloads. **ENFORCED as a global
+redact-on-emit policy**, not a per-publisher layer: every evidence record (the
+signed stream in `caretaker-evidence` and the `Evidence` rows a verification
+profile returns), release note, SBOM, registry metadata payload,
+`caretakerctl`/`caretakerd` log line and doc-claim finding passes the ONE
+function, `redact_text` / `redact_json_text`, defined once in
+`caretaker-redact` and surfaced as `caretaker-domain::redact` (the evidence and
+registry seams depend on `caretaker-redact` directly because depending on the
+domain crate from evidence would be a cycle). That function composes the shared
+secret core (`conduit-redact`, vendored verbatim from telos main at a pinned
+commit: credential and DSN rules, URL userinfo, provider token shapes) with
+terredactal's deterministic PII detector; no seam carries a pattern list of its
+own. The `redact_token` / `redact_bearer`
+field masks remain for `Debug` impls only: they expose a suffix (and all
+characters of short inputs) and are not payload scrubbers. The policy is pinned
+by tests, one per seam: `the_sink_redacts_a_token_a_userinfo_url_and_a_bearer_header`,
+`a_release_note_does_not_carry_a_synthetic_secret`,
+`an_sbom_fragment_is_redacted_and_its_hashes_survive`,
+`a_published_annotation_map_carries_no_synthetic_secret`,
+`the_writer_redacts_across_a_split_write_and_keeps_clean_lines`,
+`a_doc_claim_finding_does_not_carry_a_synthetic_secret`, with
+`two_hundred_non_secret_shapes_pass_untouched` as the false-positive control.
+Incident evidence is handed over as allowlisted metadata, never by copying raw
+logs.
 
 ## Fleet containment: source safety is not scoped permission
 

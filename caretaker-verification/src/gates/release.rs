@@ -646,10 +646,10 @@ pub fn check_doc_claims(workdir: &Path, view: &ReleaseView) -> Result<(Vec<Strin
         let rel = doc.strip_prefix(workdir).unwrap_or(doc).display().to_string();
         for (n, line) in absence_claims(&read(doc)?) {
             if let Some(top) = &published {
-                findings.push(format!(
+                findings.push(caretaker_domain::redact::redact_text(&format!(
                     "{rel}:{n} says a release or tag is absent ({line:?}) but {}",
                     top.describe()
-                ));
+                )));
             }
         }
     }
@@ -1311,6 +1311,36 @@ mod tests {
         // And the same doc passes when neither a tag nor a release exists.
         let (none, _) = check_doc_claims(s.path(), &view(&[], &[])).unwrap();
         assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn a_doc_claim_finding_does_not_carry_a_synthetic_secret() {
+        // The quoted line is output. It goes through the ONE redaction
+        // function; the mutation control is that the raw doc does carry the
+        // shapes, so removing the redaction turns this red.
+        let doc = "# Install\n\nNo release is published yet: ghp_SYNTHETIC0000000000000000000000000000 jane.doe@example.com 123-45-6789 https://a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2@x.io\n";
+        assert!(doc.contains("SYNTHETIC0000000000000000000000000000"));
+        let s = scratch();
+        write(s.path(), "docs/INSTALL.md", doc);
+        let (findings, docs) = check_doc_claims(s.path(), &view(&[], &["0.1.0"])).unwrap();
+        assert_eq!(docs, 1);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        let finding = &findings[0];
+        for needle in [
+            "SYNTHETIC0000000000000000000000000000",
+            "a3f9c2e1b74d6058f1a2c3e4d5b6a7c8d9e0f1a2",
+            "jane.doe@example.com",
+            "123-45-6789",
+        ] {
+            assert!(
+                !finding.contains(needle),
+                "the doc-claim output leaked {needle:?}: {finding}"
+            );
+        }
+        assert!(
+            finding.contains("[REDACTED]") || finding.contains("[GITHUB_TOKEN]"),
+            "no redaction marker: {finding}"
+        );
     }
 
     #[test]

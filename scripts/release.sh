@@ -53,6 +53,21 @@ stage_sbom() {
     done
     # In-toto provenance: link each binary to the SBOM
     # (placeholder; real impl uses `slsa-provenance` post Phase 3).
+    #
+    # The SBOM is a published artefact, so it is an emission seam: every file
+    # passes the ONE redaction function before anything can ship it. Fail
+    # closed - an SBOM that cannot be redacted is not published.
+    local redactor="${CARETAKERCTL:-./target/release/caretakerctl}"
+    if [[ ! -x "$redactor" ]]; then
+        echo "error: $redactor is needed to redact the SBOM before publication" >&2
+        exit 127
+    fi
+    local f
+    for f in sbom-*.cdx.json; do
+        [[ -f "$f" ]] || continue
+        "$redactor" redact --file "$f" --pretty > "$f.redacted"
+        mv "$f.redacted" "$f"
+    done
     echo "sbom: $(ls -la sbom-*.cdx.json 2>/dev/null | wc -l) files produced"
 }
 

@@ -5,6 +5,7 @@ members = [
     "caretakerd",
     "caretakerctl",
     "caretaker-domain",
+    "caretaker-redact",
     "caretaker-forge",
     "caretaker-forge-github",
     "caretaker-forge-gitlab",
@@ -83,6 +84,9 @@ members = [
 ]
 exclude = [
     "vendor/invokr",
+    # The shared secret-redaction core, copied verbatim from conduit at a pinned
+    # commit; it has its own workspace (see third_party/conduit-redact/UPSTREAM.md).
+    "third_party/conduit-redact",
     # Workflow templates carry `{{CRATE_NAME}}` placeholders and are rendered into a real crate
     # before use; they are not manifests. This `exclude` keeps them out of the workspace's own
     # member glob, but it does NOT stop cargo from reading them when another repository depends on one

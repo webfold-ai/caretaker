@@ -177,6 +177,16 @@ enum Cmd {
         #[arg(long, default_value_t = 3600)]
         timeout_secs: u64,
     },
+    /// Redact secrets from a text or JSON artefact (SBOM, release note, log
+    /// line) through the same function every emission seam uses.
+    Redact {
+        /// File to read; stdin when absent.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Pretty-print when the input is JSON.
+        #[arg(long)]
+        pretty: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -400,13 +410,36 @@ fn main() -> Result<()> {
             json_out,
             timeout_secs,
         } => rt.block_on(verify(&workdir, profile, json_out.as_deref(), timeout_secs)),
+        Cmd::Redact { file, pretty } => redact(file.as_deref(), pretty),
     }
+}
+
+/// The SBOM / release-note emission seam in the release driver: read an
+/// artefact, pass it through the ONE redaction function, write it back.
+fn redact(file: Option<&std::path::Path>, pretty: bool) -> Result<()> {
+    use std::io::Read as _;
+    let input = match file {
+        Some(path) => std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?,
+        None => {
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text)?;
+            text
+        }
+    };
+    let out = if pretty {
+        caretaker_domain::redact::redact_json_pretty(&input)
+    } else {
+        caretaker_domain::redact::redact_json_text(&input)
+    };
+    print!("{out}");
+    Ok(())
 }
 
 fn init_tracing() {
     // Logs go to stderr: stdout is the command's output (often JSON), and a warning on it corrupts it.
+    // Every line passes the ONE redaction function before it is written.
     let _ = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(|| caretaker_domain::redact::RedactingWriter::new(std::io::stderr()))
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),

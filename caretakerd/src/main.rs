@@ -260,7 +260,12 @@ fn init_tracing() {
         .unwrap_or_else(|_| EnvFilter::new("info,caretaker=debug,caretaker_daemon=debug"));
     let _ = tracing_subscriber::registry()
         .with(filter)
-        .with(fmt::layer().with_target(true).with_ansi(false))
+        .with(
+            fmt::layer()
+                .with_target(true)
+                .with_ansi(false)
+                .with_writer(|| caretaker_domain::redact::RedactingWriter::new(std::io::stderr())),
+        )
         .try_init();
 }
 

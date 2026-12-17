@@ -847,6 +847,11 @@ impl Verifier {
             }
             out.push(ev);
         }
+        // The evidence-record seam: every row a profile returns has passed the
+        // ONE redaction function before it can be printed or written.
+        for evidence in &mut out {
+            caretaker_domain::redact::redact_evidence(evidence);
+        }
         Ok(out)
     }
 }
