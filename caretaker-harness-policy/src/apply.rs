@@ -1,14 +1,19 @@
 //! The change path itself: [`sign`], [`apply`], [`show`], [`load`].
 //!
 //! Both commands share a preamble: read the artefact, parse it strictly, run [`check::check`], take the
-//! review proof, confirm the working file is the reviewed bytes. Each stage is a step on the receipt. A
-//! refusal ends the command with a receipt whose outcome is `Refused`, a `refused` record signed into the
-//! stream, and nothing installed. The order of the refusals is the order a person would ask the questions in:
+//! review proof (git names the commit; the forge says whether it is a merged, approved pull request), confirm
+//! the working file is that commit's bytes. Each stage is a step on the receipt. A refusal ends the command
+//! with a receipt whose outcome is `Refused`, a `refused` record signed into the stream, and nothing
+//! installed. The order of the refusals is the order a person would ask the questions in:
 //!
 //! ```text
-//! schema-invalid → check-failed → unreviewed-change → uncommitted-change
+//! schema-invalid → check-failed → review-unverifiable | unreviewed-change → uncommitted-change
 //! apply only: unsigned-record | unknown-signing-key | bad-signature → tampered-artefact
 //! ```
+//!
+//! `review-unverifiable` is the forge that could not be asked (no origin, a forge this cannot query, `gh`
+//! failing, a token without the scope): refused like an unreviewed change, recorded as its own reason so the
+//! audit can tell the two apart. The basis is in the signed record (`review_basis` and the `pr_*` fields).
 //!
 //! `apply` never trusts the artefact's bytes because they parse: it trusts the `signed` record whose digest
 //! they carry, verified against the trusted keys, and it compares them byte for byte with the copy the
@@ -18,14 +23,16 @@
 
 use caretaker_domain::digest::Digest;
 use caretaker_domain::harness_policy::{
-    artefact_digest, HarnessPolicy, PolicyActor, PolicyReceipt, PolicyStep, ReceiptOutcome, ReviewProof,
-    StepStatus,
+    artefact_digest, HarnessPolicy, PolicyActor, PolicyReceipt, PolicyStep, ReceiptOutcome, ReviewBasis,
+    ReviewProof, StepStatus,
 };
 use caretaker_domain::identifier::PolicyReceiptId;
 use caretaker_evidence::{PolicyApplyEvent, SignedEvidence, Signer};
 use chrono::Utc;
 use serde::Serialize;
 use tracing::instrument;
+
+use crate::forge::PullRequests;
 
 use crate::check;
 use crate::record::{self, ChainHeads, RecordSpec};
@@ -94,12 +101,6 @@ impl<'a> Path<'a> {
     ) -> Result<PolicyReceipt, EngineError> {
         let lines = store::read_stream(&self.paths.evidence_file())?;
         let heads: ChainHeads = record::chain_heads(&lines);
-        let commit = self
-            .review
-            .as_ref()
-            .and_then(|p| p.commit.as_ref())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| DASH.to_owned());
         let event = record::build_event(&RecordSpec {
             command: self.command,
             outcome,
@@ -107,7 +108,7 @@ impl<'a> Path<'a> {
             detail,
             actor: self.actor,
             repository: self.repository,
-            commit: &commit,
+            proof: self.review.as_ref(),
             policy_path: &self.paths.policy_label(),
             policy_digest: &self.digest.clone().unwrap_or_else(|| artefact_digest(&[])),
             diff_digest: self.diff_digest.as_ref(),
@@ -164,6 +165,7 @@ fn preamble(
     paths: &PolicyPaths,
     path: &mut Path<'_>,
     signer: &Signer,
+    forge: &dyn PullRequests,
 ) -> Result<Result<Established, PolicyReceipt>, EngineError> {
     let bytes = store::read_artefact(paths)?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -213,39 +215,43 @@ fn preamble(
         format!("{} checks ran", report.checks.len()),
     );
 
-    let proof = review::review_proof(&paths.repo, &paths.policy_label())?;
-    if !proof.reviewed() {
-        let subject = if proof.subject.is_empty() {
-            "no commit touches it".to_owned()
-        } else {
-            format!("`{}`", proof.subject)
-        };
-        let detail = format!(
-            "a change with no pull request or merge request behind it: {subject} ({} parent(s))",
-            proof.parents
-        );
-        path.review = Some(proof);
-        path.step("review", StepStatus::Refused, None, detail.clone());
-        return Ok(Err(path.finish(signer, REFUSED, "unreviewed-change", &detail)?));
-    }
+    // The proof is the forge's answer about the commit git names, never the commit's text.
+    let proof = review::review_proof(&paths.repo, &paths.policy_label(), forge)?;
     path.review = Some(proof.clone());
-    path.step(
-        "review",
-        StepStatus::Ok,
-        proof
-            .commit
-            .as_ref()
-            .map(|c| artefact_digest(c.as_str().as_bytes())),
-        format!(
-            "{:?}, commit {}",
-            proof.basis,
+    match proof.basis {
+        ReviewBasis::PullRequestApproval => path.step(
+            "review",
+            StepStatus::Ok,
             proof
                 .commit
                 .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_else(|| DASH.to_owned())
+                .map(|c| artefact_digest(c.as_str().as_bytes())),
+            format!(
+                "{}, commit {}",
+                proof.detail,
+                proof
+                    .commit
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| DASH.to_owned())
+            ),
         ),
-    );
+        basis => {
+            let reason = if basis == ReviewBasis::Unverifiable {
+                "review-unverifiable"
+            } else {
+                "unreviewed-change"
+            };
+            let subject = if proof.subject.is_empty() {
+                "no commit touches it".to_owned()
+            } else {
+                format!("`{}`", proof.subject)
+            };
+            let detail = format!("{} ({subject}, {} parent(s))", proof.detail, proof.parents);
+            path.step("review", StepStatus::Refused, None, detail.clone());
+            return Ok(Err(path.finish(signer, REFUSED, reason, &detail)?));
+        }
+    }
 
     if !review::committed_bytes_match(&paths.repo, &proof, &paths.policy_label())? {
         let detail =
@@ -269,13 +275,19 @@ fn preamble(
     Ok(Ok(Established { bytes, digest }))
 }
 
-/// `policy sign`: the reviewed artefact, signed into the evidence stream by a stable key. The signed bytes
-/// are kept under `.caretaker/policy/signed/<digest>.toml`, which is what `apply` compares against.
+/// `policy sign`: a reviewed artefact (the forge shows the commit as a merged, approved pull request), signed
+/// into the evidence stream by a stable key. The signed bytes are kept under `.caretaker/policy/signed/<digest>.toml`,
+/// which is what `apply` compares against.
 #[instrument(err, skip_all, fields(repo = %paths.repo.display(), policy = %paths.policy_label()))]
-pub fn sign(paths: &PolicyPaths, actor: &PolicyActor, signer: &Signer) -> Result<PolicyReceipt, EngineError> {
+pub fn sign(
+    paths: &PolicyPaths,
+    actor: &PolicyActor,
+    signer: &Signer,
+    forge: &dyn PullRequests,
+) -> Result<PolicyReceipt, EngineError> {
     let repository = review::origin(&paths.repo)?.unwrap_or_else(|| DASH.to_owned());
     let mut path = Path::new(paths, actor, &repository, "sign");
-    let established = match preamble(paths, &mut path, signer)? {
+    let established = match preamble(paths, &mut path, signer, forge)? {
         Ok(e) => e,
         Err(receipt) => return Ok(receipt),
     };
@@ -318,10 +330,11 @@ pub fn apply(
     actor: &PolicyActor,
     signer: &Signer,
     trusted: &TrustedKeys,
+    forge: &dyn PullRequests,
 ) -> Result<PolicyReceipt, EngineError> {
     let repository = review::origin(&paths.repo)?.unwrap_or_else(|| DASH.to_owned());
     let mut path = Path::new(paths, actor, &repository, "apply");
-    let established = match preamble(paths, &mut path, signer)? {
+    let established = match preamble(paths, &mut path, signer, forge)? {
         Ok(e) => e,
         Err(receipt) => return Ok(receipt),
     };
@@ -472,6 +485,13 @@ fn copy_check(
         return Ok(None);
     };
     let signed = store::read_copy(&paths.copy_file(digest, &paths.signed_dir()))?;
+    // The signed copy is the second witness: when it exists it must still be the bytes the record signed.
+    if let Some(defect) = signed
+        .as_deref()
+        .and_then(|s| verify::altered_copy(&paths.copy_file(digest, &paths.signed_dir()), s, digest))
+    {
+        defects.push(defect);
+    }
     let tamper = verify::copy_tamper(&copy, &bytes, digest, signed.as_deref())?;
     if let Some(t) = &tamper {
         defects.push(t.to_string());
@@ -482,8 +502,9 @@ fn copy_check(
 /// What `policy load --digest` returns: the parsed document, and the proof it is the applied one.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LoadedPolicy {
-    /// The receipt of the apply, found through its record digest: `None` when the receipt file is gone
-    /// (the stream and the copy are the proof; the receipt is the human-readable copy of it).
+    /// The receipt of the apply, found through its record digest. **Advisory**: it comes from an unsigned,
+    /// optional file, so it is `None` when the receipt file is gone and is not part of what makes the
+    /// document trusted (the stream and the copy are the proof).
     pub receipt_id: Option<PolicyReceiptId>,
     pub policy_digest: Digest,
     pub record_digest: Digest,
@@ -560,6 +581,13 @@ pub fn load(
     if let Some(t) = verify::copy_tamper(&copy, &bytes, digest, signed_copy.as_deref())? {
         return Err(refused("tampered-artefact", t.to_string()));
     }
+    // The signed copy is the second witness: when it exists it must still be the bytes the record signed.
+    if let Some(defect) = signed_copy
+        .as_deref()
+        .and_then(|s| verify::altered_copy(&paths.copy_file(digest, &paths.signed_dir()), s, digest))
+    {
+        return Err(refused("tampered-artefact", defect));
+    }
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let document = HarnessPolicy::parse_strict(&text, &paths.policy_label())
         .map_err(|e| refused("schema-invalid", e.to_string()))?;
@@ -616,10 +644,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unreviewed_direct_push_is_refused_at_sign_and_at_apply_and_the_refusal_is_recorded() {
+    fn a_direct_push_a_forged_subject_and_a_local_merge_are_refused_and_the_refusal_is_recorded() {
         let mut fx = Fixture::new();
+        // The forge lists nothing for a direct push, whatever its subject says.
         fx.direct_push("feat(policy): edit by hand");
-        let receipt = sign(&fx.paths, &fx.actor, &fx.signer).unwrap();
+        let receipt = sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_silent()).unwrap();
         assert!(receipt.refused());
         assert_eq!(receipt.reason, "unreviewed-change");
         assert_eq!(receipt.outcome, ReceiptOutcome::Refused);
@@ -629,18 +658,78 @@ mod tests {
             .any(|s| s.stage == "review" && s.status == StepStatus::Refused));
         last_is_refusal(&fx, "unreviewed-change", "sign");
         assert!(fx.signed_copies().is_empty());
-        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_silent()).unwrap();
         assert_eq!(receipt.reason, "unreviewed-change");
         last_is_refusal(&fx, "unreviewed-change", "apply");
         assert!(fx.applied_copies().is_empty());
-        // A squash merge whose subject carries only an issue number is a direct push too.
-        fx.direct_push("fix(policy): closes #9 by hand");
+        // A subject that claims a pull request is still a direct push: the forge decides, not the text (G1).
+        fx.direct_push("feat(policy): tighten a floor (#999)");
+        let receipt = sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_silent()).unwrap();
+        assert_eq!(receipt.reason, "unreviewed-change", "{}", receipt.reason);
+        assert_eq!(receipt.review.as_ref().map(|r| r.basis), Some(ReviewBasis::None));
+        // A local `--no-ff` merge, which git's record alone once read as reviewed.
+        fx.pr_merge(999);
+        let receipt = sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_silent()).unwrap();
+        assert_eq!(receipt.reason, "unreviewed-change");
         assert_eq!(
-            sign(&fx.paths, &fx.actor, &fx.signer).unwrap().reason,
+            receipt.review.as_ref().map(|r| r.parents),
+            Some(2),
+            "git says merge commit; the forge said no"
+        );
+        assert_eq!(
+            reasons(&fx).len(),
+            4,
+            "three signs and one apply, each a recorded refusal"
+        );
+        assert!(load(&fx.paths, &artefact_digest(fx.artefact().as_bytes()), &fx.trusted).is_err());
+    }
+
+    #[test]
+    fn a_merged_pull_request_nobody_but_its_author_approved_is_refused() {
+        let mut fx = Fixture::new();
+        fx.pr_merge(8);
+        let receipt = sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_unreviewed(8)).unwrap();
+        assert_eq!(receipt.reason, "unreviewed-change");
+        let proof = receipt.review.as_ref().unwrap();
+        assert_eq!(proof.basis, ReviewBasis::None);
+        assert!(
+            proof
+                .detail
+                .contains("no approval from anyone other than its author"),
+            "{}",
+            proof.detail
+        );
+        last_is_refusal(&fx, "unreviewed-change", "sign");
+        assert_eq!(
+            apply(
+                &fx.paths,
+                &fx.actor,
+                &fx.signer,
+                &fx.trusted,
+                &fx.forge_unreviewed(8)
+            )
+            .unwrap()
+            .reason,
             "unreviewed-change"
         );
-        assert_eq!(reasons(&fx).len(), 3);
-        assert!(load(&fx.paths, &artefact_digest(fx.artefact().as_bytes()), &fx.trusted).is_err());
+        assert!(fx.applied_copies().is_empty() && fx.signed_copies().is_empty());
+    }
+
+    #[test]
+    fn a_forge_that_cannot_be_asked_refuses_as_unverifiable_and_the_refusal_is_recorded() {
+        let mut fx = Fixture::new();
+        fx.pr_merge(9);
+        let receipt = sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_down()).unwrap();
+        assert_eq!(receipt.reason, "review-unverifiable");
+        assert_eq!(
+            receipt.review.as_ref().map(|r| r.basis),
+            Some(ReviewBasis::Unverifiable)
+        );
+        last_is_refusal(&fx, "review-unverifiable", "sign");
+        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_down()).unwrap();
+        assert_eq!(receipt.reason, "review-unverifiable");
+        last_is_refusal(&fx, "review-unverifiable", "apply");
+        assert!(fx.applied_copies().is_empty() && fx.signed_copies().is_empty());
     }
 
     #[test]
@@ -648,7 +737,7 @@ mod tests {
         let mut fx = Fixture::new();
         fx.pr_merge(1);
         // Nothing was signed.
-        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
         assert_eq!(receipt.reason, "unsigned-record");
         last_is_refusal(&fx, "unsigned-record", "apply");
         assert!(fx.applied_copies().is_empty());
@@ -656,7 +745,9 @@ mod tests {
 
         // Signed, then the signature is blanked out of the stream.
         assert_eq!(
-            sign(&fx.paths, &fx.actor, &fx.signer).unwrap().outcome,
+            sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head())
+                .unwrap()
+                .outcome,
             ReceiptOutcome::Signed
         );
         let file = fx.evidence_file();
@@ -678,7 +769,7 @@ mod tests {
             .map(|l| if *l == line { blanked.clone() } else { l.to_owned() })
             .collect();
         std::fs::write(&file, edited.join("\n") + "\n").unwrap();
-        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
         assert_eq!(receipt.reason, "unsigned-record");
         assert!(
             receipt.steps.iter().any(|s| s.detail.contains("UNSIGNED")),
@@ -692,8 +783,8 @@ mod tests {
     fn a_record_under_a_key_nobody_trusts_or_with_a_forged_signature_is_refused() {
         let mut fx = Fixture::new();
         fx.pr_merge(1);
-        sign(&fx.paths, &fx.actor, &fx.other).unwrap();
-        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+        sign(&fx.paths, &fx.actor, &fx.other, &fx.forge_head()).unwrap();
+        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
         assert_eq!(receipt.reason, "unknown-signing-key");
         assert!(
             receipt.steps.iter().any(|s| s.detail.contains("UNKNOWN KEY")),
@@ -720,13 +811,15 @@ mod tests {
         });
         let both = TrustedKeys::new(both);
         assert_eq!(
-            apply(&fx.paths, &fx.actor, &fx.signer, &both).unwrap().outcome,
+            apply(&fx.paths, &fx.actor, &fx.signer, &both, &fx.forge_head())
+                .unwrap()
+                .outcome,
             ReceiptOutcome::Applied
         );
 
         // A forged signature: the payload under one key id, the signature of another key.
         fx.pr_merge(2);
-        sign(&fx.paths, &fx.actor, &fx.signer).unwrap();
+        sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head()).unwrap();
         let file = fx.evidence_file();
         let text = std::fs::read_to_string(&file).unwrap();
         let last = text.lines().last().unwrap().to_owned();
@@ -739,7 +832,7 @@ mod tests {
             v.to_string().replace('\n', " ")
         );
         std::fs::write(&file, edited).unwrap();
-        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
         assert_eq!(receipt.reason, "bad-signature");
         assert!(
             fx.applied_copies().len() == 1,
@@ -751,11 +844,11 @@ mod tests {
     fn a_tampered_artefact_is_named_by_byte_at_apply_and_at_read_back() {
         let mut fx = Fixture::new();
         fx.pr_merge(1);
-        let signed = sign(&fx.paths, &fx.actor, &fx.signer).unwrap();
+        let signed = sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head()).unwrap();
         assert_eq!(signed.outcome, ReceiptOutcome::Signed);
         // The artefact changes after signing, through a reviewed change: the sign step's record is stale.
         fx.pr_merge(2);
-        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
         assert_eq!(receipt.reason, "tampered-artefact");
         let step = receipt.steps.iter().find(|s| s.stage == "tamper").unwrap();
         assert!(
@@ -770,8 +863,8 @@ mod tests {
         );
 
         // Signed again and applied; then the applied copy is altered by one byte.
-        sign(&fx.paths, &fx.actor, &fx.signer).unwrap();
-        let applied = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+        sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head()).unwrap();
+        let applied = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
         assert_eq!(applied.outcome, ReceiptOutcome::Applied);
         let digest = applied.policy_digest.clone().unwrap();
         let copy = fx.paths.copy_file(&digest, &fx.paths.applied_dir());
@@ -815,7 +908,7 @@ mod tests {
         let mut fx = Fixture::new();
         fx.pr_merge(1);
         fx.write_artefact(&fx.changed(5));
-        let receipt = sign(&fx.paths, &fx.actor, &fx.signer).unwrap();
+        let receipt = sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head()).unwrap();
         assert_eq!(receipt.reason, "uncommitted-change");
         last_is_refusal(&fx, "uncommitted-change", "sign");
         // A document that does not parse is refused before any review is looked at.
@@ -826,7 +919,7 @@ mod tests {
             .replacen("schema_version = 1", "schema_version = 1\nsurprise = true", 1);
         fx.write_artefact(&broken);
         fx.git(&["commit", "-q", "-am", "feat(policy): a squash merge (#3)"]);
-        let receipt = sign(&fx.paths, &fx.actor, &fx.signer).unwrap();
+        let receipt = sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head()).unwrap();
         assert_eq!(receipt.reason, "schema-invalid");
         assert!(receipt
             .steps
@@ -836,7 +929,7 @@ mod tests {
         let bad_check = fx.changed(7).replacen("vlan = 362", "vlan = 58", 1);
         fx.write_artefact(&bad_check);
         fx.git(&["commit", "-q", "-am", "feat(policy): a squash merge (#4)"]);
-        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+        let receipt = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
         assert_eq!(receipt.reason, "check-failed");
         assert!(
             receipt.steps.iter().any(|s| s.detail.contains("vlan-conflict")),
@@ -851,14 +944,30 @@ mod tests {
         fx.pr_merge(1);
         let report = check::check(&fx.artefact(), POLICY);
         assert!(report.ok, "{:?}", report.findings);
-        let signed = sign(&fx.paths, &fx.actor, &fx.signer).unwrap();
+        let signed = sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head()).unwrap();
         assert_eq!(signed.outcome, ReceiptOutcome::Signed);
+        // The basis is in the SIGNED record, not only in the receipt (G1).
+        let record = signed.record.as_deref().unwrap();
+        for needle in [
+            "\"review_basis\":\"pull-request-approval\"",
+            "\"pr_number\":\"1\"",
+            "\"pr_reviewer\":\"reviewer-one\"",
+            "\"pr_review_id\":\"11\"",
+        ] {
+            assert!(
+                record.contains(needle),
+                "{needle} missing from the signed record: {record}"
+            );
+        }
+        let basis = signed.review.as_ref().unwrap().pull_request.as_ref().unwrap();
+        assert_eq!(basis.merge_commit, fx.head());
+        assert!(record.contains(&basis.merge_commit.to_string()));
         assert_eq!(
             signed.steps.iter().map(|s| s.stage.as_str()).collect::<Vec<_>>(),
             ["read", "schema", "check", "review", "diff", "sign", "record"]
         );
         assert_eq!(fx.signed_copies().len(), 1);
-        let applied = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+        let applied = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
         assert_eq!(applied.outcome, ReceiptOutcome::Applied);
         assert_eq!(
             applied.steps.iter().map(|s| s.stage.as_str()).collect::<Vec<_>>(),
@@ -894,8 +1003,8 @@ mod tests {
 
         // A second reviewed change chains onto the first.
         fx.pr_merge(2);
-        sign(&fx.paths, &fx.actor, &fx.signer).unwrap();
-        let second = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+        sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head()).unwrap();
+        let second = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
         let d2 = second.policy_digest.clone().unwrap();
         assert_ne!(d2, digest);
         let shown = show(&fx.paths, &second.receipt_id, &fx.trusted).unwrap();
@@ -920,11 +1029,42 @@ mod tests {
     }
 
     #[test]
+    fn an_altered_signed_copy_is_named_at_show_and_at_load() {
+        // The signed copy is the second witness: altered after the apply, it is named even though the
+        // applied copy still hashes to the record's digest (the review's N7).
+        let mut fx = Fixture::new();
+        fx.pr_merge(1);
+        sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head()).unwrap();
+        let applied = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
+        let digest = applied.policy_digest.clone().unwrap();
+        let signed_copy = fx.paths.copy_file(&digest, &fx.paths.signed_dir());
+        let bytes = std::fs::read(&signed_copy).unwrap();
+        let mut altered = bytes.clone();
+        let at = bytes.iter().position(|b| *b == b'1').unwrap();
+        altered[at] = b'7';
+        std::fs::write(&signed_copy, &altered).unwrap();
+        let report = show(&fx.paths, &applied.receipt_id, &fx.trusted).unwrap();
+        assert!(!report.ok);
+        assert!(
+            report
+                .defects
+                .iter()
+                .any(|d| d.contains("the bytes the record signed")),
+            "{:?}",
+            report.defects
+        );
+        assert!(matches!(
+            load(&fx.paths, &digest, &fx.trusted),
+            Err(EngineError::Refused { reason, detail }) if reason == "tampered-artefact" && detail.contains("the bytes the record signed")
+        ));
+    }
+
+    #[test]
     fn an_edited_stream_line_breaks_the_chain_and_load_fails_closed() {
         let mut fx = Fixture::new();
         fx.pr_merge(1);
-        sign(&fx.paths, &fx.actor, &fx.signer).unwrap();
-        let applied = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+        sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head()).unwrap();
+        let applied = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
         let digest = applied.policy_digest.clone().unwrap();
         let file = fx.evidence_file();
         let text = std::fs::read_to_string(&file).unwrap();
@@ -951,7 +1091,7 @@ mod tests {
         let fx = Fixture::new();
         std::fs::remove_file(fx.paths.policy_file()).unwrap();
         assert!(matches!(
-            sign(&fx.paths, &fx.actor, &fx.signer),
+            sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head()),
             Err(EngineError::Io { .. })
         ));
         assert!(fx.receipts().is_empty());

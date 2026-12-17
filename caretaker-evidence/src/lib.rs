@@ -521,8 +521,9 @@ pub enum EvidenceEvent {
 
     /// §3.15: a harness-policy record (Operately T3). `caretakerctl policy sign` and `policy apply` write
     /// one, and refuse with one: it carries who, what, when, the artefact's content digest, the reviewed
-    /// change's diff digest and the two links of the digest chain. The first record a floor writes other
-    /// than R-X's audit line. Never a credential: `repository` is an origin URL or `-`.
+    /// change's diff digest, the review basis (the forge's answer: the pull request, its merge commit, the
+    /// approving login and the review id) and the two links of the digest chain. The first record a floor
+    /// writes other than R-X's audit line. Never a credential: `repository` is an origin URL or `-`.
     PolicyApply(PolicyApplyEvent),
 }
 
@@ -919,6 +920,18 @@ pub struct PolicyApplyEvent {
     pub repository: String,
     /// The commit the review check judged, or `-`.
     pub commit: String,
+    /// What the review proof rests on: `pull-request-approval`, `none` or `unverifiable`. A `signed` or
+    /// `applied` record always carries `pull-request-approval`; a `refused` one says which, and the four
+    /// `pr_*` fields below carry the basis (the pull request, its merge commit, the approving review).
+    pub review_basis: String,
+    /// The pull request number, or `-`.
+    pub pr_number: String,
+    /// The commit the pull request's merge put on the base branch, or `-`.
+    pub pr_merge_commit: String,
+    /// The login that approved the pull request (someone other than its author), or `-`.
+    pub pr_reviewer: String,
+    /// The approving review's id, or `-`.
+    pub pr_review_id: String,
     pub policy_path: String,
     /// `sha256:<hex>` of the artefact bytes the record is about.
     pub policy_digest: String,
@@ -1575,6 +1588,11 @@ mod tests {
             actor: "service:policy-evaluator".to_owned(),
             repository: "https://github.com/webfold-ai/caretaker.git".to_owned(),
             commit: "01944d7c1d2e3f405162738495061728394a5b6c".to_owned(),
+            review_basis: "pull-request-approval".to_owned(),
+            pr_number: "122".to_owned(),
+            pr_merge_commit: "01944d7c1d2e3f405162738495061728394a5b6c".to_owned(),
+            pr_reviewer: "reviewer-one".to_owned(),
+            pr_review_id: "11".to_owned(),
             policy_path: "policy/harness-policy.toml".to_owned(),
             policy_digest: format!("sha256:{}", "ab".repeat(32)),
             diff_digest: format!("sha256:{}", "cd".repeat(32)),

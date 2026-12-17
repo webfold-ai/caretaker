@@ -85,11 +85,11 @@ fn the_sample_round_trip_on_a_fixture_repository() {
     );
 
     // 4. The sign.
-    let signed = sign(&fx.paths, &fx.actor, &fx.signer).unwrap();
+    let signed = sign(&fx.paths, &fx.actor, &fx.signer, &fx.forge_head()).unwrap();
     assert_eq!(signed.outcome, ReceiptOutcome::Signed);
     assert_eq!(
         signed.review.as_ref().map(|r| r.basis),
-        Some(ReviewBasis::MergeCommit)
+        Some(ReviewBasis::PullRequestApproval)
     );
     assert_eq!(signed.policy_digest.as_ref(), Some(&proposed_digest));
     record(
@@ -101,7 +101,7 @@ fn the_sample_round_trip_on_a_fixture_repository() {
     );
 
     // 5. The apply.
-    let applied = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted).unwrap();
+    let applied = apply(&fx.paths, &fx.actor, &fx.signer, &fx.trusted, &fx.forge_head()).unwrap();
     assert_eq!(applied.outcome, ReceiptOutcome::Applied);
     assert_eq!(applied.policy_digest, Some(proposed_digest.clone()));
     record(

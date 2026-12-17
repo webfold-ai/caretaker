@@ -7,8 +7,8 @@
 //! | stage | function | what it leaves behind |
 //! |---|---|---|
 //! | check | [`check::check`] | a report: the strict parse, the R-X marker, the referential checks, the pattern compiles |
-//! | review | [`review::review_proof`] | the proof that the last commit touching the artefact is a forge merge |
-//! | sign | [`sign`] | a signed `policy_apply` record in the evidence stream, a content-addressed signed copy, a receipt |
+//! | review | [`review::review_proof`] over [`forge::PullRequests`] | the proof: git names the commit, the forge says whether it is a merged, approved pull request |
+//! | sign | [`sign`] | a signed `policy_apply` record in the evidence stream (its basis inside), a content-addressed signed copy, a receipt |
 //! | apply | [`apply`] | a second signed record, a content-addressed applied copy (what T4 reads), a receipt |
 //! | read back | [`show`], [`load`] | the verified digest chain, and the parsed document for a digest |
 //!
@@ -21,10 +21,14 @@
 //! domain and cannot see the shapes; `caretaker-domain` declares shapes and runs no process; `caretaker-policy`
 //! is four layers up and is the merge policy. Nothing lower can hold an engine that signs.
 //!
-//! **What the review proof is, and is not.** It reads git: a merge commit, a subject that ends in a
-//! pull-request number (`(#N)`, the squash or rebase-merge form), or a body carrying a merge-request
-//! reference. A hand-written subject can claim all three. The forge's branch protection is the server-side
-//! control; a forge confirmation of the merge is not done here.
+//! **What the review proof is, and is not.** It is the forge's answer (GitHub, through `gh api`): the commit
+//! that last touched the artefact on the base branch is the merge commit of a MERGED pull request whose head
+//! holds the artefact's blob, and that pull request carries an approving review by a login other than its
+//! author's. It is never the commit's text: a subject ending in `(#N)` and a local `--no-ff` merge are refused
+//! like any direct push. A forge that cannot be asked refuses too (`review-unverifiable`): no origin, a
+//! repository that is not on GitHub, `gh` failing or a token without the scope. The repository's ruleset does
+//! not carry a pull-request rule (measured by the review of `5b7033a`), so this proof is where the rule is
+//! enforced until the owner adds it; docs/policy.md states that as the precondition.
 
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
@@ -35,6 +39,7 @@ extern crate self as caretaker_harness_policy;
 
 pub mod apply;
 pub mod check;
+pub mod forge;
 pub mod git;
 pub mod record;
 pub mod review;
@@ -43,6 +48,7 @@ pub mod verify;
 
 pub use apply::{apply, load, show, sign, LoadedPolicy, ShowReport};
 pub use check::{CheckReport, Finding};
+pub use forge::{forge_for, GhApi, PullRequestRef, PullRequests, ReviewRef};
 pub use store::PolicyPaths;
 pub use verify::{ChainLink, ChainReport, RecordVerdict, Tamper};
 

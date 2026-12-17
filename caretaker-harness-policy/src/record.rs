@@ -6,7 +6,7 @@
 //! `caretakerctl evidence verify` reads a policy stream too. The record digest is SHA-256 of that line.
 
 use caretaker_domain::digest::Digest;
-use caretaker_domain::harness_policy::{artefact_digest, PolicyActor};
+use caretaker_domain::harness_policy::{artefact_digest, PolicyActor, ReviewBasis, ReviewProof};
 use caretaker_evidence::{EvidenceEvent, PolicyApplyEvent, SignedEvidence, Signer};
 use chrono::Utc;
 use tracing::instrument;
@@ -62,15 +62,47 @@ pub struct RecordSpec<'a> {
     pub detail: &'a str,
     pub actor: &'a PolicyActor,
     pub repository: &'a str,
-    pub commit: &'a str,
+    /// The review proof the record rests on; `None` before any commit was looked at.
+    pub proof: Option<&'a ReviewProof>,
     pub policy_path: &'a str,
     pub policy_digest: &'a Digest,
     pub diff_digest: Option<&'a Digest>,
     pub heads: &'a ChainHeads,
 }
 
+/// The five record fields a proof fills: the basis, the pull request number, its merge commit, the approving
+/// login and the review id. A record without a basis carries `-` in each; the reviewed commit itself is the
+/// `commit` field.
+pub fn basis_fields(proof: Option<&ReviewProof>) -> [String; 5] {
+    let dash = || "-".to_owned();
+    let Some(p) = proof else {
+        return [dash(), dash(), dash(), dash(), dash()];
+    };
+    let basis = match p.basis {
+        ReviewBasis::PullRequestApproval => "pull-request-approval",
+        ReviewBasis::None => "none",
+        ReviewBasis::Unverifiable => "unverifiable",
+    };
+    match &p.pull_request {
+        Some(pr) => [
+            basis.to_owned(),
+            pr.number.to_string(),
+            pr.merge_commit.to_string(),
+            pr.reviewer.clone(),
+            pr.review_id.to_string(),
+        ],
+        None => [basis.to_owned(), dash(), dash(), dash(), dash()],
+    }
+}
+
 /// Build the event. `ts` is now; every other field comes from the spec. Absent digests are `-`.
 pub fn build_event(spec: &RecordSpec<'_>) -> EvidenceEvent {
+    let [review_basis, pr_number, pr_merge_commit, pr_reviewer, pr_review_id] = basis_fields(spec.proof);
+    let commit = spec
+        .proof
+        .and_then(|p| p.commit.as_ref())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "-".to_owned());
     EvidenceEvent::PolicyApply(PolicyApplyEvent {
         ts: Utc::now(),
         outcome: spec.outcome.to_owned(),
@@ -79,7 +111,12 @@ pub fn build_event(spec: &RecordSpec<'_>) -> EvidenceEvent {
         command: spec.command.to_owned(),
         actor: spec.actor.to_string(),
         repository: spec.repository.to_owned(),
-        commit: spec.commit.to_owned(),
+        commit,
+        review_basis,
+        pr_number,
+        pr_merge_commit,
+        pr_reviewer,
+        pr_review_id,
         policy_path: spec.policy_path.to_owned(),
         policy_digest: spec.policy_digest.to_string(),
         diff_digest: spec
@@ -130,7 +167,7 @@ mod tests {
             detail: "a direct push names no pull request",
             actor,
             repository: "https://example.invalid/o/r.git",
-            commit: "0123abcd",
+            proof: None,
             policy_path: "policy/harness-policy.toml",
             policy_digest: digest,
             diff_digest: None,
@@ -214,5 +251,63 @@ mod tests {
         let heads = chain_heads(&lines);
         assert_eq!(heads.last_applied_policy, Some(digest));
         assert_eq!(heads.last_record, Some(line_digest(&lines[1].raw)));
+    }
+
+    #[test]
+    fn a_reviewed_proof_puts_its_basis_in_the_signed_record_and_nothing_else_does() {
+        let digest = Digest::sha256_hex(&"ab".repeat(32));
+        let actor: PolicyActor = "service:policy-evaluator".parse().unwrap();
+        let mut proof = ReviewProof {
+            commit: Some("01944d7c1d2e3f405162738495061728394a5b6c".parse().unwrap()),
+            parents: 2,
+            subject: "Merge pull request #122 from someone/change".to_owned(),
+            basis: ReviewBasis::PullRequestApproval,
+            detail: String::new(),
+            pull_request: Some(caretaker_domain::harness_policy::PullRequestBasis {
+                number: 122,
+                merge_commit: "01944d7c1d2e3f405162738495061728394a5b6c".parse().unwrap(),
+                author: "someone".to_owned(),
+                head_blob: "f".repeat(40),
+                reviewer: "reviewer-one".to_owned(),
+                review_id: 11,
+            }),
+        };
+        let genesis = ChainHeads::default();
+        let mut first = spec(&genesis, &digest, &actor);
+        first.proof = Some(&proof);
+        let EvidenceEvent::PolicyApply(p) = build_event(&first) else {
+            unreachable!()
+        };
+        assert_eq!(p.review_basis, "pull-request-approval");
+        assert_eq!(
+            (p.pr_number.as_str(), p.pr_merge_commit.as_str()),
+            ("122", "01944d7c1d2e3f405162738495061728394a5b6c")
+        );
+        assert_eq!(
+            (p.pr_reviewer.as_str(), p.pr_review_id.as_str()),
+            ("reviewer-one", "11")
+        );
+        assert_eq!(p.commit, "01944d7c1d2e3f405162738495061728394a5b6c");
+
+        // A refusal that could not ask the forge says so, and carries no basis it does not have.
+        proof.basis = ReviewBasis::Unverifiable;
+        proof.pull_request = None;
+        let mut second = spec(&genesis, &digest, &actor);
+        second.proof = Some(&proof);
+        let EvidenceEvent::PolicyApply(p) = build_event(&second) else {
+            unreachable!()
+        };
+        assert_eq!(
+            (
+                p.review_basis.as_str(),
+                p.pr_number.as_str(),
+                p.pr_reviewer.as_str()
+            ),
+            ("unverifiable", "-", "-")
+        );
+        assert_eq!(
+            p.commit, "01944d7c1d2e3f405162738495061728394a5b6c",
+            "the commit under review is still named"
+        );
     }
 }

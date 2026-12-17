@@ -214,6 +214,20 @@ pub fn verify_chain(lines: &[StreamLine], trusted: &TrustedKeys) -> ChainReport 
     report
 }
 
+/// A copy that should be the bytes a record signed, checked against the digest the record names: the
+/// sentence saying it is not, when it is not.
+#[instrument(skip_all, fields(path = %path.display(), %digest))]
+pub fn altered_copy(path: &std::path::Path, bytes: &[u8], digest: &Digest) -> Option<String> {
+    (artefact_digest(bytes) != *digest).then(|| {
+        format!(
+            "the copy {} is not the bytes the record signed ({}): it now hashes to {}",
+            path.display(),
+            digest,
+            artefact_digest(bytes)
+        )
+    })
+}
+
 /// Read a copy and compare it with its digest: `Ok(None)` when the bytes are the signed bytes, `Ok(Some)`
 /// naming the tamper when they are not. Without a signed copy to compare against, the "signed byte" is the
 /// byte at the same offset of nothing: the offset is 0 and the expected byte is absent.
@@ -346,7 +360,7 @@ mod tests {
                 detail: "-",
                 actor: &"service:policy-evaluator".parse().unwrap(),
                 repository: "-",
-                commit: "0123abcd",
+                proof: None,
                 policy_path: "policy/harness-policy.toml",
                 policy_digest: digest,
                 diff_digest: None,

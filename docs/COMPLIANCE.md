@@ -466,9 +466,11 @@ Source: `caretakerctl policy sign | apply` ([policy.md](policy.md); Operately T3
 harness policy artefact is signed into the evidence stream or applied, and one per **recorded refusal** (an
 unreviewed change, an unsigned or untrusted record, bytes that are not the signed bytes). It carries the actor
 (`service:<principal>` or `human_<handle>`), the repository's origin (or `-`), the commit the review check
-judged, the artefact's content digest, the reviewed change's diff digest, the outcome (`signed`, `applied`,
-`refused`), a **fixed reason code**, and the two links of the digest chain (`previous_record_digest`,
-`previous_policy_digest`). It never carries a credential. The stream line is the same bytes `JsonlFileSink`
+judged, **the review basis** (`review_basis`: `pull-request-approval`, `none` or `unverifiable`; for a review,
+the pull request number, its merge commit, the approving login and the review id in `pr_number`, `pr_merge_commit`,
+`pr_reviewer`, `pr_review_id`), the artefact's content digest, the reviewed change's diff digest, the outcome
+(`signed`, `applied`, `refused`), a **fixed reason code**, and the two links of the digest chain
+(`previous_record_digest`, `previous_policy_digest`). It never carries a credential. The stream line is the same bytes `JsonlFileSink`
 writes, so `caretakerctl evidence verify` reads a policy stream.
 
 ```jsonc
@@ -482,6 +484,11 @@ writes, so `caretakerctl evidence verify` reads a policy stream.
   "actor": "service:policy-evaluator",
   "repository": "https://github.com/webfold-ai/caretaker.git",
   "commit": "01944d7c1d2e3f405162738495061728394a5b6c",
+  "review_basis": "pull-request-approval",
+  "pr_number": "122",
+  "pr_merge_commit": "01944d7c1d2e3f405162738495061728394a5b6c",
+  "pr_reviewer": "reviewer-one",
+  "pr_review_id": "11",
   "policy_path": "policy/harness-policy.toml",
   "policy_digest": "sha256:…",
   "diff_digest": "sha256:…",

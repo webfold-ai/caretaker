@@ -60,20 +60,27 @@ The owner floors of the agent harness as one reviewed, signed, versioned documen
 unknown keys, unknown variants, duplicate and missing keys are refused); the change path is the crate
 `caretaker-harness-policy`, called from `caretakerctl/src/policy_cmd.rs`. A change is a pull request; `policy check`
 is the pull-request stage; `policy sign` writes a `policy_apply` evidence record under a **stable** key
-(`--signing-key-file`, no throwaway fallback) and refuses a direct push; `policy apply` verifies that record
-against `--keys-dir`, compares the bytes with the signed copy and installs them with a receipt (one step per
-stage); `policy show --receipt` prints the digest chain, every link verified; `policy load --digest` is the read
-API T4's hook will call and refuses by name (no applied record, unsigned or untrusted record, broken chain, a
-copy altered by even one byte). Everything lands under the repository's `.caretaker/policy/` (git-ignored).
-Exit codes: 0 did what it says, 2 REFUSED (recorded), 1 could not run. **Nothing consumes the artefact yet**;
-the compiled-in tables in `telos-hook` still enforce.
+(`--signing-key-file`, no throwaway fallback) and asks the forge for the review proof: through `gh api` and the
+repository's `origin`, the commit must be the merge commit of a **merged pull request approved by a login other
+than its author**, whose head holds the artefact's blob (never the commit's text: a `(#N)` subject or a local merge
+is refused); a forge that cannot be asked refuses too. The basis is in the signed record. `policy apply` re-asks,
+verifies the signed record against `--keys-dir`, compares the bytes with the signed copy and installs them with a
+receipt (one step per stage); `policy show --receipt` prints the digest chain, every link verified; `policy load
+--digest` is the read API T4's hook will call and refuses by name (no applied record, unsigned or untrusted record,
+broken chain, a copy altered by even one byte). Everything lands under the repository's `.caretaker/policy/`
+(git-ignored). Exit codes: 0 did what it says, 2 REFUSED (recorded), 1 could not run. **Nothing consumes the
+artefact yet**; the compiled-in tables in `telos-hook` still enforce. The repository's `Main` ruleset carries no
+pull-request rule, so this proof is where that rule is enforced until the owner adds it ([`policy.md`](policy.md)).
 
 The negative controls are unit tests in `caretaker-harness-policy/src/apply.rs` (so CI's `--lib` run executes
-them): a direct push is refused at sign and at apply with the refusal recorded as a signed record; a missing,
-blanked, untrusted or forged signature is refused at apply; a byte changed after signing is named by offset at
-apply and at read-back; an edited stream line breaks the chain. The CLI half drives the real binary in
-`caretakerctl/tests/harness_policy.rs` (6 rows; red-then-green: 0 of 6 against the binary before the subcommands
-were wired, 6 of 6 after).
+them): a direct push, a subject that claims `(#N)`, a local `--no-ff` merge and a merged pull request nobody but
+its author approved are each refused at sign and at apply, the refusal a signed record; a forge that cannot be
+asked is refused as `review-unverifiable`; a missing, blanked, untrusted or forged signature is refused at apply;
+an altered copy (the applied one or the signed one) is named by byte offset at read-back, and at apply when the
+signed record is for other bytes (an uncommitted edit after sign is `uncommitted-change`, from git's comparison);
+an edited stream line breaks the chain. The CLI half drives the real binary with a stand-in `gh` on `PATH` in
+`caretakerctl/tests/harness_policy.rs` (6 rows) and `caretakerctl/tests/harness_policy_forge.rs` (6 rows; the
+review's G1: 0 of 6 against the binary at `5b7033a`, 6 of 6 after).
 
 ### `caretakerctl webfold-ml`
 
@@ -153,8 +160,9 @@ What is done about it, for the evidence receipt and the mode guard: those rows' 
 - `caretakerctl/tests/remediate.rs` (33 rows) and the `caretakerctl` bin unit tests (5): the rows drive the real binary (`CARGO_BIN_EXE_caretakerctl` exists only in integration tests), so they cannot be moved into a unit test without re-implementing the process-level check;
 - `caretaker-bump/tests/force_reason.rs` (4 rows): the same, for the `caretakers-bump` binary;
 - `caretaker-merge/tests/isolation.rs` (8 rows), the proof that a merge candidate never touches the checkout it was pointed at. Not moved here; it could be moved the same way;
-- `caretakerctl/tests/harness_policy.rs` (6 rows): the harness policy change path through the real binary.
-  The negative controls themselves are unit tests in `caretaker-harness-policy` and do run under `--lib`;
+- `caretakerctl/tests/harness_policy.rs` (6 rows) and `caretakerctl/tests/harness_policy_forge.rs` (6 rows): the
+  harness policy change path through the real binary. The negative controls themselves are unit tests in
+  `caretaker-harness-policy` and do run under `--lib`;
 - everything else under `tests/`, for example `caretaker-drift/tests/checks.rs` (24 rows). A drift test failed on `main` for a while without CI noticing, because CI never ran it.
 
 Mode-dependent rows (a read-only file) cannot be built as uid 0. They print `SKIPPED <row>: file modes not enforced for uid 0: mode-dependent rows skipped` and, with `CARETAKER_REQUIRE_MODE_ROWS=1`, fail instead of passing hollow.

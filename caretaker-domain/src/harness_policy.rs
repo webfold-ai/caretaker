@@ -315,8 +315,11 @@ pub struct Guests {
 #[serde(deny_unknown_fields)]
 pub struct DeploymentTree {
     pub path_segment: String,
-    pub suffixes: Vec<String>,
-    pub suffix_prefixes: Vec<String>,
+    /// The classifier judges ANY path with the segment; the suffixes below are the forms the rule text
+    /// documents, not a narrowing of the floor.
+    pub judge: String,
+    pub documented_suffixes: Vec<String>,
+    pub documented_suffix_prefixes: Vec<String>,
     pub comment_prefixes: Vec<String>,
 }
 
@@ -327,6 +330,8 @@ pub struct DeploymentTree {
 #[serde(deny_unknown_fields)]
 pub struct Workstation {
     pub rule: String,
+    /// These tables are extracts of the classifier's (owner_floor.rs), not its whole tables; the note says so.
+    pub note: String,
     pub on_by_default: String,
     pub no_opt_out: bool,
     pub signals: Vec<String>,
@@ -375,16 +380,25 @@ pub enum RemoteBuildMode {
     Advisory,
 }
 
-/// The remote-build policy record (telos-harness/policy/remote-build-policy.json, the candidate).
+/// The remote-build policy record (telos-harness/policy/remote-build-policy.json, the candidate). The hook's
+/// own parser requires `owner` and reads `remote_builders`, so a private instance can carry both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteBuild {
     pub policy: String,
+    /// The owner the live file must name; the documentation instance names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub mode: RemoteBuildMode,
     pub advisory_selectable_only_by: String,
     pub env: String,
     pub user_path: String,
+    /// Where the hook resolves the system path (the function and its lines in telos), not the literal: a
+    /// public-source `/etc` constant reads as a server path to the house exposure scanner.
     pub system_path: String,
+    /// A routing hint only: it never decides where ssh may go.
+    #[serde(default)]
+    pub remote_builders: Vec<String>,
     pub ignored_when: Vec<String>,
     pub never_written_by: Vec<String>,
 }
@@ -696,14 +710,46 @@ pub struct RefusalTags {
     pub attribution_fix: String,
 }
 
+/// The top-level keys of the document, by name, so an unknown one is refused by name before the parser's
+/// own message (which lists the fields of whichever nested table it parsed last).
+const TOP_LEVEL_KEYS: &[&str] = &[
+    "max_rounds",
+    "schema",
+    "schema_version",
+    "vocabulary",
+    "source",
+    "floors",
+    "rules",
+    "model_pools",
+    "limits",
+    "placement",
+    "workstation",
+    "machine_admission",
+    "exposure",
+    "bounded_loops",
+    "destructive_commands",
+    "write_boundary",
+    "completion_claims",
+    "refusal_tags",
+];
+
 impl HarnessPolicy {
     /// Parse the artefact strictly. Unknown keys, unknown variants, duplicate keys and missing keys are refused
-    /// with the parser's message; a document under another schema id or version is refused by name.
+    /// with the parser's message; a document under another schema id or version is refused by name. An unknown
+    /// top-level key is refused by name first, with the document's own keys listed.
     pub fn parse_strict(text: &str, path: &str) -> Result<Self, HarnessPolicyError> {
-        let doc: Self = toml::from_str(text).map_err(|e| HarnessPolicyError::Invalid {
+        let invalid = |detail: String| HarnessPolicyError::Invalid {
             path: path.to_owned(),
-            detail: e.message().to_owned(),
-        })?;
+            detail,
+        };
+        let table: toml::Table = toml::from_str(text).map_err(|e| invalid(e.message().to_owned()))?;
+        if let Some(unknown) = table.keys().find(|k| !TOP_LEVEL_KEYS.contains(&k.as_str())) {
+            return Err(invalid(format!(
+                "unknown key `{unknown}` at the document root; the document's keys are {}",
+                TOP_LEVEL_KEYS.join(", ")
+            )));
+        }
+        let doc: Self = toml::from_str(text).map_err(|e| invalid(e.message().to_owned()))?;
         if doc.schema != HARNESS_POLICY_SCHEMA {
             return Err(HarnessPolicyError::UnknownSchema {
                 path: path.to_owned(),
@@ -808,34 +854,55 @@ pub struct PolicyStep {
     pub detail: String,
 }
 
-/// What made the last commit that touched the artefact a reviewed change.
+/// What the review proof rests on. Only one basis is a review (Operately T3, fix round 1: the proof comes
+/// from the forge, never from the commit's text, which a direct push can carry too).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewBasis {
-    /// A merge commit (two or more parents).
-    MergeCommit,
-    /// A subject carrying a pull-request number (`(#N)`), the squash or rebase-merge form.
-    PullRequestReference,
-    /// A body carrying a merge-request reference (`See merge request … !N`).
-    MergeRequestReference,
-    /// Nothing: a direct push.
+    /// A merged pull request on the forge whose head carries the artefact's bytes, approved by a login
+    /// other than its author's.
+    PullRequestApproval,
+    /// The forge answered, and no pull request qualifies: a direct push, an unmerged or unapproved pull
+    /// request, a merge whose tree is not the pull request's head.
     None,
+    /// The forge could not be asked: no origin, a forge the proof cannot query, an unreachable API, a
+    /// token without the scope. Fail closed: an unverifiable change is refused like an unreviewed one.
+    Unverifiable,
 }
 
-/// The review proof `git` gave for the artefact.
+/// The pull request a review proof rests on, as the forge states it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PullRequestBasis {
+    pub number: u64,
+    /// The commit the pull request's merge put on the base branch: the commit under review.
+    pub merge_commit: GitSha,
+    pub author: String,
+    /// The blob the pull request's head holds for the artefact, which must be the reviewed commit's blob.
+    pub head_blob: String,
+    /// The login that approved the pull request, someone other than the author.
+    pub reviewer: String,
+    pub review_id: u64,
+}
+
+/// The review proof for the artefact: the commit the forge was asked about, and its answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewProof {
-    /// The commit that last touched the artefact; `None` when no commit does (an untracked file).
+    /// The commit that last touched the artefact on the base branch; `None` when no commit does.
     pub commit: Option<GitSha>,
     pub parents: usize,
     pub subject: String,
     pub basis: ReviewBasis,
+    /// Why the basis is what it is: the sentence a person reads on the refusal or the receipt.
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<PullRequestBasis>,
 }
 
 impl ReviewProof {
     pub fn reviewed(&self) -> bool {
-        self.basis != ReviewBasis::None
+        self.basis == ReviewBasis::PullRequestApproval
     }
 }
 
@@ -926,7 +993,15 @@ mod tests {
     fn an_unknown_key_is_refused_by_name() {
         let bad = ARTEFACT.replacen("schema_version = 1", "schema_version = 1\nsurprise = true", 1);
         let err = HarnessPolicy::parse_strict(&bad, "p").unwrap_err().to_string();
-        assert!(err.contains("unknown field") && err.contains("surprise"), "{err}");
+        assert!(
+            err.contains("surprise") && (err.contains("unknown key") || err.contains("unknown field")),
+            "{err}"
+        );
+        // The top-level message names the document's keys, not a nested table's (the review's N12).
+        assert!(
+            err.contains("max_rounds") && !err.contains("secrets_floor"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1016,6 +1091,8 @@ mod tests {
                 parents: 1,
                 subject: "edit by hand".to_owned(),
                 basis: ReviewBasis::None,
+                detail: "the forge lists no merged pull request whose merge commit is 0123abcd".to_owned(),
+                pull_request: None,
             }),
             actor: "service:policy-evaluator".parse().unwrap(),
             signing_key_id: Some("ed25519:abc".to_owned()),

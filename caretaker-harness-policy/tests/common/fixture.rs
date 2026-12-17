@@ -12,12 +12,16 @@ use caretaker_domain::harness_policy::PolicyActor;
 use caretaker_domain::identifier::GitSha;
 use caretaker_evidence::verify::{PublicKey, Verifier};
 use caretaker_evidence::Signer;
+use caretaker_harness_policy::forge::{FileRef, ForgeError, PullRequestRef, PullRequests, ReviewRef};
 use caretaker_harness_policy::PolicyPaths;
 
 /// The committed artefact.
 pub const ARTEFACT: &str = include_str!("../../../policy/harness-policy.toml");
 
 pub const POLICY: &str = "policy/harness-policy.toml";
+
+/// A documentation-vocabulary origin the forge accepts as a GitHub repository.
+pub const GITHUB_ORIGIN: &str = "https://github.com/example-org/example-repo.git";
 
 pub struct Fixture {
     pub dir: tempfile::TempDir,
@@ -164,6 +168,235 @@ impl Fixture {
     pub fn receipts(&self) -> Vec<String> {
         list(&self.paths.receipts_dir())
     }
+
+    /// Give the repository a GitHub origin, so the forge can be asked about it.
+    pub fn add_github_origin(&self) {
+        let has = std::process::Command::new("git")
+            .args(["remote", "get-url", "origin"])
+            .current_dir(self.dir.path())
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !has {
+            self.git(&["remote", "add", "origin", GITHUB_ORIGIN]);
+        }
+    }
+
+    fn head_blob(&self) -> String {
+        self.git(&["rev-parse", &format!("HEAD:{POLICY}")])
+            .trim()
+            .to_owned()
+    }
+
+    /// The forge's answer for a pull request `n` whose merge commit is the fixture's HEAD: merged, its head
+    /// holding the artefact's blob, approved by `reviewer-one` (review 11) when `approved`.
+    pub fn forge_merged(&self, n: u32, approved: bool) -> FakeForge {
+        let head = self.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        FakeForge {
+            pulls: vec![PullRequestRef {
+                number: u64::from(n),
+                author: Some("someone".to_owned()),
+                head_sha: Some(head.clone()),
+                merge_commit: Some(head),
+                merged_at: Some("2026-12-17T15:00:00Z".to_owned()),
+            }],
+            reviews: if approved {
+                vec![ReviewRef {
+                    id: 11,
+                    state: "APPROVED".to_owned(),
+                    user: Some("reviewer-one".to_owned()),
+                }]
+            } else {
+                Vec::new()
+            },
+            files: vec![FileRef {
+                filename: POLICY.to_owned(),
+                sha: Some(self.head_blob()),
+            }],
+            error: None,
+        }
+    }
+
+    /// A merged, approved pull request #1: the answer a reviewed change gets.
+    pub fn forge_head(&self) -> FakeForge {
+        self.forge_merged(1, true)
+    }
+
+    /// A forge that lists no pull request for the commit: a direct push, a local merge.
+    pub fn forge_silent(&self) -> FakeForge {
+        FakeForge::default()
+    }
+
+    /// A merged pull request `n` nobody but its author approved.
+    pub fn forge_unreviewed(&self, n: u32) -> FakeForge {
+        self.forge_merged(n, false)
+    }
+
+    /// A forge that cannot be asked: the token lacks the scope.
+    pub fn forge_down(&self) -> FakeForge {
+        FakeForge {
+            error: Some(ForgeError::Unreachable(
+                "gh api: HTTP 401: Bad credentials".to_owned(),
+            )),
+            ..Default::default()
+        }
+    }
+}
+
+/// The forge's stand-in for the library tests: it knows a pull request by its merge commit, as the
+/// association the forge answers for a commit does.
+#[derive(Debug, Clone, Default)]
+pub struct FakeForge {
+    pub pulls: Vec<PullRequestRef>,
+    pub reviews: Vec<ReviewRef>,
+    pub files: Vec<FileRef>,
+    pub error: Option<ForgeError>,
+}
+
+impl PullRequests for FakeForge {
+    fn pulls_for_commit(&self, sha: &str) -> Result<Vec<PullRequestRef>, ForgeError> {
+        match &self.error {
+            Some(e) => Err(e.clone()),
+            None => Ok(self
+                .pulls
+                .iter()
+                .filter(|p| p.merge_commit.as_deref() == Some(sha))
+                .cloned()
+                .collect()),
+        }
+    }
+
+    fn reviews(&self, _number: u64) -> Result<Vec<ReviewRef>, ForgeError> {
+        match &self.error {
+            Some(e) => Err(e.clone()),
+            None => Ok(self.reviews.clone()),
+        }
+    }
+
+    fn files(&self, _number: u64) -> Result<Vec<FileRef>, ForgeError> {
+        match &self.error {
+            Some(e) => Err(e.clone()),
+            None => Ok(self.files.clone()),
+        }
+    }
+}
+
+/// A stand-in `gh` in front of the real binary: `bin/gh` answers `gh api <endpoint>` from `pulls.json`,
+/// `reviews.json` and `files.json` under `answers`, or fails like an API whose token lacks the scope once
+/// `down` exists. The binary finds it on `PATH` as it would find the real one; nothing in the product knows.
+pub struct StandInGh {
+    pub bin: PathBuf,
+    pub answers: PathBuf,
+}
+
+impl StandInGh {
+    pub fn install(root: &Path) -> Self {
+        let bin = root.join("fake-bin");
+        let answers = root.join("fake-gh");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&answers).unwrap();
+        std::fs::write(
+            bin.join("gh"),
+            "#!/bin/sh\nif [ -f \"$FAKE_GH_DIR/down\" ]; then echo \"gh: HTTP 401: Bad credentials (https://docs.github.com/rest)\" >&2; exit 1; fi\ncase \"$2\" in\n  */commits/*/pulls) exec cat \"$FAKE_GH_DIR/pulls.json\" ;;\n  */pulls/*/reviews) exec cat \"$FAKE_GH_DIR/reviews.json\" ;;\n  */pulls/*/files) exec cat \"$FAKE_GH_DIR/files.json\" ;;\n  *) echo \"fake gh: unexpected endpoint $2\" >&2; exit 1 ;;\nesac\n",
+        )
+        .unwrap();
+        set_mode(&bin.join("gh"), 0o755);
+        let gh = Self { bin, answers };
+        gh.reset();
+        gh
+    }
+
+    /// No pull request, no review, no file, the API up.
+    pub fn reset(&self) {
+        std::fs::write(self.answers.join("pulls.json"), "[]").unwrap();
+        std::fs::write(self.answers.join("reviews.json"), "[]").unwrap();
+        std::fs::write(self.answers.join("files.json"), "[]").unwrap();
+        let _ = std::fs::remove_file(self.answers.join("down"));
+    }
+
+    /// The environment a child needs to find the stand-in: `PATH` in front, the answers directory.
+    pub fn env(&self) -> Vec<(String, String)> {
+        let path = format!(
+            "{}:{}",
+            self.bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        vec![
+            ("PATH".to_owned(), path),
+            ("FAKE_GH_DIR".to_owned(), self.answers.display().to_string()),
+        ]
+    }
+
+    /// One open (unmerged) pull request `n` by `author`: never a review.
+    pub fn open_pull(&self, n: u32, author: &str) {
+        let head = "0".repeat(40);
+        std::fs::write(
+            self.answers.join("pulls.json"),
+            format!(
+                "[{{\"number\":{n},\"state\":\"open\",\"merged\":false,\"merged_at\":null,\"merge_commit_sha\":null,\"head\":{{\"sha\":\"{head}\"}},\"user\":{{\"login\":\"{author}\"}}}}]"
+            ),
+        )
+        .unwrap();
+    }
+
+    /// A merged pull request `n` by `author` whose merge commit is the fixture repository's HEAD.
+    pub fn merged_pull(&self, repo: &Path, n: u32, author: &str) {
+        let head = git(repo, &["rev-parse", "HEAD"]).trim().to_owned();
+        std::fs::write(
+            self.answers.join("pulls.json"),
+            format!(
+                "[{{\"number\":{n},\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2026-12-17T15:00:00Z\",\"merge_commit_sha\":\"{head}\",\"head\":{{\"sha\":\"{head}\"}},\"user\":{{\"login\":\"{author}\"}}}}]"
+            ),
+        )
+        .unwrap();
+    }
+
+    /// The artefact's blob at the fixture repository's HEAD, as the pull request's head holds it; another
+    /// `blob` is a merge whose tree is not the head.
+    pub fn artefact_file(&self, repo: &Path, blob: Option<&str>) {
+        let blob = match blob {
+            Some(b) => b.to_owned(),
+            None => git(repo, &["rev-parse", &format!("HEAD:{POLICY}")])
+                .trim()
+                .to_owned(),
+        };
+        std::fs::write(
+            self.answers.join("files.json"),
+            format!("[{{\"filename\":\"{POLICY}\",\"sha\":\"{blob}\"}}]"),
+        )
+        .unwrap();
+    }
+
+    pub fn reviews(&self, json: &str) {
+        std::fs::write(self.answers.join("reviews.json"), json).unwrap();
+    }
+
+    pub fn down(&self) {
+        std::fs::write(self.answers.join("down"), "").unwrap();
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 fn list(dir: &Path) -> Vec<String> {

@@ -50,7 +50,7 @@ key and a missing key. `schema` must be `caretaker/harness-policy` and `schema_v
 this build reads; another version is refused by name, never migrated on read. A `[[floors]]` row's `data` must
 name a section that exists; a section's `rule` a `[[rules]]` row that exists; its `floor` a `[[floors]]` row.
 
-**Three texts differ from telos's source, each on purpose.**
+**Five places differ from telos's source, each on purpose.**
 
 * **R-M** describes the written-line shape it refuses instead of quoting it. Quoting it puts the shape on the line
   (the inventory's recorded false positive on `owner_floor.rs`'s own text), and a rule text the floor refuses an
@@ -59,6 +59,15 @@ name a section that exists; a section's `rule` a `[[rules]]` row that exists; it
   (`machine_admission.desktop_hosts`), not text.
 * **R-W** is condensed from `OWNER-FLOORS.md`: main delivers no R-W text today (`constraints()` maps only `RULES`),
   and the artefact is where delivery by the bundle (T6) will read it from.
+* **R-C** is carried verbatim, including the sentence the inventory measured stale ("ADVISORY is the install
+  default"); its `note` says so, and the data below it says `strict`, which is what the code does.
+* **R-P** names the system configuration path by the function that resolves it (`policy_paths`,
+  `owner_floor.rs:1258-1276`) instead of spelling the constant out, and so do `placement.resolution` and
+  `workstation.remote_build.system_path`: a public-source path constant of that kind reads as a server path to
+  the house exposure scanner (fix round 1, G2).
+* the documentation instance's forbidden bridge is word-shaped (`lab-wan`) where telos spells it in the owner's
+  `vmbr<N>` scheme: the classifier matches forbidden bridges by exact name, and a name of that shape reads as a
+  real segment to the house scanner (G2).
 
 ## The change path
 
@@ -76,8 +85,8 @@ A change to the policy is a pull request to this file. Nothing else changes it.
 
 ```sh
 caretakerctl policy check  --repo .                                   # the pull-request stage; exit 1 on a finding
-caretakerctl policy sign   --repo . --principal service:policy-evaluator --signing-key-file ~/.config/caretaker/policy.seed
-caretakerctl policy apply  --repo . --principal service:policy-evaluator --signing-key-file ~/.config/caretaker/policy.seed --keys-dir ~/.config/caretaker/keys
+caretakerctl policy sign   --repo . --principal service:policy-evaluator --signing-key-file ~/.config/caretaker/policy-signing.key
+caretakerctl policy apply  --repo . --principal service:policy-evaluator --signing-key-file ~/.config/caretaker/policy-signing.key --keys-dir ~/.config/caretaker/keys
 caretakerctl policy show   --repo . --receipt polrec_01J… --keys-dir ~/.config/caretaker/keys
 caretakerctl policy load   --repo . --digest sha256:… --keys-dir ~/.config/caretaker/keys
 ```
@@ -109,15 +118,35 @@ as one by omission.
 
 ### The review proof
 
-`policy sign` and `policy apply` read git for the last commit that touched the artefact. It is reviewed when it is
-a **merge commit** (two or more parents), when its subject **ends in a pull-request number** (`(#N)`: the squash and
-rebase-merge form), or when its body carries a **merge-request reference** (`See merge request <project>!N`). An
-issue number (`fix #12`) is not a review. The working file must also be the bytes that commit holds: an edit after
-the merge is `uncommitted-change`.
+The proof is the **forge's answer**, never the commit's text: a direct push can end in `(#N)` and anybody can make
+a local `--no-ff` merge (the review measured both signed at `5b7033a`). `git` names the commit (the last one on the
+base branch that touched the artefact, `--first-parent`) and its blob for the artefact; then the forge is asked,
+through `gh api` and the repository's `origin` (GitHub only):
 
-**The limit, stated.** This is an offline check of git's own record; a hand-written subject can claim all three
-forms. The forge's branch protection is the server-side control; a forge confirmation of the merge is not done
-here.
+1. `repos/{owner}/{repo}/commits/{sha}/pulls`: is one of the pull requests associated with the commit **merged**,
+   with the commit as its `merge_commit_sha`? (A merge commit or a squash. A rebase-and-merge is not recognised:
+   its commits are not the pull request's merge commit.)
+2. `repos/{owner}/{repo}/pulls/{n}/files`: does the pull request's head hold **the same blob** for the artefact as
+   the reviewed commit? (A merge whose tree is not the head is refused.)
+3. `repos/{owner}/{repo}/pulls/{n}/reviews`: is there an **`APPROVED` review by a login other than the pull
+   request's author**?
+
+Three yeses are the basis `pull-request-approval`, and the signed record carries it: `review_basis`, `pr_number`,
+`pr_merge_commit`, `pr_reviewer`, `pr_review_id`. The working file must also be that commit's bytes: an edit after
+the merge is `uncommitted-change`. Anything else the forge says is `unreviewed-change`; a forge that cannot be
+asked at all (no `origin`, a repository that is not on GitHub, `gh` failing, a token without the scope) is
+`review-unverifiable`. Both refuse at sign and at apply, and both are recorded as a signed `refused` record whose
+`review_basis` says which.
+
+**The precondition this proof enforces itself.** A change to the artefact reaches the base branch only through a
+merged pull request that at least one person other than its author approved. The repository's `Main` ruleset does
+**not** carry a pull-request rule (measured by the review at `5b7033a`: `deletion` and `non_fast_forward` only,
+and classic branch protection answers "not protected"), so git's record alone is writable by a non-owner actor.
+Until the owner adds that rule through the repository settings (not a change a pull request can make), this proof
+is where the rule is enforced: a commit the forge does not show as such a merge is refused, whatever its subject
+says. What it does not cover: a stale approval (an approval made before the last push counts, unless the ruleset's
+"dismiss stale pull request approvals" is on), and who may approve (any login other than the author, a bot's
+included).
 
 ### The signing key
 
@@ -134,18 +163,21 @@ and pass `--keys-dir D` to `apply`, `show` and `load`: a record under a key the 
 |---|---|---|---|
 | `schema-invalid` | sign, apply | the artefact does not parse strictly | a `refused` record, a receipt |
 | `check-failed` | sign, apply | `policy check` has a finding | a `refused` record, a receipt |
-| `unreviewed-change` | sign, apply | the last commit is a direct push, or no commit touches the file | a `refused` record, a receipt |
+| `review-unverifiable` | sign, apply | the forge could not be asked: no `origin`, a repository not on GitHub, `gh` failing, a token without the scope | a `refused` record (`review_basis: unverifiable`), a receipt |
+| `unreviewed-change` | sign, apply | the forge lists no merged pull request naming the commit as its merge, or the pull request's head is not the reviewed tree, or nobody but its author approved it | a `refused` record (`review_basis: none`), a receipt |
 | `uncommitted-change` | sign, apply | the working file is not the reviewed commit's bytes | a `refused` record, a receipt |
 | `unsigned-record` | apply | no `signed` record covers the artefact's path, or the record's signature is blank | a `refused` record, a receipt |
 | `unknown-signing-key` | apply | the record was signed under a key `--keys-dir` does not hold | a `refused` record, a receipt |
 | `bad-signature` | apply | the record's signature does not verify under its key | a `refused` record, a receipt |
-| `tampered-artefact` | apply | the bytes are not the bytes the `signed` record was about: the first differing byte is named | a `refused` record, a receipt |
+| `tampered-artefact` | apply | the bytes are not the bytes the `signed` record was about: the first differing byte is named against the signed copy | a `refused` record, a receipt |
 | `not-applied`, `unsigned-record`, `unknown-signing-key`, `bad-signature`, `chain-broken`, `copy-missing`, `tampered-artefact`, `schema-invalid` | load | nothing is in force under the digest, or what is cannot be verified | exit 2; the sentence names the line, the key or the byte |
 
 A refusal is an outcome, not an error: the command prints the receipt, appends a **signed** `refused` record to
 the stream, and installs nothing. The negative controls are tests, one per row: in
-`caretaker-harness-policy/src/apply.rs` (unit; CI's `--lib` run executes them) and through the real binary in
-`caretakerctl/tests/harness_policy.rs`.
+`caretaker-harness-policy/src/apply.rs` (unit; CI's `--lib` run executes them) and through the real binary, with a
+stand-in `gh` on `PATH`, in `caretakerctl/tests/harness_policy.rs` and `caretakerctl/tests/harness_policy_forge.rs`
+(a forged `(#N)` subject, a local `--no-ff` merge, a merged pull request nobody but its author approved, an
+unreachable API: each refused and recorded; a merged, approved pull request signed with its basis in the record).
 
 ## What lands where
 
@@ -212,21 +244,24 @@ The record is an `EvidenceEvent` of a new kind, `policy_apply` (`caretaker-evide
 backwards-compatible). It is signed by `Signer::sign`, the same path every other evidence line takes (the redaction
 seam included), and the stream line is byte for byte what `JsonlFileSink` writes, so `caretakerctl evidence verify`
 reads a policy stream. It carries the actor, the repository (an origin URL or `-`; never a credential), the commit
-the review judged, the two digests, the receipt id, and the two links of the chain:
+under review, **the basis** (`review_basis` and, for a review, the pull request, its merge commit, the approving
+login and the review id), the two digests, and the two links of the chain:
 
 ```json
 {"kind":"policy_apply","ts":"…","outcome":"applied","reason":"ok","detail":"…","command":"apply",
- "actor":"service:policy-evaluator","repository":"…","commit":"…","policy_path":"policy/harness-policy.toml",
- "policy_digest":"sha256:…","diff_digest":"sha256:…",
+ "actor":"service:policy-evaluator","repository":"…","commit":"…",
+ "review_basis":"pull-request-approval","pr_number":"122","pr_merge_commit":"…","pr_reviewer":"reviewer-one","pr_review_id":"11",
+ "policy_path":"policy/harness-policy.toml","policy_digest":"sha256:…","diff_digest":"sha256:…",
  "previous_policy_digest":"sha256:…","previous_record_digest":"sha256:…",
  "signing_key_id":"ed25519:…","signature":"…"}
 ```
 
-`outcome` is `signed`, `applied` or `refused`; `reason` is one of the codes above. The record does not carry the
-receipt's id: the receipt names its record by digest, and `policy load` finds the receipt through that. (A
-prefixed ULID does not survive the redaction seam: measured against the core's entropy rule, a 26-character
-base32 id behind a prefix reads above the threshold and is replaced. That is true of every ULID id in every
-signed evidence line today, and is the redaction core's to fix, in telos.)
+`outcome` is `signed`, `applied` or `refused`; `reason` is one of the codes above; a refusal carries
+`review_basis` `none` or `unverifiable` and `-` in the `pr_*` fields. The record does not carry the receipt's id:
+the receipt names its record by digest, and `policy load` finds the receipt through that. (Until the redaction
+core learned ULIDs, a prefixed ULID did not survive the seam: measured against its entropy rule, a 26-character
+base32 id behind a prefix read above the threshold. The core is re-vendored here at telos `f8f20f22c91a`, whose
+`is_ulid` exempts the typed ids, and `caretaker-redact`'s test pins that a `chg_` and a `polrec_` line survive.)
 
 ## The digest chain
 
@@ -240,11 +275,13 @@ at its successor, and `policy load` refuses the whole stream (`chain-broken`) ra
 ## The read API
 
 `caretakerctl policy load --digest sha256:… --keys-dir D` is what T4's hook calls. It returns the **parsed
-document in force under that digest** as JSON (the schema's own field names), plus the proof: the receipt id, the
-record digest, the key that signed, the time it was applied. It refuses, naming the cause, when nothing is in
+document in force under that digest** as JSON (the schema's own field names), plus the proof: the record digest,
+the key that signed, the time it was applied. `receipt_id` is **advisory**: it comes from an unsigned, optional
+file and is `null` when the receipt is gone; it is no part of what makes the document trusted. It refuses, naming the cause, when nothing is in
 force under the digest (`not-applied`), when the record is unsigned, under an unknown key or badly signed, when
-the chain is broken, when the applied copy is missing, and when the copy is not the signed bytes: the first
-differing byte is named, with the signed byte and the found byte.
+the chain is broken, when the applied copy is missing, and when a copy is not the signed bytes: the first
+differing byte is named, with the signed byte and the found byte. The signed copy is checked the same way: when
+it exists it must still hash to the record's digest (the review's N7).
 
 ## Where the code lives, and why
 
@@ -252,7 +289,7 @@ differing byte is named, with the signed byte and the found byte.
 |---|---|---|
 | the schema: the document, the strict parse, the content digest, the receipt | `caretaker-domain::harness_policy` | "All persistence shapes are first declared in `caretaker-domain`": the artefact is committed and the receipt lands under `.caretaker/`. It is the lowest layer that can hold a shape, and it adds one dependency, `toml` |
 | the signed record | `caretaker-evidence::EvidenceEvent::PolicyApply` | the evidence crate owns the event kinds; it is below the domain |
-| the engine: check, the review proof, sign, apply, show, load | `caretaker-harness-policy` (new) | its only workspace dependencies are those two. `caretaker-evidence` cannot see the shapes; `caretaker-domain` declares shapes and runs no process; `caretaker-policy` is four layers up and is the merge policy |
+| the engine: check, the review proof (`review.rs` over `forge.rs`), sign, apply, show, load | `caretaker-harness-policy` (new) | its only workspace dependencies are those two. `caretaker-evidence` cannot see the shapes; `caretaker-domain` declares shapes and runs no process; `caretaker-policy` is four layers up and is the merge policy |
 | the commands | `caretakerctl/src/policy_cmd.rs` | "that file holds no policy": each subcommand is a call into the engine |
 
 The existing `caretaker-policy::PolicyBundle` loader was not used: it is lenient (unknown keys are ignored), it is
@@ -265,7 +302,9 @@ A reader that only loads an applied artefact never re-compiles a pattern and can
 
 ## Limits
 
-* The review proof is git's record, not the forge's (above).
+* The review proof is the forge's answer, and its limits are stated with it: a rebase-and-merge is not recognised,
+  a stale approval counts unless the ruleset dismisses stale approvals, any login other than the author may
+  approve, and the host that signs needs `gh` with a token that may read the repository's pull requests.
 * The local stream under `.caretaker/` is a repository's own copy; publishing it to the daemon's evidence sink is
   not done here, and neither is a registry of key ids beyond a directory of PEM files.
 * The artefact is not yet read by anything: the compiled-in tables in `telos-hook` are still what enforces.

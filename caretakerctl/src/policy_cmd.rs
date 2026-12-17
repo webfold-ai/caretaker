@@ -66,17 +66,21 @@ pub enum HarnessPolicyCmd {
         #[command(flatten)]
         artefact: ArtefactArgs,
     },
-    /// Sign a reviewed artefact into the evidence stream with a stable key. A change no pull request or
-    /// merge request is behind is refused, and the refusal is recorded (exit 2).
+    /// Sign a reviewed artefact into the evidence stream with a stable key. Reviewed means GitHub (through
+    /// `gh api`, from the repository's `origin`) shows the commit as the merge commit of a MERGED pull request,
+    /// approved by a login other than its author, whose head holds the artefact's blob; the basis goes into
+    /// the signed record. Anything else is refused and recorded (exit 2): a direct push, a subject that
+    /// merely claims `(#N)`, a local merge, an unapproved pull request (`unreviewed-change`), or a forge that
+    /// cannot be asked - no origin, not GitHub, `gh` failing, a token without the scope (`review-unverifiable`).
     Sign {
         #[command(flatten)]
         artefact: ArtefactArgs,
         #[command(flatten)]
         signer: SignerArgs,
     },
-    /// Apply a signed, reviewed artefact and write the receipt. An unreviewed change, a record nobody signed
-    /// or signed under an untrusted key, and bytes that are not the signed bytes are each refused and recorded
-    /// (exit 2).
+    /// Apply a signed, reviewed artefact and write the receipt. The same forge proof as `sign`, re-asked; a
+    /// record nobody signed or signed under an untrusted key, and bytes that are not the signed bytes are each
+    /// refused and recorded (exit 2).
     Apply {
         #[command(flatten)]
         artefact: ArtefactArgs,
@@ -189,7 +193,8 @@ fn harness(cmd: HarnessPolicyCmd) -> Result<()> {
         HarnessPolicyCmd::Sign { artefact, signer } => {
             let paths = paths(artefact);
             let named = load_signer(&signer)?;
-            finish(engine::sign(&paths, &named.actor, &named.signer)?)
+            let forge = engine::forge_for(&paths.repo);
+            finish(engine::sign(&paths, &named.actor, &named.signer, forge.as_ref())?)
         }
         HarnessPolicyCmd::Apply {
             artefact,
@@ -199,7 +204,14 @@ fn harness(cmd: HarnessPolicyCmd) -> Result<()> {
             let paths = paths(artefact);
             let named = load_signer(&signer)?;
             let trusted = load_keys(&keys)?;
-            finish(engine::apply(&paths, &named.actor, &named.signer, &trusted)?)
+            let forge = engine::forge_for(&paths.repo);
+            finish(engine::apply(
+                &paths,
+                &named.actor,
+                &named.signer,
+                &trusted,
+                forge.as_ref(),
+            )?)
         }
         HarnessPolicyCmd::Show {
             artefact,

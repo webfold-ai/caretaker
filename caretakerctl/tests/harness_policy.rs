@@ -15,23 +15,27 @@ use caretaker_harness_policy::record::well_formed_digest;
 #[path = "../../caretaker-harness-policy/tests/common/fixture.rs"]
 mod fixture;
 
-use fixture::Fixture;
+use fixture::{Fixture, StandInGh};
 
 /// 64 hex characters: 31 `ab` pairs and a distinguishing `01`.
 fn seed(pair: &str) -> String {
     format!("{}{pair}", "ab".repeat(31))
 }
 
-/// A fixture repository plus the files the CLI needs: a 0600 seed file and a directory of trusted PEMs,
+/// A fixture repository (with a GitHub origin) plus the files the CLI needs: a stand-in `gh` on `PATH`
+/// (the binary asks the forge on every sign and apply), a 0600 seed file and a directory of trusted PEMs,
 /// written by the binary's own `evidence pubkey`.
 struct Cli {
     fx: Fixture,
+    gh: StandInGh,
     seed_file: PathBuf,
     keys_dir: PathBuf,
 }
 
 fn cli() -> Cli {
     let fx = Fixture::new();
+    fx.add_github_origin();
+    let gh = StandInGh::install(fx.root());
     let seed_file = fx.root().join("policy-signing.seed");
     std::fs::write(&seed_file, format!("{}\n", seed("01"))).unwrap();
     std::fs::set_permissions(&seed_file, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -50,6 +54,7 @@ fn cli() -> Cli {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     Cli {
         fx,
+        gh,
         seed_file,
         keys_dir,
     }
@@ -96,7 +101,21 @@ impl Cli {
         let mut full = vec!["policy"];
         full.extend_from_slice(args);
         full.extend_from_slice(&["--repo", self.fx.root().to_str().unwrap()]);
-        ctl(&full, self.fx.root())
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_caretakerctl"));
+        cmd.args(&full).current_dir(self.fx.root());
+        for (k, v) in self.gh.env() {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    }
+
+    /// The forge's answer for a reviewed change: pull request `n` merged at the fixture's HEAD, its head
+    /// holding the artefact's blob, approved by `reviewer-one` (review 11).
+    fn reviewed(&self, n: u32) {
+        self.gh.merged_pull(self.fx.root(), n, "someone");
+        self.gh.artefact_file(self.fx.root(), None);
+        self.gh
+            .reviews(r#"[{"id":11,"state":"APPROVED","user":{"login":"reviewer-one"},"commit_id":"x"}]"#);
     }
 
     fn sign(&self) -> Output {
@@ -152,6 +171,7 @@ fn policy_check_passes_on_the_committed_artefact_and_refuses_a_broken_one() {
 fn the_round_trip_through_the_real_binary() {
     let mut c = cli();
     c.fx.pr_merge(1);
+    c.reviewed(1);
     let out = c.policy(&["check"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let out = c.sign();
@@ -242,6 +262,7 @@ fn an_unreviewed_change_is_refused_and_the_refusal_is_recorded() {
 fn an_unsigned_record_is_refused_at_apply() {
     let mut c = cli();
     c.fx.pr_merge(1);
+    c.reviewed(1);
     let out = c.apply();
     assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
     assert_eq!(json(&out)["reason"], "unsigned-record");
@@ -267,6 +288,7 @@ fn an_unsigned_record_is_refused_at_apply() {
 fn a_tampered_copy_is_named_by_byte_at_read_back() {
     let mut c = cli();
     c.fx.pr_merge(1);
+    c.reviewed(1);
     assert!(c.sign().status.success());
     let applied = json(&c.apply());
     assert_eq!(applied["outcome"], "applied", "{applied}");
@@ -332,6 +354,7 @@ fn a_digest_never_applied_and_a_missing_key_file_are_refused_by_name() {
         "a malformed digest is an argument error"
     );
     c.fx.pr_merge(1);
+    c.reviewed(1);
     let out = c.policy(&[
         "apply",
         "--principal",
