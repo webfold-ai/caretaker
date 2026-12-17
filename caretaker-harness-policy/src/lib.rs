@@ -1,0 +1,88 @@
+//! The change path of the harness policy artefact (Operately task
+//! `t3-the-floors-as-a-signed-CXSgyBzUNtqOEHKaImCk7F`, project "Harness policy by deployment", M1).
+//!
+//! The artefact is `policy/harness-policy.toml`; its schema is [`caretaker_domain::harness_policy`]. This crate
+//! is everything around it:
+//!
+//! | stage | function | what it leaves behind |
+//! |---|---|---|
+//! | check | [`check::check`] | a report: the strict parse, the R-X marker, the referential checks, the pattern compiles |
+//! | review | [`review::review_proof`] | the proof that the last commit touching the artefact is a forge merge |
+//! | sign | [`sign`] | a signed `policy_apply` record in the evidence stream, a content-addressed signed copy, a receipt |
+//! | apply | [`apply`] | a second signed record, a content-addressed applied copy (what T4 reads), a receipt |
+//! | read back | [`show`], [`load`] | the verified digest chain, and the parsed document for a digest |
+//!
+//! A refusal is a recorded outcome, not an error: [`sign`] and [`apply`] return a [`PolicyReceipt`] whose
+//! `outcome` is `Refused`, carry the reason code, and have already appended a signed `refused` record to the
+//! stream. An error means the path could not run (no artefact, no git, no key, an unreadable stream).
+//!
+//! Where this crate sits and why: it depends on `caretaker-domain` (the shapes) and `caretaker-evidence` (the
+//! signer and the stream verifier) and on nothing else in the workspace. `caretaker-evidence` is below the
+//! domain and cannot see the shapes; `caretaker-domain` declares shapes and runs no process; `caretaker-policy`
+//! is four layers up and is the merge policy. Nothing lower can hold an engine that signs.
+//!
+//! **What the review proof is, and is not.** It reads git: a merge commit, a subject that ends in a
+//! pull-request number (`(#N)`, the squash or rebase-merge form), or a body carrying a merge-request
+//! reference. A hand-written subject can claim all three. The forge's branch protection is the server-side
+//! control; a forge confirmation of the merge is not done here.
+
+#![forbid(unsafe_code)]
+#![warn(missing_debug_implementations)]
+
+// The shared test fixture names this crate from outside, the way the integration test does.
+#[cfg(test)]
+extern crate self as caretaker_harness_policy;
+
+pub mod apply;
+pub mod check;
+pub mod git;
+pub mod record;
+pub mod review;
+pub mod store;
+pub mod verify;
+
+pub use apply::{apply, load, show, sign, LoadedPolicy, ShowReport};
+pub use check::{CheckReport, Finding};
+pub use store::PolicyPaths;
+pub use verify::{ChainLink, ChainReport, RecordVerdict, Tamper};
+
+/// The trusted signing keys: the evidence crate's verifier over a directory of PEM files whose stem is the
+/// key id (what `caretakerctl evidence pubkey --keys-dir` writes and `evidence verify` trusts).
+pub type TrustedKeys = caretaker_evidence::verify::Verifier;
+
+/// Why a policy command could not run. A refusal is not this: see the module doc.
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("io on {path}: {error}")]
+    Io { path: String, error: std::io::Error },
+
+    #[error("git {args} in {repo}: {message}")]
+    Git {
+        repo: String,
+        args: String,
+        message: String,
+    },
+
+    #[error("not a git repository: {0}")]
+    NotARepository(String),
+
+    #[error(transparent)]
+    Policy(#[from] caretaker_domain::harness_policy::HarnessPolicyError),
+
+    #[error("evidence: {0}")]
+    Evidence(#[from] caretaker_evidence::EvidenceError),
+
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("policy receipt {id} was not found under {dir}")]
+    ReceiptNotFound { id: String, dir: String },
+
+    /// `policy load` refused: nothing applied, an unsigned or untrusted record, or a tampered copy. The
+    /// detail names the record line, the key or the byte.
+    #[error("REFUSED: {reason}: {detail}")]
+    Refused { reason: String, detail: String },
+}
+
+/// The conventional exit code of a recorded refusal.
+pub const REFUSED_EXIT: i32 = 2;

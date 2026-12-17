@@ -1,0 +1,273 @@
+# The harness policy artefact: the schema, the change path, the receipt, the read API
+
+Operately task `t3-the-floors-as-a-signed-CXSgyBzUNtqOEHKaImCk7F` (project "Harness policy by deployment", milestone M1).
+The design is telos's: [`floors-as-data.md`](https://github.com/webfold-ai/telos/blob/main/docs/harness-policy/floors-as-data.md)
+is the inventory of every owner-floor rule (29 rows, each with a proposed verdict) and
+[`target-architecture.md`](https://github.com/webfold-ai/telos/blob/main/docs/harness-policy/target-architecture.md)
+places each one. This page is what caretaker adds for them: **the floors as one reviewed, signed, versioned
+document**, the path a change to it takes, and the receipt that path leaves.
+
+Nothing consumes the artefact yet. T4 (the hook reading the deployed artefact through `policy load`) is the next
+task; T5–T9 distribute, deploy and retire around it. What is here is the document, the change path, and the read API.
+
+## The artefact: `policy/harness-policy.toml`
+
+One declarative document, committed in this tree, carrying the **data** of every row the inventory marks KEEP or
+MOVE, plus the rule texts an agent reads:
+
+| section | the inventory row | measured at (telos `f33c9ee9`) |
+|---|---|---|
+| `[[floors]]` | the 29 rows: id, verdict, the secondary move, the section holding the row's data, the task that carries the rest | `floors-as-data.md` |
+| `[[rules]]` | R-A … R-V (the fifteen `RULES` rows) and R-W, as text | `telos-harness/src/owner_floor.rs:47-62`, `docs/OWNER-FLOORS.md` |
+| `[model_pools]` | R-M: the pools (provider, state, until, reset, lanes, reason), the models, the absolute bans | `telos-harness/policy/pools.toml` (v3), `owner_floor.rs:2062-2128`, `:3165` |
+| `[limits]` | R-E: the three required flags, the build cpuunits, the cgroup default weight | `owner_floor.rs:787-808` |
+| `[placement]` | R-P: forbidden segments, the hostname rule, the guests, the deployment tree, the resolution order | `telos-harness/policy/placement.json`, `owner_floor.rs:1009-1393`, `:2129-2616` |
+| `[workstation]` | R-C: the recognition signals, every command list, the session cap, the remote-build record | `owner_floor.rs:100-318`, `:601-740`, `telos-harness/policy/remote-build-policy.json` |
+| `[machine_admission]` | R-H: the build host, the desktop guardrails, the build and run words | `telos-harness/src/floor_f7.rs:118-142`, `:601` |
+| `[exposure]` | the exposure scanner's nine shape classes and their vocabularies (a repository gate: T8) | `tools/owner-floors/exposure_scan.py:94-144` |
+| `[bounded_loops]` | R-X: the loop phrases, the bound spellings, the verdict contract | `owner_floor.rs:5037-5459` |
+| `[destructive_commands]` | both halves: the ten command-position classes and the six raw patterns | `telos-harness/src/auth.rs:282-340`, the Pi adapter's `rules.ts:58-68` |
+| `[write_boundary]` | the machine floor (14 needles), the roots, the read-only heads, the lane rule, the task binding | `telos-harness/src/compile.rs:30-87`, `rules.ts:18-56`, `:70-86`, `:195-205` |
+| `[completion_claims]` | what a completion claim must carry, derived from the task's own definition of done | `rules.ts:124-193` |
+| `[refusal_tags]` | the tag each read floor's refusal carries, so refusal counts are per rule | `telos-harness/src/read_floor.rs:29-96` |
+
+**Why TOML.** The artefact quotes the loop phrases as data. The R-X floor exempts a file that quotes them only
+when it carries a standalone `max_rounds` line, and refuses to write one that does not. A JSON document cannot
+hold a line that starts with a key; a TOML document holds it as a real key, so `max_rounds` is the first field of
+the schema and [`policy check`](#the-change-path) proves the raw text still carries the marker. The precedent is
+the same shape as `.caretaker/release-targets.toml` and the registry guard ([`RELEASE.md`](RELEASE.md)): a
+declarative per-repo file, read by `caretakerctl`, refusing on a violation. What caretaker **signs** stays JSON:
+the evidence record and the receipt are JSON, as every evidence line is.
+
+**Two vocabularies, one schema.** The committed instance is `vocabulary = "documentation"`: RFC 5737 and RFC 2544
+addresses, invented bridges, VLANs, CT ids and names (the vocabulary of telos's `placement.json`, so the exposure
+scanner reads 0 on this tree). The owner's real tables are a `vocabulary = "private"` instance of the same schema,
+placed by the owner, and never enter a public tree. The desktop host names R-H judges by are owner data: the
+documentation instance lists none, so that refusal is inert in it.
+
+**Strict parsing.** Every table refuses unknown keys (`deny_unknown_fields`), an unknown enum variant, a duplicate
+key and a missing key. `schema` must be `caretaker/harness-policy` and `schema_version` must be the one version
+this build reads; another version is refused by name, never migrated on read. A `[[floors]]` row's `data` must
+name a section that exists; a section's `rule` a `[[rules]]` row that exists; its `floor` a `[[floors]]` row.
+
+**Three texts differ from telos's source, each on purpose.**
+
+* **R-M** describes the written-line shape it refuses instead of quoting it. Quoting it puts the shape on the line
+  (the inventory's recorded false positive on `owner_floor.rs`'s own text), and a rule text the floor refuses an
+  agent to write could not have been written through the governed path.
+* **R-H** says "the desktop the policy names" where the source names a machine: the name is data
+  (`machine_admission.desktop_hosts`), not text.
+* **R-W** is condensed from `OWNER-FLOORS.md`: main delivers no R-W text today (`constraints()` maps only `RULES`),
+  and the artefact is where delivery by the bundle (T6) will read it from.
+
+## The change path
+
+A change to the policy is a pull request to this file. Nothing else changes it.
+
+```text
+ 1  a pull request changes policy/harness-policy.toml
+ 2  caretakerctl policy check            the strict parse, the marker, the referential checks, the pattern compiles
+ 3  the pull request merges              a merge commit, a `(#N)` squash, or a `See merge request … !N` body
+ 4  caretakerctl policy sign             a stable key signs the record into the evidence stream
+ 5  caretakerctl policy apply            the signed record is verified, the bytes installed, the receipt written
+ 6  .caretaker/policy/receipts/<id>.json who, what, when, the digests, one step per stage
+ 7  caretakerctl policy show | load      the chain, verified; the document, by digest
+```
+
+```sh
+caretakerctl policy check  --repo .                                   # the pull-request stage; exit 1 on a finding
+caretakerctl policy sign   --repo . --principal service:policy-evaluator --signing-key-file ~/.config/caretaker/policy.seed
+caretakerctl policy apply  --repo . --principal service:policy-evaluator --signing-key-file ~/.config/caretaker/policy.seed --keys-dir ~/.config/caretaker/keys
+caretakerctl policy show   --repo . --receipt polrec_01J… --keys-dir ~/.config/caretaker/keys
+caretakerctl policy load   --repo . --digest sha256:… --keys-dir ~/.config/caretaker/keys
+```
+
+Exit codes: **0** the command did what it says; **2** it REFUSED (the refusal is recorded and printed); **1** it
+could not run (a missing key, a malformed argument, an unreadable file). Stdout is the command's JSON; the log
+and the refusal's sentence go to stderr.
+
+### `policy check`
+
+Read-only; no signature, no repository state: the stage a pull request runs. It is the strict parse, then the
+R-X marker on the raw text, then every referential fact the document can contradict itself on:
+
+| finding code | fires when |
+|---|---|
+| `schema-invalid`, `marker-missing` | the document does not parse strictly; the raw text has no standalone `max_rounds` line |
+| `reference-unknown` | a `rule`, a `floor`, a `data` or a `carried_by` names nothing |
+| `id-shape`, `id-duplicate`, `list-empty` | a malformed, repeated or missing table entry |
+| `model-banned-allowed` | a model of an absolutely banned provider is `allowed`, or a banned provider's pool is not `banned` |
+| `until-not-rfc3339`, `net-not-cidr`, `vlan-conflict`, `net-forbidden-and-allowed` | a timestamp, a network or a VLAN that contradicts the table |
+| `tool-in-two-classes`, `number-not-positive`, `swap-max-not-zero` | a tool both built and clustered; a guardrail of zero; swap allowed |
+| `pattern-does-not-compile` | an exposure class, a destructive raw pattern or a claim pattern does not compile |
+| `pattern-not-compiled` | the `regex-checks` feature is compiled out: the compile cannot be established, so it is a finding, never a skip |
+| `phrase-not-lowercase`, `tag-not-bracketed`, `class-has-no-condition`, `root-not-absolute`, `root-forbidden-and-allowed`, `trigger-incomplete` | the smaller shape rules |
+
+The patterns are compiled with `fancy-regex`, because the exposure classes are Python `re` syntax with lookaround,
+which the `regex` crate cannot compile. The report names every check that ran (`checks`), so a pass never reads
+as one by omission.
+
+### The review proof
+
+`policy sign` and `policy apply` read git for the last commit that touched the artefact. It is reviewed when it is
+a **merge commit** (two or more parents), when its subject **ends in a pull-request number** (`(#N)`: the squash and
+rebase-merge form), or when its body carries a **merge-request reference** (`See merge request <project>!N`). An
+issue number (`fix #12`) is not a review. The working file must also be the bytes that commit holds: an edit after
+the merge is `uncommitted-change`.
+
+**The limit, stated.** This is an offline check of git's own record; a hand-written subject can claim all three
+forms. The forge's branch protection is the server-side control; a forge confirmation of the merge is not done
+here.
+
+### The signing key
+
+`policy sign` and `policy apply` require `--signing-key-file` (or `CARETAKERS_BUMP_SIGNING_KEY_FILE`): a file
+holding a 32-byte seed as 64 hex characters, mode 0400 or 0600, refused by name otherwise. There is **no
+throwaway fallback**: a policy record is signed by a stable key or not at all (the bump lane's ephemeral default
+does not apply here). Publish the public half with `caretakerctl evidence pubkey --signing-key-file F --keys-dir D`
+and pass `--keys-dir D` to `apply`, `show` and `load`: a record under a key the directory does not hold is
+`unknown-signing-key`.
+
+### The refusals, in the order they are asked
+
+| reason code | command | when | what is recorded |
+|---|---|---|---|
+| `schema-invalid` | sign, apply | the artefact does not parse strictly | a `refused` record, a receipt |
+| `check-failed` | sign, apply | `policy check` has a finding | a `refused` record, a receipt |
+| `unreviewed-change` | sign, apply | the last commit is a direct push, or no commit touches the file | a `refused` record, a receipt |
+| `uncommitted-change` | sign, apply | the working file is not the reviewed commit's bytes | a `refused` record, a receipt |
+| `unsigned-record` | apply | no `signed` record covers the artefact's path, or the record's signature is blank | a `refused` record, a receipt |
+| `unknown-signing-key` | apply | the record was signed under a key `--keys-dir` does not hold | a `refused` record, a receipt |
+| `bad-signature` | apply | the record's signature does not verify under its key | a `refused` record, a receipt |
+| `tampered-artefact` | apply | the bytes are not the bytes the `signed` record was about: the first differing byte is named | a `refused` record, a receipt |
+| `not-applied`, `unsigned-record`, `unknown-signing-key`, `bad-signature`, `chain-broken`, `copy-missing`, `tampered-artefact`, `schema-invalid` | load | nothing is in force under the digest, or what is cannot be verified | exit 2; the sentence names the line, the key or the byte |
+
+A refusal is an outcome, not an error: the command prints the receipt, appends a **signed** `refused` record to
+the stream, and installs nothing. The negative controls are tests, one per row: in
+`caretaker-harness-policy/src/apply.rs` (unit; CI's `--lib` run executes them) and through the real binary in
+`caretakerctl/tests/harness_policy.rs`.
+
+## What lands where
+
+```text
+policy/harness-policy.toml                  the artefact (committed; a change is a pull request)
+.caretaker/policy/evidence.jsonl            the signed policy records, one JSON line each (the evidence stream)
+.caretaker/policy/receipts/<receipt>.json   one receipt per `policy sign` / `policy apply`
+.caretaker/policy/signed/<sha256>.toml      the bytes each `signed` record was about
+.caretaker/policy/applied/<sha256>.toml     the bytes in force: what `policy load --digest` reads
+```
+
+`.caretaker/` is git-ignored in this workspace and is a repository's own evidence directory: nothing under it is
+committed, and nothing under it is trusted without a signature.
+
+## The receipt
+
+One JSON document per command, under `.caretaker/policy/receipts/<receipt id>.json` (`caretaker-domain`'s
+`PolicyReceipt`, `deny_unknown_fields`):
+
+```json
+{
+  "schema_version": 1,
+  "receipt_id": "polrec_01J…",
+  "outcome": "applied",
+  "reason": "ok",
+  "command": "apply",
+  "repository": "https://github.com/webfold-ai/caretaker.git",
+  "policy_path": "policy/harness-policy.toml",
+  "policy_digest": "sha256:…",
+  "diff_digest": "sha256:…",
+  "review": { "commit": "…", "parents": 2, "subject": "Merge pull request #…", "basis": "merge_commit" },
+  "actor": { "Service": "policy-evaluator" },
+  "signing_key_id": "ed25519:…",
+  "record": "{\"kind\":\"policy_apply\",…}",
+  "record_digest": "sha256:…",
+  "previous_policy_digest": "sha256:…",
+  "previous_record_digest": "sha256:…",
+  "recorded_at": "2026-12-17T21:00:00Z",
+  "steps": [
+    { "stage": "read",    "status": "ok", "digest": "sha256:…", "detail": "… bytes" },
+    { "stage": "schema",  "status": "ok", "digest": "sha256:…", "detail": "schema_version 1" },
+    { "stage": "check",   "status": "ok", "digest": "sha256:…", "detail": "… checks ran" },
+    { "stage": "review",  "status": "ok", "digest": "sha256:…", "detail": "MergeCommit, commit …" },
+    { "stage": "diff",    "status": "ok", "digest": "sha256:…", "detail": "the reviewed change's diff" },
+    { "stage": "record",  "status": "ok", "digest": "sha256:…", "detail": "line …: the signed record …" },
+    { "stage": "tamper",  "status": "ok", "digest": "sha256:…", "detail": "the bytes are the signed bytes" },
+    { "stage": "apply",   "status": "ok", "digest": "sha256:…", "detail": ".caretaker/policy/applied/….toml" },
+    { "stage": "record",  "status": "ok", "digest": "sha256:…", "detail": "applied ok: …" }
+  ]
+}
+```
+
+* **who**: `actor` (a service principal or the operator) and `signing_key_id` (the key that signed; the proof).
+* **what**: `policy_digest`, SHA-256 of the artefact's exact bytes; `diff_digest`, SHA-256 of the reviewed change's
+  diff (`git diff <merge>^1 <merge> -- <file>`).
+* **when**: `recorded_at`.
+* **one step per stage**: `steps`, each with a status and the digest the stage produced. A refusal is a receipt
+  whose `outcome` is `refused`: the step that refused says `refused`, and the rest are absent.
+* `record` is the signed evidence line exactly as it was appended, and `record_digest` the SHA-256 of its bytes.
+
+## The evidence record
+
+The record is an `EvidenceEvent` of a new kind, `policy_apply` (`caretaker-evidence`, §3.15; adding a variant is
+backwards-compatible). It is signed by `Signer::sign`, the same path every other evidence line takes (the redaction
+seam included), and the stream line is byte for byte what `JsonlFileSink` writes, so `caretakerctl evidence verify`
+reads a policy stream. It carries the actor, the repository (an origin URL or `-`; never a credential), the commit
+the review judged, the two digests, the receipt id, and the two links of the chain:
+
+```json
+{"kind":"policy_apply","ts":"…","outcome":"applied","reason":"ok","detail":"…","command":"apply",
+ "actor":"service:policy-evaluator","repository":"…","commit":"…","policy_path":"policy/harness-policy.toml",
+ "policy_digest":"sha256:…","diff_digest":"sha256:…",
+ "previous_policy_digest":"sha256:…","previous_record_digest":"sha256:…",
+ "signing_key_id":"ed25519:…","signature":"…"}
+```
+
+`outcome` is `signed`, `applied` or `refused`; `reason` is one of the codes above. The record does not carry the
+receipt's id: the receipt names its record by digest, and `policy load` finds the receipt through that. (A
+prefixed ULID does not survive the redaction seam: measured against the core's entropy rule, a 26-character
+base32 id behind a prefix reads above the threshold and is replaced. That is true of every ULID id in every
+signed evidence line today, and is the redaction core's to fix, in telos.)
+
+## The digest chain
+
+Each record names its predecessor twice: `previous_record_digest` is the SHA-256 of the previous line in the
+stream (`-` at genesis), and `previous_policy_digest` is the policy digest of the previous **applied** record
+(`-` for the first). `policy show --receipt <id>` prints the whole chain up to the receipt and verifies every
+link: each line's signature against the trusted keys, each record's link to its predecessor, each applied
+record's link to the policy applied before it. A line removed, reordered or edited after signing breaks the chain
+at its successor, and `policy load` refuses the whole stream (`chain-broken`) rather than serve from it.
+
+## The read API
+
+`caretakerctl policy load --digest sha256:… --keys-dir D` is what T4's hook calls. It returns the **parsed
+document in force under that digest** as JSON (the schema's own field names), plus the proof: the receipt id, the
+record digest, the key that signed, the time it was applied. It refuses, naming the cause, when nothing is in
+force under the digest (`not-applied`), when the record is unsigned, under an unknown key or badly signed, when
+the chain is broken, when the applied copy is missing, and when the copy is not the signed bytes: the first
+differing byte is named, with the signed byte and the found byte.
+
+## Where the code lives, and why
+
+| what | where | the layering rule it follows |
+|---|---|---|
+| the schema: the document, the strict parse, the content digest, the receipt | `caretaker-domain::harness_policy` | "All persistence shapes are first declared in `caretaker-domain`": the artefact is committed and the receipt lands under `.caretaker/`. It is the lowest layer that can hold a shape, and it adds one dependency, `toml` |
+| the signed record | `caretaker-evidence::EvidenceEvent::PolicyApply` | the evidence crate owns the event kinds; it is below the domain |
+| the engine: check, the review proof, sign, apply, show, load | `caretaker-harness-policy` (new) | its only workspace dependencies are those two. `caretaker-evidence` cannot see the shapes; `caretaker-domain` declares shapes and runs no process; `caretaker-policy` is four layers up and is the merge policy |
+| the commands | `caretakerctl/src/policy_cmd.rs` | "that file holds no policy": each subcommand is a call into the engine |
+
+The existing `caretaker-policy::PolicyBundle` loader was not used: it is lenient (unknown keys are ignored), it is
+TOML layers deep-merged into a digest over the merged data rather than over the artefact's bytes, and it is the
+merge policy. The harness artefact needs strict parsing and a digest of the exact bytes, because one byte changed
+after signing has to be a different digest.
+
+`caretaker-harness-policy` has one feature, `regex-checks` (default on): the pattern compile of `policy check`.
+A reader that only loads an applied artefact never re-compiles a pattern and can build without it.
+
+## Limits
+
+* The review proof is git's record, not the forge's (above).
+* The local stream under `.caretaker/` is a repository's own copy; publishing it to the daemon's evidence sink is
+  not done here, and neither is a registry of key ids beyond a directory of PEM files.
+* The artefact is not yet read by anything: the compiled-in tables in `telos-hook` are still what enforces.
+* `policy check` is a command, not a `verify --profile` gate; adding it to a profile is a one-line follow-up once
+  a consumer wants the gate in CI.

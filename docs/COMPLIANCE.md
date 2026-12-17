@@ -460,6 +460,36 @@ credential or any text the forge returned.
 }
 ```
 
+### 3.15 Harness-policy records (`policy_apply`)
+
+Source: `caretakerctl policy sign | apply` ([policy.md](policy.md); Operately T3). One event each time a reviewed
+harness policy artefact is signed into the evidence stream or applied, and one per **recorded refusal** (an
+unreviewed change, an unsigned or untrusted record, bytes that are not the signed bytes). It carries the actor
+(`service:<principal>` or `human_<handle>`), the repository's origin (or `-`), the commit the review check
+judged, the artefact's content digest, the reviewed change's diff digest, the outcome (`signed`, `applied`,
+`refused`), a **fixed reason code**, and the two links of the digest chain (`previous_record_digest`,
+`previous_policy_digest`). It never carries a credential. The stream line is the same bytes `JsonlFileSink`
+writes, so `caretakerctl evidence verify` reads a policy stream.
+
+```jsonc
+{
+  "kind": "policy_apply",
+  "ts": "2026-12-17T21:00:00Z",
+  "outcome": "applied",
+  "reason": "ok",
+  "detail": "the signed, reviewed artefact is applied",
+  "command": "apply",
+  "actor": "service:policy-evaluator",
+  "repository": "https://github.com/webfold-ai/caretaker.git",
+  "commit": "01944d7c1d2e3f405162738495061728394a5b6c",
+  "policy_path": "policy/harness-policy.toml",
+  "policy_digest": "sha256:…",
+  "diff_digest": "sha256:…",
+  "previous_policy_digest": "-",
+  "previous_record_digest": "sha256:…"
+}
+```
+
 ## 4. Access-control matrix (the heart of the spec)
 
 Every control framework asks "who can do what". Here is the canonical

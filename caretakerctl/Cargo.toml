@@ -26,6 +26,7 @@ caretaker-merge = { path = "../caretaker-merge" }
 caretaker-datasource = { path = "../caretaker-datasource" }
 caretaker-ml = { path = "../caretaker-ml" }
 caretaker-policy = { path = "../caretaker-policy" }
+caretaker-harness-policy = { path = "../caretaker-harness-policy" }
 
 clap = { workspace = true }
 tokio = { workspace = true }

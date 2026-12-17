@@ -84,6 +84,7 @@ typed_id!(BaselineId, "bsl_");
 typed_id!(SnapshotId, "snap_");
 typed_id!(QaRunId, "qarun_");
 typed_id!(QaFindingId, "qafind_");
+typed_id!(PolicyReceiptId, "polrec_");
 
 macro_rules! stable_key_id {
     ($name:ident, $prefix:literal) => {

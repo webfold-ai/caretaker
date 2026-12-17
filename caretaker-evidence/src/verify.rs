@@ -54,6 +54,8 @@ pub enum VerifyError {
     UnknownSigningKey { line_no: u64, key_id: String },
     /// The event's signature did not verify against the matching key.
     BadSignature { line_no: u64, key_id: String },
+    /// The event carries no key id or no signature: it was never signed.
+    Unsigned { line_no: u64, key_id: String },
 }
 
 impl std::fmt::Display for VerifyError {
@@ -67,6 +69,9 @@ impl std::fmt::Display for VerifyError {
             }
             VerifyError::BadSignature { line_no, key_id } => {
                 write!(f, "line {line_no}: signature did not verify under key {key_id:?}")
+            }
+            VerifyError::Unsigned { line_no, key_id } => {
+                write!(f, "line {line_no}: not signed (key id {key_id:?}, no signature)")
             }
         }
     }
@@ -111,6 +116,33 @@ impl Verifier {
             }
         }
         Ok(out)
+    }
+
+    /// Verify one signed event against the trusted keys. `line_no` is carried into the error so a caller
+    /// holding a single record (the harness-policy chain verifies records one at a time) can still name it.
+    pub fn verify_one(&self, line_no: u64, signed: &SignedEvidence) -> Result<(), VerifyError> {
+        if signed.signing_key_id.is_empty() || signed.signature.is_empty() {
+            return Err(VerifyError::Unsigned {
+                line_no,
+                key_id: signed.signing_key_id.clone(),
+            });
+        }
+        let Some(pk) = self.pubkeys.get(&signed.signing_key_id) else {
+            return Err(VerifyError::UnknownSigningKey {
+                line_no,
+                key_id: signed.signing_key_id.clone(),
+            });
+        };
+        Signer::verify(signed, &pk.raw).map_err(|e| match e {
+            EvidenceError::SignatureMismatch => VerifyError::BadSignature {
+                line_no,
+                key_id: signed.signing_key_id.clone(),
+            },
+            other => VerifyError::Parse {
+                line_no,
+                raw: format!("internal verify error: {other}"),
+            },
+        })
     }
 
     /// Verify a JSONL audit log on disk. Each line must be a
@@ -158,32 +190,14 @@ impl Verifier {
                 }
             };
 
-            // Resolve the trusted public key.
-            let Some(pk) = self.pubkeys.get(&signed.signing_key_id) else {
-                report.errors.push(VerifyError::UnknownSigningKey {
-                    line_no,
-                    key_id: signed.signing_key_id.clone(),
-                });
-                report.lines_inspected += 1;
-                continue;
-            };
-            seen_key_ids.insert(signed.signing_key_id.clone());
-
-            // Cryptographic signature check.
-            if let Err(e) = Signer::verify(&signed, &pk.raw) {
-                report.errors.push(match e {
-                    EvidenceError::SignatureMismatch => VerifyError::BadSignature {
-                        line_no,
-                        key_id: signed.signing_key_id.clone(),
-                    },
-                    other => VerifyError::Parse {
-                        line_no,
-                        raw: format!("internal verify error: {other}"),
-                    },
-                });
+            // The trusted key and the signature, one verdict: an unsigned line, an unknown key and a bad
+            // signature are each named.
+            if let Err(e) = self.verify_one(line_no, &signed) {
+                report.errors.push(e);
                 report.lines_inspected += 1;
                 continue;
             }
+            seen_key_ids.insert(signed.signing_key_id.clone());
 
             report.lines_verified += 1;
             report.lines_inspected += 1;
@@ -344,6 +358,23 @@ mod tests {
         let verifier = Verifier::new(Vec::new());
         let report = verifier.verify_stream(std::io::Cursor::new(buf));
         assert!(matches!(report.errors.first(), Some(VerifyError::Parse { .. })));
+    }
+
+    #[test]
+    fn an_unsigned_line_is_named_unsigned_not_unknown_key() {
+        let (signer, pk) = fresh_keypair();
+        let mut signed = signer.sign(&event_for_test());
+        signed.signature = String::new();
+        let verifier = Verifier::new(vec![pk]);
+        assert!(matches!(
+            verifier.verify_one(3, &signed),
+            Err(VerifyError::Unsigned { line_no: 3, .. })
+        ));
+        let buf = serde_json::to_vec(&signed).unwrap();
+        assert!(matches!(
+            verifier.verify_stream(std::io::Cursor::new(buf)).errors.first(),
+            Some(VerifyError::Unsigned { .. })
+        ));
     }
 
     #[test]

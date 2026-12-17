@@ -1,0 +1,325 @@
+//! `caretakerctl policy`: the embedded merge-policy bundle (`validate`, `digest`) and the harness policy
+//! artefact's change path (`check`, `sign`, `apply`, `show`, `load`; docs/policy.md).
+//!
+//! This file holds no policy: each subcommand is a call into `caretaker-harness-policy`, and the two older
+//! ones into the embedded bundle loader. Exit codes: 0 when the command did what it says; 2 when it REFUSED
+//! (a recorded refusal, a digest nothing is in force under, a copy that is not the signed bytes); 1 when it
+//! could not run (a missing key, a malformed argument, an unreadable file). A check with findings exits 1.
+//! Stdout carries the command's JSON; the log goes to stderr.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use caretaker_domain::harness_policy::{PolicyActor, PolicyReceipt, HARNESS_POLICY_PATH};
+use caretaker_domain::identifier::PolicyReceiptId;
+use caretaker_evidence::verify::Verifier;
+use caretaker_evidence::Signer;
+use caretaker_harness_policy::record::well_formed_digest;
+use caretaker_harness_policy::{self as engine, EngineError, PolicyPaths, REFUSED_EXIT};
+use clap::{Args, Subcommand};
+
+/// The environment variable both bump CLIs read for the signing key file; the policy commands read it too.
+pub const SIGNING_KEY_ENV: &str = "CARETAKERS_BUMP_SIGNING_KEY_FILE";
+
+/// The actor a policy record is named under when `--principal` is not given.
+pub const PRINCIPAL_ENV: &str = "CARETAKER_POLICY_PRINCIPAL";
+
+const KEYS_DIR_ENV: &str = "CARETAKERCTL_KEYS_DIR";
+
+/// Where the artefact is.
+#[derive(Debug, Args)]
+pub struct ArtefactArgs {
+    /// The repository holding the artefact.
+    #[arg(long, default_value = ".")]
+    pub repo: PathBuf,
+    /// The artefact, relative to the repository root.
+    #[arg(long, default_value = HARNESS_POLICY_PATH)]
+    pub file: PathBuf,
+}
+
+/// Who signs, and with which key.
+#[derive(Debug, Args)]
+pub struct SignerArgs {
+    /// Who the record names: `service:<principal>` or `human_<handle>`. The signature is the proof; this is the name.
+    #[arg(long, env = PRINCIPAL_ENV)]
+    pub principal: Option<String>,
+    /// File holding the stable signing seed (64 hex characters, mode 0400 or 0600). A policy record is never
+    /// signed by a throwaway key.
+    #[arg(long, env = SIGNING_KEY_ENV)]
+    pub signing_key_file: Option<PathBuf>,
+}
+
+/// The keys the records must verify under.
+#[derive(Debug, Args)]
+pub struct KeysArgs {
+    /// Directory of PEM-encoded public keys (`caretakerctl evidence pubkey --keys-dir` writes it).
+    #[arg(long, env = KEYS_DIR_ENV)]
+    pub keys_dir: Option<PathBuf>,
+}
+
+/// The harness policy artefact's change path.
+#[derive(Debug, Subcommand)]
+pub enum HarnessPolicyCmd {
+    /// Check the harness policy artefact against its schema and its own tables: the pull-request stage. No
+    /// signature, no repository state; exit 1 on a finding.
+    Check {
+        #[command(flatten)]
+        artefact: ArtefactArgs,
+    },
+    /// Sign a reviewed artefact into the evidence stream with a stable key. A change no pull request or
+    /// merge request is behind is refused, and the refusal is recorded (exit 2).
+    Sign {
+        #[command(flatten)]
+        artefact: ArtefactArgs,
+        #[command(flatten)]
+        signer: SignerArgs,
+    },
+    /// Apply a signed, reviewed artefact and write the receipt. An unreviewed change, a record nobody signed
+    /// or signed under an untrusted key, and bytes that are not the signed bytes are each refused and recorded
+    /// (exit 2).
+    Apply {
+        #[command(flatten)]
+        artefact: ArtefactArgs,
+        #[command(flatten)]
+        signer: SignerArgs,
+        #[command(flatten)]
+        keys: KeysArgs,
+    },
+    /// Print the digest chain a receipt sits in, every link verified, and the verdict on the receipt's own
+    /// record and copy. A tampered copy is named by byte (exit 2).
+    Show {
+        #[command(flatten)]
+        artefact: ArtefactArgs,
+        /// The receipt id (`polrec_…`).
+        #[arg(long)]
+        receipt: String,
+        #[command(flatten)]
+        keys: KeysArgs,
+    },
+    /// The read API: the parsed document in force under a content digest, printed as JSON. What the deployed
+    /// hook calls. Refuses (exit 2) a digest nothing is in force under, an unsigned or untrusted record, a
+    /// broken chain, and an altered copy.
+    Load {
+        #[command(flatten)]
+        artefact: ArtefactArgs,
+        /// `sha256:<64 hex>` of the artefact bytes.
+        #[arg(long)]
+        digest: String,
+        #[command(flatten)]
+        keys: KeysArgs,
+    },
+}
+
+struct NamedSigner {
+    actor: PolicyActor,
+    signer: Signer,
+}
+
+fn paths(artefact: ArtefactArgs) -> PolicyPaths {
+    let mut paths = PolicyPaths::new(artefact.repo);
+    if artefact.file.as_path() != Path::new(HARNESS_POLICY_PATH) {
+        paths = paths.with_policy_path(artefact.file);
+    }
+    paths
+}
+
+fn load_signer(args: &SignerArgs) -> Result<NamedSigner> {
+    let Some(principal) = &args.principal else {
+        bail!("--principal is required: `service:<principal>` or `human_<handle>`, or set {PRINCIPAL_ENV}");
+    };
+    let actor: PolicyActor = principal.parse().map_err(|_| {
+        anyhow::anyhow!("--principal must be `service:<principal>` or `human_<handle>`, got {principal:?}")
+    })?;
+    let Some(file) = &args.signing_key_file else {
+        bail!("--signing-key-file is required (or set {SIGNING_KEY_ENV}): a policy record is signed by a stable key, never a throwaway one");
+    };
+    let signer = Signer::from_seed_file(file)
+        .map_err(|e| anyhow::anyhow!("--signing-key-file {}: {e}", file.display()))?;
+    Ok(NamedSigner { actor, signer })
+}
+
+fn load_keys(args: &KeysArgs) -> Result<Verifier> {
+    let Some(dir) = &args.keys_dir else {
+        bail!("--keys-dir is required (or set {KEYS_DIR_ENV}): the directory of trusted PEM public keys");
+    };
+    let pubkeys = Verifier::load_pubkeys_from_dir(dir)
+        .with_context(|| format!("loading pubkeys from {}", dir.display()))?;
+    if pubkeys.is_empty() {
+        bail!(
+            "no PEM files found in {} (expected *.pem whose stem matches a signing_key_id)",
+            dir.display()
+        );
+    }
+    Ok(Verifier::new(pubkeys))
+}
+
+/// Print the receipt; a refusal is exit 2, after the receipt and the reason are on their streams.
+fn finish(receipt: PolicyReceipt) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(&receipt)?);
+    if receipt.refused() {
+        eprintln!(
+            "caretakerctl policy {} REFUSED: {}",
+            receipt.command, receipt.reason
+        );
+        std::process::exit(REFUSED_EXIT);
+    }
+    Ok(())
+}
+
+fn harness(cmd: HarnessPolicyCmd) -> Result<()> {
+    match cmd {
+        HarnessPolicyCmd::Check { artefact } => {
+            let paths = paths(artefact);
+            let file = paths.policy_file();
+            let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+            let report = engine::check::check(&String::from_utf8_lossy(&bytes), &paths.policy_label());
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if !report.ok {
+                for finding in &report.findings {
+                    eprintln!("  {finding}");
+                }
+                bail!(
+                    "{} check finding(s) in {}",
+                    report.findings.len(),
+                    paths.policy_label()
+                );
+            }
+            Ok(())
+        }
+        HarnessPolicyCmd::Sign { artefact, signer } => {
+            let paths = paths(artefact);
+            let named = load_signer(&signer)?;
+            finish(engine::sign(&paths, &named.actor, &named.signer)?)
+        }
+        HarnessPolicyCmd::Apply {
+            artefact,
+            signer,
+            keys,
+        } => {
+            let paths = paths(artefact);
+            let named = load_signer(&signer)?;
+            let trusted = load_keys(&keys)?;
+            finish(engine::apply(&paths, &named.actor, &named.signer, &trusted)?)
+        }
+        HarnessPolicyCmd::Show {
+            artefact,
+            receipt,
+            keys,
+        } => {
+            let paths = paths(artefact);
+            let id: PolicyReceiptId = receipt.parse().map_err(|_| {
+                anyhow::anyhow!("--receipt must be a receipt id (`polrec_…`), got {receipt:?}")
+            })?;
+            let trusted = load_keys(&keys)?;
+            let report = engine::show(&paths, &id, &trusted)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if !report.ok {
+                for defect in &report.defects {
+                    eprintln!("  {defect}");
+                }
+                eprintln!("caretakerctl policy show REFUSED: receipt {id} does not verify");
+                std::process::exit(REFUSED_EXIT);
+            }
+            Ok(())
+        }
+        HarnessPolicyCmd::Load {
+            artefact,
+            digest,
+            keys,
+        } => {
+            let paths = paths(artefact);
+            let digest = well_formed_digest(&digest)
+                .ok_or_else(|| anyhow::anyhow!("--digest must be `sha256:<64 hex>`, got {digest:?}"))?;
+            let trusted = load_keys(&keys)?;
+            match engine::load(&paths, &digest, &trusted) {
+                Ok(loaded) => {
+                    println!("{}", serde_json::to_string_pretty(&loaded)?);
+                    Ok(())
+                }
+                Err(EngineError::Refused { reason, detail }) => {
+                    eprintln!("caretakerctl policy load REFUSED: {reason}: {detail}");
+                    std::process::exit(REFUSED_EXIT);
+                }
+                Err(e) => Err(e.into()),
+            }
+        }
+    }
+}
+
+/// The embedded merge-policy bundle: what `validate` and `digest` report on.
+fn embedded(cmd: super::PolicyCmd) -> Result<()> {
+    use caretaker::policy::PolicyLoader;
+    let loader = PolicyLoader::with_defaults();
+    let bundle = loader.load_embedded().context("loading embedded policy bundle")?;
+    match cmd {
+        super::PolicyCmd::Validate => {
+            #[derive(serde::Serialize)]
+            struct PolicyValidateOutput {
+                digest: String,
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&PolicyValidateOutput {
+                    digest: bundle.digest.to_string()
+                })?
+            );
+        }
+        super::PolicyCmd::Digest => println!("{}", bundle.digest),
+        _ => unreachable!("the harness policy commands are dispatched before this"),
+    }
+    Ok(())
+}
+
+/// `caretakerctl policy …`: both halves of the command group.
+pub fn run(cmd: super::PolicyCmd) -> Result<()> {
+    match cmd {
+        policy @ (super::PolicyCmd::Validate | super::PolicyCmd::Digest) => embedded(policy),
+        super::PolicyCmd::Harness(harness_cmd) => harness(harness_cmd),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_artefact_at_the_default_path_keeps_the_default_paths() {
+        let a = ArtefactArgs {
+            repo: PathBuf::from("/r"),
+            file: PathBuf::from(HARNESS_POLICY_PATH),
+        };
+        assert_eq!(paths(a).policy_label(), HARNESS_POLICY_PATH);
+        let a = ArtefactArgs {
+            repo: PathBuf::from("/r"),
+            file: PathBuf::from("policy/other.toml"),
+        };
+        assert_eq!(paths(a).policy_file(), PathBuf::from("/r/policy/other.toml"));
+    }
+
+    #[test]
+    fn a_missing_key_or_keys_dir_is_an_argument_error_before_anything_is_read() {
+        let e = load_signer(&SignerArgs {
+            principal: Some("service:policy-evaluator".to_owned()),
+            signing_key_file: None,
+        })
+        .err()
+        .unwrap();
+        assert!(e.to_string().contains("--signing-key-file"), "{e}");
+        let e = load_signer(&SignerArgs {
+            principal: None,
+            signing_key_file: Some(PathBuf::from("x")),
+        })
+        .err()
+        .unwrap();
+        assert!(e.to_string().contains("--principal"), "{e}");
+        let e = load_keys(&KeysArgs { keys_dir: None }).err().unwrap();
+        assert!(e.to_string().contains("--keys-dir"), "{e}");
+        let dir = tempfile::tempdir().unwrap();
+        let e = load_keys(&KeysArgs {
+            keys_dir: Some(dir.path().to_path_buf()),
+        })
+        .err()
+        .unwrap();
+        assert!(e.to_string().contains("no PEM files"), "{e}");
+    }
+}

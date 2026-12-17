@@ -23,3 +23,7 @@ caretaker-evidence = { path = "../caretaker-evidence" }
 # The ONE composed redaction function (shared conduit core + terredactal),
 # re-exported by src/redact.rs.
 caretaker-redact = { path = "../caretaker-redact" }
+# The harness policy artefact (policy/harness-policy.toml) is TOML: R-X exempts a file that quotes the loop phrases
+# only when it carries a standalone `max_rounds` line, which TOML holds as a real key and JSON cannot. The schema
+# is a persistence shape, so it is declared here, in the lowest layer (AGENTS.md).
+toml = { workspace = true }
