@@ -20,6 +20,7 @@ use clap::{Args, ValueEnum};
 
 use caretaker_bump::{
     apply::{apply, ApplyRequest, RegistryGuardOptions},
+    crates::CrateReleaseOptions,
     history::commits_for_plan,
     image::ImageReleaseOptions,
     plan::{forced_bump_note, plan_bump},
@@ -213,6 +214,7 @@ pub fn bump(a: BumpArgs) -> Result<()> {
             build_command: a.image_build_command.as_deref(),
             slot_dir: None,
         },
+        crates: CrateReleaseOptions::default(),
     })
     .context("applying the bump")?;
     if a.json {
@@ -237,6 +239,9 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         }
         for image in &outcome.images {
             println!("image:           {image}");
+        }
+        for krate in &outcome.crates {
+            println!("crate:           {krate}");
         }
         println!("{}", outcome.evidence.describe());
     }

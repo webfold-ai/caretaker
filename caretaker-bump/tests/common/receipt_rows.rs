@@ -27,6 +27,7 @@ use std::sync::{Mutex, MutexGuard};
 use caretaker_bump::apply::{
     apply, ApplyOutcome, ApplyRequest, EvidenceOutcome, RegistryGuardOptions, SignerReceipt,
 };
+use caretaker_bump::crates::CrateReleaseOptions;
 use caretaker_bump::history::commits_for_plan;
 use caretaker_bump::image::ImageReleaseOptions;
 use caretaker_bump::plan::plan_bump;
@@ -107,6 +108,7 @@ fn run_apply(dir: &Path, key: Option<&Path>) -> ApplyOutcome {
         signing_key_file: key,
         registry: RegistryGuardOptions::default(),
         images: ImageReleaseOptions::default(),
+        crates: CrateReleaseOptions::default(),
     })
     .unwrap_or_else(|e| panic!("apply failed: {e}"))
 }

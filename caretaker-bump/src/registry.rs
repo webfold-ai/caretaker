@@ -87,16 +87,17 @@ pub enum RegistryKind {
     Private,
 }
 
-/// What a release target publishes: a Cargo artifact (the default) or an OCI image.
+/// What a release target publishes: a Cargo crate (the default) or an OCI image.
 ///
 /// The kind is not a new guard: an image target is read through the same registry adapters and is
 /// judged by the same rules (a published tag ahead of history refuses, an unreadable registry never
-/// passes). It adds what only an image has: a push credential slot and a pushed digest.
+/// passes). It adds what only an image has: a push credential slot and a pushed digest. A crate
+/// target adds what only a crate has: the `cargo publish` step at apply.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum TargetKind {
     #[default]
-    #[serde(rename = "cargo")]
-    Cargo,
+    #[serde(rename = "crate", alias = "cargo")]
+    Crate,
     #[serde(rename = "image")]
     Image,
 }
@@ -104,13 +105,17 @@ pub enum TargetKind {
 impl TargetKind {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Cargo => "cargo",
+            Self::Crate => "crate",
             Self::Image => "image",
         }
     }
 
     pub const fn is_image(self) -> bool {
         matches!(self, Self::Image)
+    }
+
+    pub const fn is_crate(self) -> bool {
+        matches!(self, Self::Crate)
     }
 }
 
@@ -120,10 +125,10 @@ impl fmt::Display for TargetKind {
     }
 }
 
-/// `skip_serializing_if` helper: a Cargo target keeps the exact TOML shape it had before `kind`
+/// `skip_serializing_if` helper: a crate target keeps the exact TOML shape it had before `kind`
 /// existed, so adding the field changes no existing repository's config round-trip.
-fn is_cargo_kind(kind: &TargetKind) -> bool {
-    matches!(kind, TargetKind::Cargo)
+fn is_crate_kind(kind: &TargetKind) -> bool {
+    matches!(kind, TargetKind::Crate)
 }
 
 impl RegistryKind {
@@ -172,8 +177,8 @@ impl fmt::Display for RegistryKind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseTarget {
-    /// Cargo artifact (the default) or OCI image.
-    #[serde(default, skip_serializing_if = "is_cargo_kind")]
+    /// Cargo crate (the default) or OCI image.
+    #[serde(default, skip_serializing_if = "is_crate_kind")]
     pub kind: TargetKind,
     pub registry: RegistryKind,
     pub repository: String,
@@ -194,7 +199,7 @@ pub struct ReleaseTarget {
 impl ReleaseTarget {
     pub fn new(registry: RegistryKind, repository: impl Into<String>) -> Self {
         Self {
-            kind: TargetKind::Cargo,
+            kind: TargetKind::Crate,
             registry,
             repository: repository.into(),
             tag_prefix: None,
@@ -211,7 +216,7 @@ impl ReleaseTarget {
         repository: impl Into<String>,
     ) -> Self {
         Self {
-            kind: TargetKind::Cargo,
+            kind: TargetKind::Crate,
             registry: RegistryKind::Private,
             repository: repository.into(),
             tag_prefix: None,
@@ -248,6 +253,11 @@ impl ReleaseTarget {
         self.kind.is_image()
     }
 
+    /// Whether this target publishes a Cargo crate.
+    pub const fn is_crate(&self) -> bool {
+        self.kind.is_crate()
+    }
+
     pub fn display_id(&self) -> String {
         let base = match (self.registry, self.registry_name.as_deref(), self.api) {
             (RegistryKind::Private, Some(name), Some(api)) => {
@@ -257,7 +267,7 @@ impl ReleaseTarget {
             _ => format!("{}/{}", self.registry, self.repository),
         };
         match self.kind {
-            TargetKind::Cargo => base,
+            TargetKind::Crate => base,
             TargetKind::Image => format!("image:{base}"),
         }
     }
@@ -1527,7 +1537,7 @@ pub fn private_registry_env_prefix(name: &str) -> String {
 }
 
 /// Upper-case environment form of a registry name (`freighter` -> `FREIGHTER`).
-fn registry_env_name(name: &str) -> String {
+pub fn registry_env_name(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() {
