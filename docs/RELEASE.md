@@ -152,6 +152,84 @@ A missing slot, a wrong mode, a foreign owner, a symlink or an empty file is a t
 no prompt and no anonymous fallback for a push. A tag that already exists at a different digest is
 refused (`TagImmutable`): an image tag is never moved.
 
+## Crate targets (the `cargo publish` step at apply)
+
+A target that publishes a Cargo crate carries `kind = "crate"` (the default; `kind = "cargo"` is
+accepted as the old spelling). On the private registry it needs `api = "cargo"` and a bare crate
+name in `repository`:
+
+```toml
+# wirefold .caretaker/release-targets.toml
+[[target]]
+kind = "crate"
+registry = "private"
+registry_name = "freighter"
+api = "cargo"
+repository = "wirefold_derive"
+
+[[target]]
+kind = "crate"
+registry = "private"
+registry_name = "freighter"
+api = "cargo"
+repository = "wirefold"
+```
+
+The order of the entries is the publish order: a dependency before its consumer.
+
+At `apply`, each private Cargo crate target is published with `cargo publish --registry <name>`
+**before** the release commit and git tag are made. The manifest is bumped to the release version
+before the publish (cargo packages what is on disk), and the publisher refuses a manifest whose
+version is not the release version before it runs cargo; the receipt's version is read from that
+manifest at publish time. The crate name, version and the sha256 of the packaged `.crate` are
+recorded in the release commit body (`crate <registry>/<name>@<version> sha256:...`) and in the
+signed `evidence.jsonl` receipt, exactly like image digests. If the publish fails, the manifest,
+lockfile, changelog and evidence are restored from the pre-write snapshot and no release commit or
+tag exists.
+
+**The uncommitted staged manifest (the chosen mechanism).** The staged manifest is uncommitted when
+cargo runs, and cargo's package dirty check refuses that. `apply` grants a **narrow, typed
+`--allow-dirty`** only when the dirty set is exactly the staged release manifest plus its expected
+`Cargo.lock` / `Cargo.toml.orig` companions; any other dirty path is refused with
+`UnexpectedDirty` before the publish. There is no blanket `--allow-dirty` and no `--allow-staged`.
+
+### The publish credential
+
+caretaker never reads the publish token. It requires cargo's credential provider to be configured
+and hands cargo the provider's name:
+
+| what | where |
+|---|---|
+| credential provider | `CARGO_REGISTRIES_<NAME>_CREDENTIAL_PROVIDER` (e.g. `CARGO_REGISTRIES_FREIGHTER_CREDENTIAL_PROVIDER`), set in the runner image |
+| registry index | `CARGO_REGISTRIES_<NAME>_INDEX`, from the same deployment configuration as `CARETAKERS_BUMP_REGISTRY_<NAME>_INDEX_URL` |
+
+The provider runs in the runner image and supplies the token to cargo at request time. The token is
+never in argv, a repository file, chat, or an environment value caretaker reads or prints. The
+`..._TOKEN_FILE` credential in the table above is the guard's **read** credential, a separate path
+from the publish provider.
+
+### Fail-closed refusals
+
+| condition | result |
+|---|---|
+| `CARGO_REGISTRIES_<NAME>_CREDENTIAL_PROVIDER` is unset or empty | typed `MissingCredentialProvider`, refused **before any build or publish**, nothing written |
+| the registry index is unset | typed `MissingIndex`, refused before any build or publish |
+| the registry already holds the version being released (exact) | typed `AlreadyPublished`, refused before any upload: a published version is never moved |
+| the registry holds a **higher** version | the unwaivable guard Rule (a) `registry-ahead-of-history`, refused before any upload (an unverified allowance never waives it) |
+| a dirty path other than the staged release manifest (`Cargo.toml`, `Cargo.lock`, `Cargo.toml.orig`) | typed `UnexpectedDirty`, refused before the publish - never a blanket `--allow-dirty` |
+| `cargo publish` fails | typed `PublishFailed`; since the publish runs before the commit, there is **no release commit and no tag** to unwind |
+
+A crate cannot be unpublished, so a failure after a successful publish (for example in the commit
+step) is reported as what it is; the receipt already names the published crate and digest.
+
+### Publish order for the first real publishes
+
+The first real publish is caretaker's `apply`, with **wirefold first** (`wirefold_derive`,
+`wirefold_facet`, `segment`, then `wirefold`), then the consumers. **apeiron is not published at
+v0.4.0** (it carries the item 631 regression): its first publish rides the **v0.4.1** apply from
+item 634, and consumers re-pin to v0.4.1 only after that tag exists. The lockstep rule (item 426)
+is otherwise unchanged: one source id per crate at every step, producer before consumer.
+
 ## Guard rules (fail-closed)
 
 Both `caretakers-bump plan` and `caretakers-bump apply` (and `caretakerctl bump`) compare the

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use caretaker_evidence::{emit, install_sink, reset_sink, EventSink, JsonlFileSink, Signer};
 
+use crate::crates::CrateReceipt;
 use crate::image::ImageDigest;
 
 /// What we put on the wire. `kind = "version_bump"` is a new
@@ -30,6 +31,10 @@ pub struct VersionBumpEvent {
     /// configured; the digest is what makes the published image identifiable later.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageDigest>,
+    /// Crates published for this release, each with its version and digest. Empty when no crate
+    /// target is configured; the digest is the packaged artefact's sha256.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crates: Vec<CrateReceipt>,
 }
 
 impl VersionBumpEvent {
@@ -45,6 +50,7 @@ impl VersionBumpEvent {
             runner: std::env::var("CARETAKER_EVIDENCE_RUNNER").unwrap_or_else(|_| "ci".to_owned()),
             registry_note: None,
             images: Vec::new(),
+            crates: Vec::new(),
         }
     }
 
@@ -57,6 +63,12 @@ impl VersionBumpEvent {
     #[must_use]
     pub fn with_images(mut self, images: Vec<ImageDigest>) -> Self {
         self.images = images;
+        self
+    }
+
+    #[must_use]
+    pub fn with_crates(mut self, crates: Vec<CrateReceipt>) -> Self {
+        self.crates = crates;
         self
     }
 }
@@ -83,6 +95,9 @@ pub fn bump_evidence_event(event: &VersionBumpEvent) -> caretaker_evidence::Evid
     };
     for image in &event.images {
         detail.push_str(&format!("; image {image}"));
+    }
+    for krate in &event.crates {
+        detail.push_str(&format!("; crate {krate}"));
     }
     let verdict = AuthorizerVerdictEvent::allow(
         &event.principal,

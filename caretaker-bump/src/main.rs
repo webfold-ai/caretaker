@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use caretaker_bump::apply::{apply, ApplyRequest, RegistryGuardOptions};
 use caretaker_bump::commit::ConventionalCommit;
+use caretaker_bump::crates::CrateReleaseOptions;
 use caretaker_bump::history::{git_log, latest_tag, release_range};
 use caretaker_bump::image::{ImageReleaseOptions, ImageTagRecovery};
 use caretaker_bump::plan::{forced_bump_note, plan_bump};
@@ -325,6 +326,7 @@ fn main() -> Result<()> {
                     build_command: image_build_command.as_deref(),
                     slot_dir: None,
                 },
+                crates: CrateReleaseOptions::default(),
             })?;
             println!(
                 "bumped {} {} → {} (tag {})",
@@ -335,6 +337,9 @@ fn main() -> Result<()> {
             }
             for image in &outcome.images {
                 println!("image:           {image}");
+            }
+            for krate in &outcome.crates {
+                println!("crate:           {krate}");
             }
             if let Some(note) = &outcome.changelog {
                 println!("{note}");

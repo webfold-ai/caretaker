@@ -42,6 +42,9 @@ use std::path::{Path, PathBuf};
 
 use crate::changelog;
 use crate::commit::ConventionalCommit;
+use crate::crates::{
+    refuse_already_published, release_crates, CrateReceipt, CrateReleaseError, CrateReleaseOptions,
+};
 use crate::evidence::{emit_bump, install_file_sink, VersionBumpEvent};
 use crate::image::{publish_image_tags, release_images, ImageDigest, ImageReleaseError, ImageReleaseOptions};
 use crate::plan::BumpPlan;
@@ -106,6 +109,8 @@ pub struct ApplyRequest<'a> {
     pub registry: RegistryGuardOptions<'a>,
     /// How `kind = "image"` targets are released (credential slot, OCI layout, publisher).
     pub images: ImageReleaseOptions<'a>,
+    /// How `kind = "crate"` targets are published (credential provider, registry index, publisher).
+    pub crates: CrateReleaseOptions<'a>,
 }
 
 /// What `Snapshot::restore` did: files it put back, and files it could not.
@@ -227,13 +232,31 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
     // Push the image manifests BY DIGEST. The tag is written only after the release commit and git
     // tag exist (publish_image_tags), so a failed push leaves no release behind and a failed tag
     // write leaves a complete git release rather than a registry tag git history never earned.
-    let pushed = match crate::registry::load_release_targets(req.repo_root, req.registry.targets_file)
-        .map_err(RegistryCheckSetupError::from)
-    {
-        Ok(Some(cfg)) => release_images(&cfg.targets, req.plan.next, req.repo_root, &req.images)?,
-        Ok(None) => Vec::new(),
-        Err(e) => return Err(ApplyError::RegistrySetup(e)),
+    let targets_config = crate::registry::load_release_targets(req.repo_root, req.registry.targets_file)
+        .map_err(|e| ApplyError::RegistrySetup(RegistryCheckSetupError::from(e)))?;
+    let targets: &[crate::registry::ReleaseTarget] =
+        targets_config.as_ref().map_or(&[], |cfg| cfg.targets.as_slice());
+
+    // A crate version the registry already holds is never moved, even when it is the exact
+    // version being released (the guard's Rule (a) covers the strictly-higher case).
+    refuse_already_published(&registry_report, req.plan.next)?;
+
+    // Publish crates BEFORE the release commit: the crate name, version and digest go into the
+    // commit body and the signed evidence, and a failed publish then leaves no commit or tag.
+    // cargo packages what is on disk, so the manifest must carry the release version first; the
+    // snapshot puts it back if the publish fails.
+    let crates = if crate::crates::has_crate_targets(targets) {
+        with_snapshot_rollback(&snapshot, "publish crates", || {
+            stage_release_manifest(&req)?;
+            release_crates(targets, req.plan.next, req.repo_root, req.cargo_toml, &req.crates)
+                .map_err(ApplyError::CrateRelease)
+        })?
+    } else {
+        Vec::new()
     };
+
+    // The image half: push by digest now, tag after the commit.
+    let pushed = release_images(targets, req.plan.next, req.repo_root, &req.images)?;
     let images: Vec<ImageDigest> = pushed.iter().map(|p| p.digest.clone()).collect();
 
     let mut committed = false;
@@ -246,6 +269,7 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
         signer_receipt: &signer_receipt,
         registry_receipt: &registry_receipt,
         images: &images,
+        crates: &crates,
     };
     let outcome = match run_steps(&req, &ctx, &mut committed) {
         Ok(outcome) => finish(&req, outcome, &tag)?,
@@ -286,6 +310,46 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
     Ok(outcome)
 }
 
+/// Write the release version into the manifest before `cargo publish`: cargo packages what is on
+/// disk, so publishing from the pre-bump manifest would upload the old version while the receipt
+/// records the new one. `run_steps` re-applies the same (idempotent) rewrite.
+fn stage_release_manifest(req: &ApplyRequest<'_>) -> Result<(), ApplyError> {
+    let src = std::fs::read_to_string(req.cargo_toml).map_err(|e| ApplyError::Io {
+        path: req.cargo_toml.display().to_string(),
+        error: e.to_string(),
+    })?;
+    let bumped = rewrite_cargo_toml(&src, req.plan.next).map_err(|e| ApplyError::Rewrite(e.to_string()))?;
+    std::fs::write(req.cargo_toml, bumped).map_err(|e| ApplyError::Io {
+        path: req.cargo_toml.display().to_string(),
+        error: e.to_string(),
+    })
+}
+
+/// Run `f`; on failure restore the pre-write snapshot so a failed publish leaves the checkout as it
+/// was. (The crate already uploaded cannot be unpublished; a publish that failed uploads nothing of
+/// the release commit, because there is no commit yet.)
+fn with_snapshot_rollback<T>(
+    snapshot: &Snapshot,
+    step: &'static str,
+    f: impl FnOnce() -> Result<T, ApplyError>,
+) -> Result<T, ApplyError> {
+    match f() {
+        Ok(value) => Ok(value),
+        Err(cause) => {
+            let report = snapshot.restore();
+            if report.failed.is_empty() {
+                Err(cause)
+            } else {
+                Err(ApplyError::RestoreFailed {
+                    step,
+                    cause: cause.to_string(),
+                    left: report.failed.join("; "),
+                })
+            }
+        }
+    }
+}
+
 /// Everything that can be refused before a byte is written. Returns the HEAD to roll back to.
 fn preflight(req: &ApplyRequest<'_>, tag: &str) -> Result<String, ApplyError> {
     let head = git_head(req.repo_root)?;
@@ -318,6 +382,7 @@ struct StepCtx<'a> {
     signer_receipt: &'a SignerReceipt,
     registry_receipt: &'a RegistryReceipt,
     images: &'a [ImageDigest],
+    crates: &'a [CrateReceipt],
 }
 
 fn run_steps(
@@ -334,6 +399,7 @@ fn run_steps(
         signer_receipt,
         registry_receipt,
         images,
+        crates,
     } = *ctx;
     // Step 1: rewrite Cargo.toml.
     let cargo_src = std::fs::read_to_string(req.cargo_toml).map_err(|e| {
@@ -390,6 +456,7 @@ fn run_steps(
         signer.clone(),
         registry_note.clone(),
         images,
+        crates,
     );
 
     // Step 5: stage and commit exactly the files this bump changed. The pathspec on `commit` is what
@@ -437,6 +504,16 @@ fn run_steps(
                 .join("\n"),
         );
     }
+    if !crates.is_empty() {
+        commit_msg.push_str("\n\n");
+        commit_msg.push_str(
+            &crates
+                .iter()
+                .map(|krate| format!("crate {krate}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
     let mut commit: Vec<&str> = vec!["commit", "-m", &commit_msg, "--"];
     commit.extend(paths.iter().map(String::as_str));
     git_run(req.repo_root, &commit).map_err(|e| ("commit", e))?;
@@ -457,6 +534,7 @@ fn run_steps(
         evidence,
         registry: registry_receipt.clone(),
         images: images.to_vec(),
+        crates: crates.to_vec(),
     })
 }
 
@@ -469,6 +547,7 @@ fn write_evidence(
     signer: Signer,
     registry_note: Option<String>,
     images: &[ImageDigest],
+    crates: &[CrateReceipt],
 ) -> Result<(), String> {
     install_file_sink(path, signer).map_err(|e| format!("{e:#}"))?;
     let event = VersionBumpEvent::new(
@@ -479,7 +558,8 @@ fn write_evidence(
         req.plan.commits.len() as u32,
     )
     .with_registry_note(registry_note)
-    .with_images(images.to_vec());
+    .with_images(images.to_vec())
+    .with_crates(crates.to_vec());
     emit_bump(&event)?;
     let before = snapshot
         .files
@@ -618,6 +698,9 @@ pub struct ApplyOutcome {
     /// The OCI images pushed for this release, with their digests (empty when no image target is
     /// configured). Also recorded in the release commit body and the signed evidence.
     pub images: Vec<ImageDigest>,
+    /// The crates published for this release, with their versions and digests (empty when no crate
+    /// target is configured). Also recorded in the release commit body and the signed evidence.
+    pub crates: Vec<CrateReceipt>,
 }
 
 /// Where the bump's signed evidence event went.
@@ -770,6 +853,10 @@ pub enum ApplyError {
     /// The image half of the release failed before anything was written.
     #[error(transparent)]
     ImageRelease(#[from] ImageReleaseError),
+    /// A crate target could not be published (missing credential provider, already published,
+    /// cargo failure). Raised before the release commit, so no commit or tag exists to unwind.
+    #[error(transparent)]
+    CrateRelease(#[from] CrateReleaseError),
     /// The release commit and git tag exist, but the registry tag was not written.
     #[error(
         "release {tag} is committed and tagged in git, but the registry tag was not published: \
@@ -834,6 +921,7 @@ mod tests {
             signing_key_file: None,
             registry: RegistryGuardOptions::default(),
             images: ImageReleaseOptions::default(),
+            crates: CrateReleaseOptions::default(),
         });
         assert!(matches!(commit_msg, Err(ApplyError::NothingToDo)));
     }
@@ -862,6 +950,7 @@ mod evidence_receipt_tests {
             signing_key_file: None,
             registry: RegistryGuardOptions::default(),
             images: ImageReleaseOptions::default(),
+            crates: CrateReleaseOptions::default(),
         }
     }
 
@@ -894,6 +983,7 @@ mod evidence_receipt_tests {
             Signer::generate(),
             None,
             &[],
+            &[],
         )
         .unwrap_err();
         assert!(!err.is_empty());
@@ -906,7 +996,7 @@ mod evidence_receipt_tests {
         let path = tmp.path().join("evidence.jsonl");
         let req = request(tmp.path(), plan());
         let snap = Snapshot::take(&[&path]).unwrap();
-        write_evidence(&req, &path, &snap, Signer::generate(), None, &[]).unwrap();
+        write_evidence(&req, &path, &snap, Signer::generate(), None, &[], &[]).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
     }
 
@@ -1234,6 +1324,7 @@ mod registry_guard_apply_tests {
                 ..Default::default()
             },
             images: ImageReleaseOptions::default(),
+            crates: CrateReleaseOptions::default(),
         })
         .unwrap_err();
 
@@ -1284,6 +1375,7 @@ mod registry_guard_apply_tests {
                 slot_dir: Some(empty_slots.path()),
                 ..Default::default()
             },
+            crates: CrateReleaseOptions::default(),
         })
         .unwrap_err();
 
@@ -1338,6 +1430,7 @@ mod registry_guard_apply_tests {
                 ..Default::default()
             },
             images: ImageReleaseOptions::default(),
+            crates: CrateReleaseOptions::default(),
         })
         .unwrap_err();
         assert!(err.to_string().contains("registry-unverified"), "{err}");
@@ -1362,6 +1455,7 @@ mod registry_guard_apply_tests {
                 ..Default::default()
             },
             images: ImageReleaseOptions::default(),
+            crates: CrateReleaseOptions::default(),
         })
         .unwrap();
 
@@ -1600,6 +1694,7 @@ mod image_release_tests {
                 build_command: Some("touch built-marker"),
                 slot_dir: Some(slot_dir().path()),
             },
+            crates: CrateReleaseOptions::default(),
         })
         .unwrap_err();
 
@@ -1643,6 +1738,7 @@ mod image_release_tests {
                 build_command: None,
                 slot_dir: Some(slots.path()),
             },
+            crates: CrateReleaseOptions::default(),
         })
         .unwrap_err();
 
@@ -1685,6 +1781,7 @@ mod image_release_tests {
                 build_command: None,
                 slot_dir: Some(slots.path()),
             },
+            crates: CrateReleaseOptions::default(),
         })
         .unwrap();
 
@@ -1743,11 +1840,358 @@ mod image_release_tests {
                 build_command: None,
                 slot_dir: Some(slots.path()),
             },
+            crates: CrateReleaseOptions::default(),
         })
         .unwrap_err();
 
         assert!(matches!(err, ApplyError::ImageTagAfterRelease { .. }), "{err}");
         assert_eq!(git(p, &["tag", "-l"]), "v0.1.0\nv0.1.1");
         assert!(git(p, &["log", "-1", "--format=%s"]).starts_with("release(td)"));
+    }
+}
+
+#[cfg(test)]
+mod crate_release_tests {
+    use super::*;
+    use crate::crates::{CratePublishRequest, CratePublisher, CrateReleaseOptions};
+    use crate::history::commits_for_plan;
+    use crate::plan::plan_bump;
+    use crate::registry::{PublishedInventory, RegistryReadError, ReleaseTarget};
+
+    use std::sync::Mutex;
+
+    struct StaticSource(PublishedInventory);
+
+    impl RegistrySource for StaticSource {
+        fn fetch_published(&self, _target: &ReleaseTarget) -> Result<PublishedInventory, RegistryReadError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim_end().to_owned()
+    }
+
+    /// A crate with one private Cargo crate target (`td`), tag `v0.1.0` and one `fix:` commit.
+    fn repo_with_crate_target() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        git(p, &["init", "-q", "-b", "main"]);
+        git(p, &["config", "user.name", "t"]);
+        git(p, &["config", "user.email", "t@example.invalid"]);
+        git(p, &["config", "commit.gpgsign", "false"]);
+        std::fs::create_dir_all(p.join("src")).unwrap();
+        std::fs::create_dir_all(p.join(".caretaker")).unwrap();
+        std::fs::write(p.join("src/lib.rs"), "").unwrap();
+        std::fs::write(
+            p.join("Cargo.toml"),
+            "[package]\nname = \"td\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            p.join("Cargo.lock"),
+            "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n[[package]]\nname = \"td\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(p.join("CHANGELOG.md"), "# Changelog\n").unwrap();
+        std::fs::write(
+            p.join(".caretaker/release-targets.toml"),
+            "[[target]]\nkind = \"crate\"\nregistry = \"private\"\nregistry_name = \"freighter\"\napi = \"cargo\"\nrepository = \"td\"\n",
+        )
+        .unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "feat: init"]);
+        git(p, &["tag", "v0.1.0"]);
+        std::fs::write(p.join("src/lib.rs"), "// fix\n").unwrap();
+        git(p, &["add", "."]);
+        git(p, &["commit", "-q", "-m", "fix: patch"]);
+        d
+    }
+
+    fn plan_for(repo: &Path) -> BumpPlan {
+        let (from, commits) = commits_for_plan(repo, None).unwrap();
+        plan_bump(repo.join("Cargo.toml"), from, commits).unwrap()
+    }
+
+    fn remote_tags() -> BTreeSet<String> {
+        ["v0.1.0".to_owned()].into_iter().collect()
+    }
+
+    struct RecordingPublisher {
+        calls: Mutex<Vec<String>>,
+        repo_root: PathBuf,
+        fail: bool,
+    }
+
+    impl CratePublisher for RecordingPublisher {
+        fn publish(&self, request: &CratePublishRequest<'_>) -> Result<CrateReceipt, CrateReleaseError> {
+            let head = git(&self.repo_root, &["log", "-1", "--format=%s"]);
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("{}@{}@{head}", request.crate_name, request.version));
+            if self.fail {
+                return Err(CrateReleaseError::PublishFailed {
+                    name: request.crate_name.to_owned(),
+                    version: request.version.to_string(),
+                    detail: "registry refused".to_owned(),
+                });
+            }
+            Ok(CrateReceipt {
+                registry: request.registry_name.to_owned(),
+                name: request.crate_name.to_owned(),
+                version: request.version.to_string(),
+                digest: "sha256:deadbeef".to_owned(),
+            })
+        }
+    }
+
+    fn publisher(repo: &Path, fail: bool) -> RecordingPublisher {
+        RecordingPublisher {
+            calls: Mutex::new(Vec::new()),
+            repo_root: repo.to_path_buf(),
+            fail,
+        }
+    }
+
+    fn options<'a>(publisher: &'a RecordingPublisher) -> CrateReleaseOptions<'a> {
+        CrateReleaseOptions {
+            publisher: Some(publisher),
+            index_url: Some("sparse+https://registry.invalid/index/"),
+            credential_provider: Some("cargo:token-from-stdin"),
+            cargo: None,
+            target_dir: None,
+        }
+    }
+
+    fn request<'a>(
+        repo: &'a Path,
+        source: &'a StaticSource,
+        options: CrateReleaseOptions<'a>,
+    ) -> ApplyRequest<'a> {
+        let plan = plan_for(repo);
+        let commits = Box::leak(plan.commits.clone().into_boxed_slice());
+        let cargo = Box::leak(repo.join("Cargo.toml").into_boxed_path());
+        let changelog = Box::leak(repo.join("CHANGELOG.md").into_boxed_path());
+        let remote_tags: &'static BTreeSet<String> = Box::leak(Box::new(remote_tags()));
+        ApplyRequest {
+            repo_root: repo,
+            cargo_toml: cargo,
+            changelog,
+            package_name: "td",
+            plan,
+            commits,
+            auto_push: false,
+            sign: false,
+            note: None,
+            signing_key_file: None,
+            registry: RegistryGuardOptions {
+                source: Some(source),
+                remote_tags_override: Some(remote_tags),
+                ..Default::default()
+            },
+            images: ImageReleaseOptions::default(),
+            crates: options,
+        }
+    }
+
+    /// (a) An already-published HIGHER version is the unwaivable guard refusal, before any upload.
+    #[test]
+    fn an_already_published_higher_version_refuses_before_any_upload() {
+        let d = repo_with_crate_target();
+        let p = d.path();
+        let before_head = git(p, &["rev-parse", "HEAD"]);
+        let rec = publisher(p, false);
+        let source = StaticSource(PublishedInventory::from_versions(["0.2.0"]));
+
+        let err = apply(request(p, &source, options(&rec))).unwrap_err();
+
+        assert!(matches!(err, ApplyError::RegistryGuard(_)), "{err}");
+        assert!(err.to_string().contains("registry-ahead-of-history"), "{err}");
+        assert!(rec.calls.lock().unwrap().is_empty(), "the crate was published");
+        assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
+    }
+
+    /// The exact version already in the registry is refused too: a published version is never moved.
+    #[test]
+    fn an_already_published_exact_version_refuses_before_any_upload() {
+        let d = repo_with_crate_target();
+        let p = d.path();
+        let before_head = git(p, &["rev-parse", "HEAD"]);
+        let rec = publisher(p, false);
+        let source = StaticSource(PublishedInventory::from_versions(["0.1.1"]));
+
+        let err = apply(request(p, &source, options(&rec))).unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                ApplyError::CrateRelease(CrateReleaseError::AlreadyPublished { .. })
+            ),
+            "{err}"
+        );
+        assert!(rec.calls.lock().unwrap().is_empty(), "the crate was published");
+        assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
+    }
+
+    /// (b) A missing credential-provider environment refuses fail-closed before any publish.
+    #[test]
+    fn a_missing_credential_provider_refuses_before_any_publish() {
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _env = ENV_LOCK.lock().unwrap();
+        let var = crate::crates::credential_provider_env("freighter");
+        let saved = std::env::var(&var).ok();
+        std::env::remove_var(&var);
+        std::env::set_var(
+            crate::crates::index_env("freighter"),
+            "sparse+https://registry.invalid/index/",
+        );
+
+        let d = repo_with_crate_target();
+        let p = d.path();
+        let before_cargo = std::fs::read(p.join("Cargo.toml")).unwrap();
+        let before_head = git(p, &["rev-parse", "HEAD"]);
+        let rec = publisher(p, false);
+        let source = StaticSource(PublishedInventory::from_versions(["0.1.0"]));
+
+        let result = apply(request(
+            p,
+            &source,
+            CrateReleaseOptions {
+                publisher: Some(&rec),
+                ..Default::default()
+            },
+        ));
+
+        match saved {
+            Some(value) => std::env::set_var(&var, value),
+            None => std::env::remove_var(&var),
+        }
+        std::env::remove_var(crate::crates::index_env("freighter"));
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ApplyError::CrateRelease(CrateReleaseError::MissingCredentialProvider { .. })
+            ),
+            "{err}"
+        );
+        assert!(rec.calls.lock().unwrap().is_empty(), "the crate was published");
+        assert_eq!(std::fs::read(p.join("Cargo.toml")).unwrap(), before_cargo);
+        assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
+    }
+
+    /// (c) A failed publish leaves no release commit and no tag: nothing in git to unwind.
+    #[test]
+    fn a_failed_publish_leaves_no_release_commit_or_tag() {
+        let d = repo_with_crate_target();
+        let p = d.path();
+        let before_head = git(p, &["rev-parse", "HEAD"]);
+        let before_tags = git(p, &["tag", "-l"]);
+        let rec = publisher(p, true);
+        let source = StaticSource(PublishedInventory::from_versions(["0.1.0"]));
+
+        let err = apply(request(p, &source, options(&rec))).unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                ApplyError::CrateRelease(CrateReleaseError::PublishFailed { .. })
+            ),
+            "{err}"
+        );
+        assert_eq!(rec.calls.lock().unwrap().len(), 1);
+        assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
+        assert_eq!(git(p, &["tag", "-l"]), before_tags);
+        assert!(!p.join("evidence.jsonl").exists());
+    }
+
+    /// The published crate, version and digest land in the release commit body and the signed
+    /// evidence, and the publish runs before the release commit exists.
+    #[test]
+    fn the_published_crate_version_and_digest_are_receipted() {
+        let _sink = super::receipt_rows::sink_lock();
+        let d = repo_with_crate_target();
+        let p = d.path();
+        let rec = publisher(p, false);
+        let source = StaticSource(PublishedInventory::from_versions(["0.1.0"]));
+
+        let outcome = apply(request(p, &source, options(&rec))).unwrap();
+
+        let calls = rec.calls.lock().unwrap().clone();
+        assert_eq!(calls, vec!["td@0.1.1@fix: patch".to_owned()]);
+        assert_eq!(outcome.crates.len(), 1);
+        assert_eq!(outcome.crates[0].digest, "sha256:deadbeef");
+
+        let commit_body = git(p, &["log", "-1", "--format=%B"]);
+        assert!(
+            commit_body.contains("crate freighter/td@0.1.1 sha256:deadbeef"),
+            "{commit_body}"
+        );
+        let evidence = std::fs::read_to_string(p.join("evidence.jsonl")).unwrap();
+        assert!(
+            evidence.contains("crate freighter/td@0.1.1 sha256:deadbeef"),
+            "{evidence}"
+        );
+    }
+
+    struct ManifestReadingPublisher {
+        manifest: PathBuf,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl CratePublisher for ManifestReadingPublisher {
+        fn publish(&self, request: &CratePublishRequest<'_>) -> Result<CrateReceipt, CrateReleaseError> {
+            let version = crate::crates::manifest_version(&self.manifest)?.to_string();
+            self.seen.lock().unwrap().push(version.clone());
+            Ok(CrateReceipt {
+                registry: request.registry_name.to_owned(),
+                name: request.crate_name.to_owned(),
+                version,
+                digest: "sha256:aa".to_owned(),
+            })
+        }
+    }
+
+    /// G1: the publish reads the BUMPED manifest, so the uploaded version is exactly plan.next.
+    #[test]
+    fn the_publish_reads_the_bumped_manifest_not_the_pre_bump_one() {
+        let _sink = super::receipt_rows::sink_lock();
+        let d = repo_with_crate_target();
+        let p = d.path();
+        let reader = ManifestReadingPublisher {
+            manifest: p.join("Cargo.toml"),
+            seen: Mutex::new(Vec::new()),
+        };
+        let source = StaticSource(PublishedInventory::from_versions(["0.1.0"]));
+        let opts = CrateReleaseOptions {
+            publisher: Some(&reader),
+            index_url: Some("sparse+https://registry.invalid/index/"),
+            credential_provider: Some("cargo:token-from-stdin"),
+            cargo: None,
+            target_dir: None,
+        };
+
+        let outcome = apply(request(p, &source, opts)).unwrap();
+
+        assert_eq!(reader.seen.lock().unwrap().as_slice(), ["0.1.1"]);
+        assert_eq!(outcome.crates[0].version, "0.1.1");
+        assert!(git(p, &["log", "-1", "--format=%s"]).contains("0.1.0 → 0.1.1"));
     }
 }
