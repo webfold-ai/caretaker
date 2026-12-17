@@ -69,28 +69,54 @@ pass). An image target on a private registry is read through the OCI distributio
 
 ```toml
 # webfold-ai/0security .caretaker/release-targets.toml
+# (the repository path is the deployed image name: deploy/compose/docker-compose.yml,
+#  deploy/helm/zero/values.yaml)
 [[target]]
 kind = "image"
 registry = "private"
 registry_name = "freighter"
 api = "oci"
-repository = "0security/console"
+repository = "0sec-labs/0security"
 ```
 
 ```toml
 # ai-gateway .caretaker/release-targets.toml
+# (the repository path is the deployed image name: helm/values.yaml,
+#  .github/workflows/docker.yml)
 [[target]]
 kind = "image"
 registry = "private"
 registry_name = "freighter"
 api = "oci"
-repository = "ai-gateway"
+repository = "traceloop/hub"
 ```
+
+An image target is only valid on the `private` registry (the push home); the registry's address
+is deployment configuration.
 
 The image is built at the reviewed head in the ephemeral build infrastructure and handed to the
 bump as an OCI image layout directory (`caretakers-bump apply --image-layout <dir>`, or
-`--image-build-command <cmd>` to produce it). The manifest digest is pushed with the release tag
-(`vX.Y.Z`) and recorded in the release commit body and the signed `evidence.jsonl` receipt.
+`--image-build-command <cmd>` to produce it). A multi-platform build is an OCI image index: the
+platform manifests and their config/layers are pushed by digest, then the index is tagged, and
+every digest is recorded in the release commit body and the signed `evidence.jsonl` receipt.
+
+### The order of the side effects
+
+1. The registry guard reads the target's published tags **before any build**: a version git
+   history did not earn is refused before the build is spent.
+2. The slot is opened and the blobs and manifests are pushed **by digest**. No tag is written.
+3. The release commit (carrying the digests) and the git tag are made.
+4. Only then is the registry tag written, with the immutability check and a digest read-back.
+
+So a failed push leaves no release commit and no tag, and a failed tag write leaves a complete
+git release whose only missing piece is the tag - never a registry tag that git history has not
+earned (which the unwaivable rule (b) would then refuse forever). Recover a failed tag write with
+`caretakers-bump image-tag --repo <repo> --package <pkg> --version <X.Y.Z>`; the manifests are
+already in the registry by digest.
+
+Residual: a HEAD-then-PUT on a tag is not atomic, so a concurrent push can move the tag between
+the check and the write. No registry offers a conditional PUT; the read-back after the write
+reports the mismatch instead of claiming success.
 
 ### The push credential slot
 
@@ -104,11 +130,16 @@ once. It is never passed in argv, an environment value, a repository file or a l
 | required owner | the uid running `caretakers-bump` |
 | required type | a regular file (a symlink is refused) |
 
+Mode and owner are checked on Unix; the release path is Linux-only today because the effective
+uid is read from `/proc/self/status` (elsewhere the owner cannot be verified and the slot fails
+closed as `OwnerUnverifiable`).
+
 The owner's one line (the token is pasted on stdin, so it never enters argv, the environment or
-shell history):
+shell history; the path is the resolved slot - `$CARETAKER_REGISTRY_SLOT_DIR` and
+`$XDG_CONFIG_HOME` are honoured when set):
 
 ```sh
-install -d -m 0700 ~/.config/caretaker/registry && install -m 0400 /dev/stdin ~/.config/caretaker/registry/freighter.push-token
+install -d -m 0700 "${CARETAKER_REGISTRY_SLOT_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/caretaker/registry}" && install -m 0400 /dev/stdin "${CARETAKER_REGISTRY_SLOT_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/caretaker/registry}/freighter.push-token"
 ```
 
 A missing slot, a wrong mode, a foreign owner, a symlink or an empty file is a typed

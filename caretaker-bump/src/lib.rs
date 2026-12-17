@@ -59,9 +59,11 @@ pub mod version;
 
 pub use commit::{parse_log_range, CommitKind, ConventionalCommit};
 pub use image::{
-    image_tag, owner_setup_line, push_slot_env, release_images, CredentialSlotError, ImageDigest,
-    ImageLayoutError, ImagePublishError, ImagePublisher, ImageReleaseError, ImageReleaseOptions, OciLayout,
-    OciRegistryPublisher, PushCredential, PushCredentialSlot,
+    check_credential_metadata, default_slot_dir, default_slot_path, image_tag, owner_setup_line,
+    owner_verdict, publish_image_tags, push_slot_env, release_images, tag_image_layout, CredentialSlotError,
+    ImageDigest, ImageLayoutError, ImagePublishError, ImagePublishRequest, ImagePublisher, ImageReleaseError,
+    ImageReleaseOptions, ImageTagRequest, OciLayout, OciLayoutManifest, OciRegistryPublisher, PushCredential,
+    PushCredentialSlot, PushedImage,
 };
 pub use plan::{plan_bump, BumpDecision, BumpPlan};
 pub use registry::{

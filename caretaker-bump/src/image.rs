@@ -1,7 +1,7 @@
 //! Image release targets: the 0400 credential slot and the OCI push.
 //!
 //! A `.caretaker/release-targets.toml` target with `kind = "image"` publishes an OCI image to the
-//! private registry. Two rules shape this module:
+//! private registry. The rules that shape this module:
 //!
 //! 1. **The push credential is placed by the owner once, in a 0400 slot, and is never carried in
 //!    argv, an environment value, a repository file or any log.** [`PushCredentialSlot`] resolves a
@@ -12,14 +12,19 @@
 //! 2. **Fail closed, never prompt, never fall back.** A missing slot, a wrong mode, a foreign owner
 //!    or an unreadable file is a typed [`CredentialSlotError`]; there is no interactive prompt and
 //!    no anonymous fallback for a push.
-//!
-//! The tag written is the same `vX.Y.Z` the bump releases, and a tag that already exists at a
-//! different digest is refused ([`ImagePublishError::TagImmutable`]): an image tag is immutable,
-//! so a release either creates it or finds it already pointing at exactly the manifest it built.
+//! 3. **The registry tag is written last.** [`ImagePublisher::push`] uploads the blobs and every
+//!    manifest *by digest* and writes no tag; only after the release commit and git tag exist does
+//!    [`publish_image_tags`] write the tag (checking that it does not already point elsewhere, then
+//!    reading the digest back). A failed push therefore leaves no release commit and no tag, and a
+//!    failed tag write leaves a complete git release whose only missing piece is the tag - never a
+//!    registry tag that git history never earned.
+//! 4. **An image index is a release too.** A multi-platform build is an OCI image index: its child
+//!    manifests and their config/layers are pushed by digest, then the index is tagged. Every
+//!    digest is recorded.
 //!
 //! The image itself is built in the ephemeral build infrastructure at the reviewed head and handed
 //! here as an OCI image layout directory ([`OciLayout`]); this module never runs a build unless the
-//! caller supplies the command, and it never runs one on the workstation by default.
+//! caller supplies the command.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -38,8 +43,14 @@ use crate::version::SemVer;
 /// `freighter` -> `CARETAKERS_BUMP_REGISTRY_FREIGHTER_PUSH_TOKEN_FILE`.
 pub const PUSH_TOKEN_FILE_ENV_SUFFIX: &str = "PUSH_TOKEN_FILE";
 
+/// Suffix of the guard's read credential path (`..._TOKEN_FILE`).
+pub const READ_TOKEN_FILE_ENV_SUFFIX: &str = "TOKEN_FILE";
+
 /// Overrides the directory the push slots live in (default `$XDG_CONFIG_HOME/caretaker/registry`).
 pub const SLOT_DIR_ENV: &str = "CARETAKER_REGISTRY_SLOT_DIR";
+
+/// The maximum index nesting a layout may have (an index of indexes is legal OCI, a cycle is not).
+const MAX_INDEX_DEPTH: usize = 3;
 
 /// The environment variable naming one registry's push credential slot.
 pub fn push_slot_env(registry_name: &str) -> String {
@@ -78,7 +89,8 @@ fn non_empty_env(name: &str) -> Option<String> {
 }
 
 /// The one owner line that places a registry's push credential. The token is pasted on stdin, so
-/// it never appears in argv, in the environment or in shell history.
+/// it never appears in argv, in the environment or in shell history. The path is the resolved slot
+/// (`$CARETAKER_REGISTRY_SLOT_DIR` and `$XDG_CONFIG_HOME` are honoured when set).
 pub fn owner_setup_line(registry_name: &str) -> String {
     let path = default_slot_path(registry_name);
     let dir = path
@@ -102,7 +114,7 @@ fn shell_quote(path: &Path) -> String {
     }
 }
 
-/// A push credential slot: a path, checked when opened.
+/// A credential slot: a path, checked when opened.
 ///
 /// The slot holds a registry token, but this type never does: only [`PushCredential::expose`]
 /// (crate-private, called at request time) reads the value.
@@ -142,59 +154,36 @@ impl PushCredentialSlot {
 
     /// Open the slot, refusing anything but a non-empty regular 0400 file owned by the caller.
     pub fn open(&self) -> Result<PushCredential, CredentialSlotError> {
-        let meta = match std::fs::symlink_metadata(&self.path) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(CredentialSlotError::Missing {
-                    registry: self.registry_name.clone(),
-                    path: self.path.clone(),
-                    env: push_slot_env(&self.registry_name),
-                    setup: owner_setup_line(&self.registry_name),
-                })
-            }
-            Err(e) => {
-                return Err(CredentialSlotError::Unreadable {
-                    path: self.path.clone(),
-                    detail: e.to_string(),
-                })
-            }
-        };
-        if meta.file_type().is_symlink() {
-            return Err(CredentialSlotError::Symlink {
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(meta) => self.open_metadata(&meta),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(CredentialSlotError::Missing {
+                registry: self.registry_name.clone(),
                 path: self.path.clone(),
-            });
-        }
-        if !meta.is_file() {
-            return Err(CredentialSlotError::NotRegularFile {
+                env: push_slot_env(&self.registry_name),
+                setup: owner_setup_line(&self.registry_name),
+            }),
+            Err(e) => Err(CredentialSlotError::Unreadable {
                 path: self.path.clone(),
-            });
+                detail: e.to_string(),
+            }),
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt as _;
-            let mode = meta.mode() & 0o777;
-            if mode != 0o400 {
-                return Err(CredentialSlotError::WrongMode {
-                    path: self.path.clone(),
-                    mode,
-                });
-            }
-            match current_effective_uid() {
-                Some(uid) if meta.uid() == uid => {}
-                Some(uid) => {
-                    return Err(CredentialSlotError::WrongOwner {
-                        path: self.path.clone(),
-                        owner: meta.uid(),
-                        caller: uid,
-                    })
-                }
-                None => {
-                    return Err(CredentialSlotError::OwnerUnverifiable {
-                        path: self.path.clone(),
-                    })
-                }
-            }
+    }
+
+    /// The same checks for a credential file the caller has already decided to use (the guard's
+    /// read token): a missing file is still an error, but the message does not offer the push
+    /// setup line.
+    pub fn open_existing(&self) -> Result<PushCredential, CredentialSlotError> {
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(meta) => self.open_metadata(&meta),
+            Err(e) => Err(CredentialSlotError::Unreadable {
+                path: self.path.clone(),
+                detail: e.to_string(),
+            }),
         }
+    }
+
+    fn open_metadata(&self, meta: &std::fs::Metadata) -> Result<PushCredential, CredentialSlotError> {
+        check_credential_metadata(&self.path, meta)?;
         let raw = std::fs::read_to_string(&self.path).map_err(|e| CredentialSlotError::Unreadable {
             path: self.path.clone(),
             detail: e.to_string(),
@@ -212,15 +201,59 @@ impl PushCredentialSlot {
     }
 }
 
-/// The caller's effective uid, read from `/proc/self/status` (no `unsafe`, no libc call).
+/// The metadata checks shared by every credential file (the push slot and the guard's read token):
+/// a regular file, mode exactly 0400, owned by the caller. A symlink is refused before this.
+pub fn check_credential_metadata(path: &Path, meta: &std::fs::Metadata) -> Result<(), CredentialSlotError> {
+    if meta.file_type().is_symlink() {
+        return Err(CredentialSlotError::Symlink {
+            path: path.to_path_buf(),
+        });
+    }
+    if !meta.is_file() {
+        return Err(CredentialSlotError::NotRegularFile {
+            path: path.to_path_buf(),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let mode = meta.mode() & 0o777;
+        if mode != 0o400 {
+            return Err(CredentialSlotError::WrongMode {
+                path: path.to_path_buf(),
+                mode,
+            });
+        }
+        owner_verdict(meta.uid(), current_effective_uid(), path)?;
+    }
+    Ok(())
+}
+
+/// The owner decision, pure so every branch is testable without a file owned by someone else.
+pub fn owner_verdict(file_uid: u32, caller_uid: Option<u32>, path: &Path) -> Result<(), CredentialSlotError> {
+    match caller_uid {
+        Some(uid) if file_uid == uid => Ok(()),
+        Some(uid) => Err(CredentialSlotError::WrongOwner {
+            path: path.to_path_buf(),
+            owner: file_uid,
+            caller: uid,
+        }),
+        None => Err(CredentialSlotError::OwnerUnverifiable {
+            path: path.to_path_buf(),
+        }),
+    }
+}
+
+/// The caller's effective uid, read from `/proc/self/status` (no `unsafe`, no libc call). `None`
+/// on a platform without `/proc` (macOS), which fails closed as `OwnerUnverifiable`.
 fn current_effective_uid() -> Option<u32> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = status.lines().find(|l| l.starts_with("Uid:"))?;
     line.split_whitespace().nth(2)?.parse().ok()
 }
 
-/// An opened push credential. Deliberately opaque: no `Display`, a redacting `Debug`, and the value
-/// is readable only inside this crate at request time.
+/// An opened credential. Deliberately opaque: no `Display`, a redacting `Debug`, and the value is
+/// readable only inside this crate at request time.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PushCredential {
     token: String,
@@ -248,8 +281,8 @@ impl fmt::Debug for PushCredential {
     }
 }
 
-/// Why a push credential slot could not be used. Every variant is fail-closed: none of them falls
-/// back to an anonymous push or asks the operator a question.
+/// Why a credential slot could not be used. Every variant is fail-closed: none of them falls back
+/// to an anonymous push or asks the operator a question.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CredentialSlotError {
     #[error(
@@ -262,19 +295,19 @@ pub enum CredentialSlotError {
         env: String,
         setup: String,
     },
-    #[error("the push credential slot at {path} is a symlink; it must be a regular 0400 file")]
+    #[error("the credential slot at {path} is a symlink; it must be a regular 0400 file")]
     Symlink { path: PathBuf },
-    #[error("the push credential slot at {path} is not a regular file")]
+    #[error("the credential slot at {path} is not a regular file")]
     NotRegularFile { path: PathBuf },
-    #[error("the push credential slot at {path} has mode {mode:o}, not 0400")]
+    #[error("the credential slot at {path} has mode {mode:o}, not 0400")]
     WrongMode { path: PathBuf, mode: u32 },
-    #[error("the push credential slot at {path} is owned by uid {owner}, not by the caller (uid {caller})")]
+    #[error("the credential slot at {path} is owned by uid {owner}, not by the caller (uid {caller})")]
     WrongOwner { path: PathBuf, owner: u32, caller: u32 },
-    #[error("the owner of the push credential slot at {path} cannot be verified on this platform")]
+    #[error("the owner of the credential slot at {path} cannot be verified on this platform")]
     OwnerUnverifiable { path: PathBuf },
-    #[error("the push credential slot at {path} is empty")]
+    #[error("the credential slot at {path} is empty")]
     Empty { path: PathBuf },
-    #[error("the push credential slot at {path} could not be read: {detail}")]
+    #[error("the credential slot at {path} could not be read: {detail}")]
     Unreadable { path: PathBuf, detail: String },
 }
 
@@ -293,23 +326,41 @@ struct OciIndex {
     manifests: Vec<OciDescriptor>,
 }
 
+/// One JSON document from a layout: an image manifest (`config` + `layers`) or an image index
+/// (`manifests`).
 #[derive(Debug, Deserialize)]
-struct OciManifest {
+struct OciDoc {
     #[serde(default, rename = "mediaType")]
     media_type: Option<String>,
-    config: OciDescriptor,
+    #[serde(default)]
+    config: Option<OciDescriptor>,
     #[serde(default)]
     layers: Vec<OciDescriptor>,
+    #[serde(default)]
+    manifests: Vec<OciDescriptor>,
+}
+
+fn is_index_media_type(media_type: &str) -> bool {
+    media_type.ends_with("image.index.v1+json")
+        || media_type == "application/vnd.docker.distribution.manifest.list.v2+json"
+}
+
+/// One manifest to push by digest, in push order (children before the index that names them).
+#[derive(Debug, Clone)]
+pub struct OciLayoutManifest {
+    pub descriptor: OciDescriptor,
+    pub bytes: Vec<u8>,
 }
 
 /// A read OCI image layout directory (`oci-layout`, `index.json`, `blobs/<algo>/<hex>`), verified:
-/// every referenced blob exists and every digest matches the bytes.
+/// every referenced manifest and blob exists and every digest matches the bytes. An image index
+/// (a multi-platform build) is walked into its child manifests.
 #[derive(Debug, Clone)]
 pub struct OciLayout {
     root: PathBuf,
-    manifest: OciDescriptor,
-    manifest_bytes: Vec<u8>,
+    top: OciDescriptor,
     media_type: String,
+    manifests: Vec<OciLayoutManifest>,
     blobs: Vec<OciDescriptor>,
 }
 
@@ -320,7 +371,7 @@ pub enum ImageLayoutError {
     Unreadable { path: PathBuf, detail: String },
     #[error("the OCI layout at {path} is not version 1.0.0: {found}")]
     BadVersion { path: PathBuf, found: String },
-    #[error("the OCI layout at {path} names {count} manifests; exactly one image manifest is supported")]
+    #[error("the OCI layout at {path} names {count} top-level manifests; exactly one image is supported")]
     NotOneManifest { path: PathBuf, count: usize },
     #[error("the OCI layout at {path} is missing blob {digest}")]
     MissingBlob { path: PathBuf, digest: String },
@@ -330,6 +381,14 @@ pub enum ImageLayoutError {
         digest: String,
         actual: String,
     },
+    #[error("the OCI layout at {path} has manifest {digest} that is not a valid image manifest or index: {detail}")]
+    BadManifest {
+        path: PathBuf,
+        digest: String,
+        detail: String,
+    },
+    #[error("the OCI layout at {path} nests indexes more than {MAX_INDEX_DEPTH} deep at {digest}")]
+    TooDeep { path: PathBuf, digest: String },
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -379,27 +438,25 @@ impl OciLayout {
                 count: index.manifests.len(),
             });
         }
-        let manifest = index.manifests[0].clone();
-        let manifest_bytes = read_verified_blob(&root, &manifest)?;
-        let doc: OciManifest =
-            serde_json::from_slice(&manifest_bytes).map_err(|e| ImageLayoutError::Unreadable {
-                path: root.join("index.json"),
-                detail: format!("the image manifest is not JSON: {e}"),
-            })?;
-        let media_type = doc
-            .media_type
-            .clone()
-            .unwrap_or_else(|| manifest.media_type.clone());
-        let mut blobs = vec![doc.config];
-        blobs.extend(doc.layers);
+        let top = index.manifests[0].clone();
+        let mut manifests = Vec::new();
+        let mut blobs = Vec::new();
+        let mut seen = BTreeSet::new();
+        collect_manifest(&root, &top, 0, &mut manifests, &mut blobs, &mut seen)?;
+        blobs.sort_by(|a, b| a.digest.cmp(&b.digest));
+        blobs.dedup_by(|a, b| a.digest == b.digest);
         for blob in &blobs {
             read_verified_blob(&root, blob)?;
         }
+        let media_type = manifests
+            .last()
+            .map(|m| m.descriptor.media_type.clone())
+            .unwrap_or_default();
         Ok(Self {
             root,
-            manifest,
-            manifest_bytes,
+            top,
             media_type,
+            manifests,
             blobs,
         })
     }
@@ -408,25 +465,96 @@ impl OciLayout {
         &self.root
     }
 
-    /// The manifest descriptor (media type, digest, size).
-    pub fn manifest(&self) -> &OciDescriptor {
-        &self.manifest
+    /// The top-level descriptor (a manifest, or the index of a multi-platform build).
+    pub fn top(&self) -> &OciDescriptor {
+        &self.top
     }
 
-    /// The manifest bytes exactly as they were read.
-    pub fn manifest_bytes(&self) -> &[u8] {
-        &self.manifest_bytes
+    /// The top-level manifest bytes.
+    pub fn top_bytes(&self) -> &[u8] {
+        self.manifests.last().map_or(&[], |m| m.bytes.as_slice())
     }
 
-    /// The media type the manifest declares, falling back to the index descriptor's.
-    pub fn manifest_media_type(&self) -> &str {
+    /// The media type the top manifest declares.
+    pub fn media_type(&self) -> &str {
         &self.media_type
     }
 
-    /// The config and layer descriptors the manifest references.
+    /// Every manifest to push, children first and the top last.
+    pub fn manifests(&self) -> &[OciLayoutManifest] {
+        &self.manifests
+    }
+
+    /// The config and layer descriptors the manifests reference, deduplicated.
     pub fn blobs(&self) -> &[OciDescriptor] {
         &self.blobs
     }
+
+    /// The digests of the platform manifests under an index (empty for a single manifest).
+    pub fn child_manifest_digests(&self) -> Vec<String> {
+        self.manifests
+            .iter()
+            .rev()
+            .skip(1)
+            .map(|m| m.descriptor.digest.clone())
+            .collect()
+    }
+}
+
+fn collect_manifest(
+    root: &Path,
+    descriptor: &OciDescriptor,
+    depth: usize,
+    out: &mut Vec<OciLayoutManifest>,
+    blobs: &mut Vec<OciDescriptor>,
+    seen: &mut BTreeSet<String>,
+) -> Result<(), ImageLayoutError> {
+    if depth > MAX_INDEX_DEPTH {
+        return Err(ImageLayoutError::TooDeep {
+            path: root.to_path_buf(),
+            digest: descriptor.digest.clone(),
+        });
+    }
+    if !seen.insert(descriptor.digest.clone()) {
+        return Ok(());
+    }
+    let bytes = read_verified_blob(root, descriptor)?;
+    let doc: OciDoc = serde_json::from_slice(&bytes).map_err(|e| ImageLayoutError::BadManifest {
+        path: root.to_path_buf(),
+        digest: descriptor.digest.clone(),
+        detail: e.to_string(),
+    })?;
+    let media_type = doc
+        .media_type
+        .clone()
+        .unwrap_or_else(|| descriptor.media_type.clone());
+    if is_index_media_type(&media_type) {
+        if doc.config.is_some() || !doc.layers.is_empty() || doc.manifests.is_empty() {
+            return Err(ImageLayoutError::BadManifest {
+                path: root.to_path_buf(),
+                digest: descriptor.digest.clone(),
+                detail: "an image index carries `manifests`, no config and no layers".to_owned(),
+            });
+        }
+        for child in &doc.manifests {
+            collect_manifest(root, child, depth + 1, out, blobs, seen)?;
+        }
+    } else {
+        let Some(config) = doc.config else {
+            return Err(ImageLayoutError::BadManifest {
+                path: root.to_path_buf(),
+                digest: descriptor.digest.clone(),
+                detail: "an image manifest needs `config`".to_owned(),
+            });
+        };
+        blobs.push(config);
+        blobs.extend(doc.layers);
+    }
+    out.push(OciLayoutManifest {
+        descriptor: descriptor.clone(),
+        bytes,
+    });
+    Ok(())
 }
 
 fn read_verified_blob(root: &Path, descriptor: &OciDescriptor) -> Result<Vec<u8>, ImageLayoutError> {
@@ -458,50 +586,99 @@ pub struct ImageDigest {
     /// The named registry, e.g. `freighter` (never its address).
     pub registry: String,
     pub repository: String,
+    /// The release tag (`vX.Y.Z`); empty until the tag is published.
+    #[serde(default)]
     pub tag: String,
+    /// The top-level digest: the manifest for one platform, the index for several.
     pub digest: String,
     pub media_type: String,
+    /// The platform manifest digests under an index (empty for a single manifest).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manifests: Vec<String>,
+}
+
+impl ImageDigest {
+    /// The full record that goes into the release commit body and the evidence detail: the top
+    /// digest and, for a multi-platform image, every platform digest, so no digest is lost.
+    pub fn render_full(&self) -> String {
+        let base = format!(
+            "{}/{}:{}@{}",
+            self.registry, self.repository, self.tag, self.digest
+        );
+        if self.manifests.is_empty() {
+            base
+        } else {
+            format!("{base} manifests={}", self.manifests.join(","))
+        }
+    }
 }
 
 impl fmt::Display for ImageDigest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}/{}:{}@{}",
-            self.registry, self.repository, self.tag, self.digest
-        )
+        f.write_str(&self.render_full())
     }
+}
+
+/// One image pushed by digest, with the bytes the tag step will write.
+#[derive(Debug, Clone)]
+pub struct PushedImage {
+    pub digest: ImageDigest,
+    pub manifest_bytes: Vec<u8>,
 }
 
 /// Everything one push needs.
 pub struct ImagePublishRequest<'a> {
     pub registry_name: &'a str,
     pub repository: &'a str,
-    pub tag: &'a str,
     pub layout: &'a OciLayout,
+    pub credential: &'a PushCredential,
+}
+
+/// Everything one tag write needs (the manifest is already in the registry by digest).
+pub struct ImageTagRequest<'a> {
+    pub registry_name: &'a str,
+    pub repository: &'a str,
+    pub tag: &'a str,
+    pub digest: &'a str,
+    pub media_type: &'a str,
+    pub manifest_bytes: &'a [u8],
     pub credential: &'a PushCredential,
 }
 
 /// One publisher of OCI images. The trait exists so the bump path can be tested without a
 /// registry; [`OciRegistryPublisher`] is the real one.
 pub trait ImagePublisher: Send + Sync {
-    fn publish(&self, request: &ImagePublishRequest<'_>) -> Result<ImageDigest, ImagePublishError>;
+    /// Upload the blobs and every manifest by digest. Writes no tag, so a failure leaves the
+    /// registry with nothing a later guard would read as a release.
+    fn push(&self, request: &ImagePublishRequest<'_>) -> Result<ImageDigest, ImagePublishError>;
+
+    /// Write the tag, refusing to move an existing one, then read the digest back from the
+    /// registry and compare it with the pushed digest.
+    fn tag(&self, request: &ImageTagRequest<'_>) -> Result<(), ImagePublishError>;
 }
 
-/// Why an image could not be published. All fail-closed, none silent.
+/// Why an image could not be published.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ImagePublishError {
     #[error("registry `{registry}` has no OCI endpoint configured; set {env}")]
     MissingEndpoint { registry: String, env: String },
-    #[error("image {repository}:{tag} already exists at {existing}, refusing to move it to {new}: an image tag is immutable")]
+    #[error(
+        "image {repository}:{tag} already exists at {existing}, refusing to move it to {new}: an \
+         image tag is immutable"
+    )]
     TagImmutable {
         repository: String,
         tag: String,
         existing: String,
         new: String,
     },
-    #[error("the registry reported digest {actual} for the pushed manifest, but it was built as {expected}")]
-    DigestMismatch { expected: String, actual: String },
+    #[error("the registry reported digest {actual} for {repository}:{tag}, but it was pushed as {expected}")]
+    DigestMismatch {
+        repository: String,
+        tag: String,
+        expected: String,
+        actual: String,
+    },
     #[error("registry `{registry}` could not be read or written: {detail}")]
     Registry { registry: String, detail: String },
     #[error("a token runtime cannot be started inside an existing tokio runtime")]
@@ -510,7 +687,7 @@ pub enum ImagePublishError {
     Layout(#[from] ImageLayoutError),
 }
 
-/// The real OCI Distribution v2 publisher (blob upload, then manifest by tag).
+/// The real OCI Distribution v2 publisher (blob upload, manifests by digest, then the tag).
 pub struct OciRegistryPublisher {
     base_url: Url,
     timeout: Duration,
@@ -564,14 +741,22 @@ fn block_on<F: Future>(fut: F) -> Result<F::Output, ImagePublishError> {
 }
 
 impl ImagePublisher for OciRegistryPublisher {
-    fn publish(&self, request: &ImagePublishRequest<'_>) -> Result<ImageDigest, ImagePublishError> {
-        let base = self.base_url.clone();
-        let timeout = self.timeout;
+    fn push(&self, request: &ImagePublishRequest<'_>) -> Result<ImageDigest, ImagePublishError> {
         let registry = request.registry_name.to_owned();
         let repository = request.repository.to_owned();
-        let tag = request.tag.to_owned();
-        let manifest = request.layout.manifest_bytes().to_vec();
-        let media_type = request.layout.manifest_media_type().to_owned();
+        let token = request.credential.expose().to_owned();
+        let manifests: Vec<(String, String, Vec<u8>)> = request
+            .layout
+            .manifests()
+            .iter()
+            .map(|m| {
+                (
+                    m.descriptor.digest.clone(),
+                    m.descriptor.media_type.clone(),
+                    m.bytes.clone(),
+                )
+            })
+            .collect();
         let mut blobs: Vec<(String, Vec<u8>)> = Vec::with_capacity(request.layout.blobs().len());
         for descriptor in request.layout.blobs() {
             let path = request
@@ -586,8 +771,11 @@ impl ImagePublisher for OciRegistryPublisher {
             })?;
             blobs.push((descriptor.digest.clone(), bytes));
         }
-        let token = request.credential.expose().to_owned();
-        let expected_digest = request.layout.manifest().digest.clone();
+        let top = request.layout.top().clone();
+        let child_digests = request.layout.child_manifest_digests();
+        let media_type = request.layout.media_type().to_owned();
+        let base = self.base_url.clone();
+        let timeout = self.timeout;
 
         let pushed = block_on(async move {
             let client = reqwest::Client::builder().timeout(timeout).build().map_err(|e| {
@@ -597,51 +785,6 @@ impl ImagePublisher for OciRegistryPublisher {
                 }
             })?;
             let auth = |req: reqwest::RequestBuilder| req.bearer_auth(&token);
-            // Immutability: a tag that exists at another digest is never moved.
-            let head = auth(
-                client.head(
-                    base.join(&format!("/v2/{repository}/manifests/{tag}"))
-                        .map_err(|e| ImagePublishError::Registry {
-                            registry: registry.clone(),
-                            detail: e.to_string(),
-                        })?,
-                ),
-            )
-            .send()
-            .await
-            .map_err(|e| ImagePublishError::Registry {
-                registry: registry.clone(),
-                detail: e.to_string(),
-            })?;
-            if head.status().is_success() {
-                let existing = head
-                    .headers()
-                    .get("docker-content-digest")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("<unknown>")
-                    .to_owned();
-                if existing != expected_digest {
-                    return Err(ImagePublishError::TagImmutable {
-                        repository,
-                        tag,
-                        existing,
-                        new: expected_digest,
-                    });
-                }
-                // Already published at exactly this digest: idempotent.
-                return Ok(ImageDigest {
-                    registry,
-                    repository,
-                    tag,
-                    digest: expected_digest,
-                    media_type,
-                });
-            } else if head.status().as_u16() != 404 {
-                return Err(ImagePublishError::Registry {
-                    registry,
-                    detail: format!("manifest HEAD returned HTTP {}", head.status()),
-                });
-            }
             // Blobs: POST an upload, then PUT its bytes with the digest.
             for (digest, bytes) in blobs {
                 let start = auth(
@@ -694,28 +837,112 @@ impl ImagePublisher for OciRegistryPublisher {
                     });
                 }
             }
-            // The manifest, by tag.
-            let put = auth(
-                client.put(
-                    base.join(&format!("/v2/{repository}/manifests/{tag}"))
-                        .map_err(|e| ImagePublishError::Registry {
-                            registry: registry.clone(),
-                            detail: e.to_string(),
-                        })?,
-                ),
-            )
-            .header(reqwest::header::CONTENT_TYPE, media_type.clone())
-            .body(manifest)
-            .send()
-            .await
-            .map_err(|e| ImagePublishError::Registry {
-                registry: registry.clone(),
-                detail: e.to_string(),
+            // Every manifest by digest: the platform manifests first, the index last.
+            for (digest, media_type, bytes) in manifests {
+                let put = auth(
+                    client.put(
+                        base.join(&format!("/v2/{repository}/manifests/{digest}"))
+                            .map_err(|e| ImagePublishError::Registry {
+                                registry: registry.clone(),
+                                detail: e.to_string(),
+                            })?,
+                    ),
+                )
+                .header(reqwest::header::CONTENT_TYPE, media_type)
+                .body(bytes)
+                .send()
+                .await
+                .map_err(|e| ImagePublishError::Registry {
+                    registry: registry.clone(),
+                    detail: e.to_string(),
+                })?;
+                if put.status().as_u16() != 201 {
+                    return Err(ImagePublishError::Registry {
+                        registry,
+                        detail: format!("manifest push by digest returned HTTP {}", put.status()),
+                    });
+                }
+            }
+            Ok(ImageDigest {
+                registry,
+                repository,
+                tag: String::new(),
+                digest: top.digest,
+                media_type,
+                manifests: child_digests,
+            })
+        })?;
+        pushed
+    }
+
+    fn tag(&self, request: &ImageTagRequest<'_>) -> Result<(), ImagePublishError> {
+        let registry = request.registry_name.to_owned();
+        let repository = request.repository.to_owned();
+        let tag = request.tag.to_owned();
+        let digest = request.digest.to_owned();
+        let media_type = request.media_type.to_owned();
+        let bytes = request.manifest_bytes.to_vec();
+        let token = request.credential.expose().to_owned();
+        let base = self.base_url.clone();
+        let timeout = self.timeout;
+
+        block_on(async move {
+            let client = reqwest::Client::builder().timeout(timeout).build().map_err(|e| {
+                ImagePublishError::Registry {
+                    registry: registry.clone(),
+                    detail: format!("could not build the HTTP client: {e}"),
+                }
             })?;
+            let auth = |req: reqwest::RequestBuilder| req.bearer_auth(&token);
+            let manifest_url = base
+                .join(&format!("/v2/{repository}/manifests/{tag}"))
+                .map_err(|e| ImagePublishError::Registry {
+                    registry: registry.clone(),
+                    detail: e.to_string(),
+                })?;
+            // Immutability: a tag that exists at another digest is never moved.
+            let head = auth(client.head(manifest_url.clone()))
+                .send()
+                .await
+                .map_err(|e| ImagePublishError::Registry {
+                    registry: registry.clone(),
+                    detail: e.to_string(),
+                })?;
+            if head.status().is_success() {
+                let existing = head
+                    .headers()
+                    .get("docker-content-digest")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("<unknown>")
+                    .to_owned();
+                if existing != digest {
+                    return Err(ImagePublishError::TagImmutable {
+                        repository,
+                        tag,
+                        existing,
+                        new: digest,
+                    });
+                }
+                return Ok(());
+            } else if head.status().as_u16() != 404 {
+                return Err(ImagePublishError::Registry {
+                    registry,
+                    detail: format!("manifest HEAD returned HTTP {}", head.status()),
+                });
+            }
+            let put = auth(client.put(manifest_url))
+                .header(reqwest::header::CONTENT_TYPE, media_type)
+                .body(bytes)
+                .send()
+                .await
+                .map_err(|e| ImagePublishError::Registry {
+                    registry: registry.clone(),
+                    detail: e.to_string(),
+                })?;
             if put.status().as_u16() != 201 {
                 return Err(ImagePublishError::Registry {
                     registry,
-                    detail: format!("manifest push returned HTTP {}", put.status()),
+                    detail: format!("manifest tag push returned HTTP {}", put.status()),
                 });
             }
             if let Some(actual) = put
@@ -723,22 +950,47 @@ impl ImagePublisher for OciRegistryPublisher {
                 .get("docker-content-digest")
                 .and_then(|v| v.to_str().ok())
             {
-                if actual != expected_digest {
+                if actual != digest {
                     return Err(ImagePublishError::DigestMismatch {
-                        expected: expected_digest,
+                        repository,
+                        tag,
+                        expected: digest,
                         actual: actual.to_owned(),
                     });
                 }
             }
-            Ok(ImageDigest {
-                registry,
-                repository,
-                tag,
-                digest: expected_digest,
-                media_type,
-            })
-        })?;
-        pushed
+            // Read it back rather than trust the write: the tag must name the pushed digest.
+            let readback = auth(
+                client.head(
+                    base.join(&format!("/v2/{repository}/manifests/{tag}"))
+                        .map_err(|e| ImagePublishError::Registry {
+                            registry: registry.clone(),
+                            detail: e.to_string(),
+                        })?,
+                ),
+            )
+            .send()
+            .await
+            .map_err(|e| ImagePublishError::Registry {
+                registry: registry.clone(),
+                detail: e.to_string(),
+            })?;
+            let actual = readback
+                .headers()
+                .get("docker-content-digest")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("<absent>")
+                .to_owned();
+            if !readback.status().is_success() || actual != digest {
+                return Err(ImagePublishError::DigestMismatch {
+                    repository,
+                    tag,
+                    expected: digest,
+                    actual,
+                });
+            }
+            Ok(())
+        })?
     }
 }
 
@@ -795,20 +1047,81 @@ pub fn image_tag(target: &ReleaseTarget, version: SemVer) -> String {
     format!("{}v{version}", target.tag_prefix.as_deref().unwrap_or(""))
 }
 
-/// Release every image target: resolve the 0400 slot, build or open the layout, push, and return
-/// the digests. Idempotent per tag; refuses (never prompts, never falls back).
+fn image_targets(targets: &[ReleaseTarget]) -> Vec<&ReleaseTarget> {
+    targets.iter().filter(|t| t.is_image()).collect()
+}
+
+fn slot_for(options: &ImageReleaseOptions<'_>, registry_name: &str) -> PushCredentialSlot {
+    match options.slot_dir {
+        Some(dir) => PushCredentialSlot::at(registry_name, dir.join(format!("{registry_name}.push-token"))),
+        None => PushCredentialSlot::from_env(registry_name),
+    }
+}
+
+fn layout_path(options: &ImageReleaseOptions<'_>, repo_root: &Path) -> PathBuf {
+    options.layout_dir.map_or_else(
+        || repo_root.join(".caretaker").join("image-layout"),
+        Path::to_path_buf,
+    )
+}
+
+fn ensure_layout(options: &ImageReleaseOptions<'_>, repo_root: &Path) -> Result<PathBuf, ImageReleaseError> {
+    let path = layout_path(options, repo_root);
+    if !path.exists() {
+        if let Some(command) = options.build_command {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(command)
+                .current_dir(repo_root)
+                .env("CARETAKER_IMAGE_LAYOUT_DIR", &path)
+                .output()
+                .map_err(|e| ImageReleaseError::BuildFailed {
+                    command: command.to_owned(),
+                    status: format!("could not start: {e}"),
+                    stderr: String::new(),
+                })?;
+            if !out.status.success() {
+                return Err(ImageReleaseError::BuildFailed {
+                    command: command.to_owned(),
+                    status: out.status.to_string(),
+                    stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+                });
+            }
+        } else {
+            return Err(ImageReleaseError::NoLayout { path });
+        }
+    }
+    Ok(path)
+}
+
+fn publisher_for<'a>(
+    options: &'a ImageReleaseOptions<'_>,
+    registry_name: &str,
+    default: &'a mut Option<OciRegistryPublisher>,
+) -> Result<&'a dyn ImagePublisher, ImageReleaseError> {
+    match options.publisher {
+        Some(p) => Ok(p),
+        None => {
+            let publisher = OciRegistryPublisher::from_env(registry_name)?;
+            let held = default.insert(publisher);
+            Ok(&*held)
+        }
+    }
+}
+
+/// Push every image target by digest (no tag): resolve the 0400 slot first, build or open the
+/// layout, upload. Returns the pushed digests; [`publish_image_tags`] writes the tags afterwards.
 pub fn release_images(
     targets: &[ReleaseTarget],
     version: SemVer,
     repo_root: &Path,
     options: &ImageReleaseOptions<'_>,
-) -> Result<Vec<ImageDigest>, ImageReleaseError> {
-    let images: Vec<&ReleaseTarget> = targets.iter().filter(|t| t.is_image()).collect();
+) -> Result<Vec<PushedImage>, ImageReleaseError> {
+    let images = image_targets(targets);
     if images.is_empty() {
         return Ok(Vec::new());
     }
-    let mut digests = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
     for target in images {
         let registry_name =
             target
@@ -817,64 +1130,99 @@ pub fn release_images(
                 .ok_or_else(|| ImageReleaseError::UnnamedRegistry {
                     target: target.display_id(),
                 })?;
-        let slot = match options.slot_dir {
-            Some(dir) => {
-                PushCredentialSlot::at(registry_name, dir.join(format!("{registry_name}.push-token")))
-            }
-            None => PushCredentialSlot::from_env(registry_name),
-        };
         // Fail-closed before anything is built: no slot, no push.
-        let credential = slot.open()?;
-        let default_publisher;
-        let publisher: &dyn ImagePublisher = match options.publisher {
-            Some(p) => p,
-            None => {
-                default_publisher = OciRegistryPublisher::from_env(registry_name)?;
-                &default_publisher
-            }
-        };
-        let layout_path = options.layout_dir.map_or_else(
-            || repo_root.join(".caretaker").join("image-layout"),
-            Path::to_path_buf,
-        );
-        if !layout_path.exists() {
-            if let Some(command) = options.build_command {
-                let out = std::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(command)
-                    .current_dir(repo_root)
-                    .env("CARETAKER_IMAGE_LAYOUT_DIR", &layout_path)
-                    .output()
-                    .map_err(|e| ImageReleaseError::BuildFailed {
-                        command: command.to_owned(),
-                        status: format!("could not start: {e}"),
-                        stderr: String::new(),
-                    })?;
-                if !out.status.success() {
-                    return Err(ImageReleaseError::BuildFailed {
-                        command: command.to_owned(),
-                        status: out.status.to_string(),
-                        stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-                    });
-                }
-            } else {
-                return Err(ImageReleaseError::NoLayout { path: layout_path });
-            }
-        }
-        let layout = OciLayout::open(&layout_path)?;
-        let tag = image_tag(target, version);
-        let digest = publisher.publish(&ImagePublishRequest {
+        let credential = slot_for(options, registry_name).open()?;
+        let path = ensure_layout(options, repo_root)?;
+        let layout = OciLayout::open(&path)?;
+        let mut default = None;
+        let publisher = publisher_for(options, registry_name, &mut default)?;
+        let mut digest = publisher.push(&ImagePublishRequest {
             registry_name,
             repository: &target.repository,
-            tag: &tag,
             layout: &layout,
             credential: &credential,
         })?;
-        if seen.insert(digest.digest.clone()) {
-            digests.push(digest);
-        }
+        digest.tag = image_tag(target, version);
+        out.push(PushedImage {
+            digest,
+            manifest_bytes: layout.top_bytes().to_vec(),
+        });
     }
-    Ok(digests)
+    Ok(out)
+}
+
+/// Write the tags for images already pushed by digest. This is the LAST step of a release: it runs
+/// only after the release commit and git tag exist, so a failed tag write never leaves a registry
+/// tag that git history has not earned.
+pub fn publish_image_tags(
+    pushed: &[PushedImage],
+    options: &ImageReleaseOptions<'_>,
+) -> Result<(), ImageReleaseError> {
+    for image in pushed {
+        let digest = &image.digest;
+        let credential = slot_for(options, &digest.registry).open()?;
+        let mut default = None;
+        let publisher = publisher_for(options, &digest.registry, &mut default)?;
+        publisher.tag(&ImageTagRequest {
+            registry_name: &digest.registry,
+            repository: &digest.repository,
+            tag: &digest.tag,
+            digest: &digest.digest,
+            media_type: &digest.media_type,
+            manifest_bytes: &image.manifest_bytes,
+            credential: &credential,
+        })?;
+    }
+    Ok(())
+}
+
+/// Tag a layout that was already pushed (the recovery step after a failed tag write): the same
+/// immutability check and read-back as [`publish_image_tags`], resolving the digests from the
+/// layout directory.
+pub fn tag_image_layout(
+    targets: &[ReleaseTarget],
+    version: SemVer,
+    repo_root: &Path,
+    options: &ImageReleaseOptions<'_>,
+) -> Result<Vec<ImageDigest>, ImageReleaseError> {
+    let images = image_targets(targets);
+    if images.is_empty() {
+        return Ok(Vec::new());
+    }
+    let path = layout_path(options, repo_root);
+    let layout = OciLayout::open(&path)?;
+    let mut out = Vec::new();
+    for target in images {
+        let registry_name =
+            target
+                .registry_name
+                .as_deref()
+                .ok_or_else(|| ImageReleaseError::UnnamedRegistry {
+                    target: target.display_id(),
+                })?;
+        let credential = slot_for(options, registry_name).open()?;
+        let mut default = None;
+        let publisher = publisher_for(options, registry_name, &mut default)?;
+        let digest = ImageDigest {
+            registry: registry_name.to_owned(),
+            repository: target.repository.clone(),
+            tag: image_tag(target, version),
+            digest: layout.top().digest.clone(),
+            media_type: layout.media_type().to_owned(),
+            manifests: layout.child_manifest_digests(),
+        };
+        publisher.tag(&ImageTagRequest {
+            registry_name,
+            repository: &target.repository,
+            tag: &digest.tag,
+            digest: &digest.digest,
+            media_type: &digest.media_type,
+            manifest_bytes: layout.top_bytes(),
+            credential: &credential,
+        })?;
+        out.push(digest);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -883,6 +1231,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::{Arc, Mutex};
 
     fn slot_fixture(mode: u32) -> (tempfile::TempDir, PushCredentialSlot) {
         let dir = tempfile::tempdir().unwrap();
@@ -941,58 +1290,138 @@ mod tests {
             linked.open().unwrap_err(),
             CredentialSlotError::Symlink { .. }
         ));
+
+        let (_d5, _slot5) = slot_fixture(0o400);
+        let dir_slot = PushCredentialSlot::at("freighter", _d5.path().join("a-directory"));
+        std::fs::create_dir(_d5.path().join("a-directory")).unwrap();
+        assert!(matches!(
+            dir_slot.open().unwrap_err(),
+            CredentialSlotError::NotRegularFile { .. }
+        ));
     }
 
-    /// A tiny OCI layout: one config blob, one layer blob, one manifest.
-    fn layout_fixture() -> (tempfile::TempDir, OciLayout) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::create_dir_all(root.join("blobs/sha256")).unwrap();
-        std::fs::write(root.join("oci-layout"), r#"{"imageLayoutVersion":"1.0.0"}"#).unwrap();
-        let config = b"{\"architecture\":\"amd64\",\"os\":\"linux\"}".to_vec();
-        let layer = b"fake-layer-bytes".to_vec();
-        let config_digest = format!("sha256:{}", sha256_hex(&config));
-        let layer_digest = format!("sha256:{}", sha256_hex(&layer));
-        for (digest, bytes) in [(&config_digest, &config), (&layer_digest, &layer)] {
-            std::fs::write(
-                root.join("blobs/sha256")
-                    .join(digest.trim_start_matches("sha256:")),
-                bytes,
-            )
-            .unwrap();
-        }
-        let manifest = format!(
-            r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"{config_digest}","size":{}}},"layers":[{{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":"{layer_digest}","size":{}}}]}}"#,
-            config.len(),
-            layer.len()
+    #[test]
+    fn the_owner_verdict_covers_every_branch() {
+        let path = Path::new("/slot");
+        assert_eq!(owner_verdict(1000, Some(1000), path), Ok(()));
+        assert_eq!(
+            owner_verdict(0, Some(1000), path),
+            Err(CredentialSlotError::WrongOwner {
+                path: path.to_path_buf(),
+                owner: 0,
+                caller: 1000
+            })
         );
-        let manifest_digest = format!("sha256:{}", sha256_hex(manifest.as_bytes()));
+        assert_eq!(
+            owner_verdict(1000, None, path),
+            Err(CredentialSlotError::OwnerUnverifiable {
+                path: path.to_path_buf()
+            })
+        );
+    }
+
+    /// Write one blob into the layout and return its digest.
+    fn write_blob(root: &Path, bytes: &[u8]) -> String {
+        let digest = format!("sha256:{}", sha256_hex(bytes));
         std::fs::write(
             root.join("blobs/sha256")
-                .join(manifest_digest.trim_start_matches("sha256:")),
-            &manifest,
+                .join(digest.trim_start_matches("sha256:")),
+            bytes,
         )
         .unwrap();
+        digest
+    }
+
+    fn write_manifest(root: &Path, config: &str, layer: &str) -> String {
+        let doc = format!(
+            r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"{config}","size":2}},"layers":[{{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":"{layer}","size":3}}]}}"#
+        );
+        write_blob(root, doc.as_bytes())
+    }
+
+    fn layout_root() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("blobs/sha256")).unwrap();
+        std::fs::write(dir.path().join("oci-layout"), r#"{"imageLayoutVersion":"1.0.0"}"#).unwrap();
+        dir
+    }
+
+    fn write_index(root: &Path, descriptors: &[(&str, &str, usize)]) {
+        let entries: Vec<String> = descriptors
+            .iter()
+            .map(|(media, digest, size)| {
+                format!(r#"{{"mediaType":"{media}","digest":"{digest}","size":{size}}}"#)
+            })
+            .collect();
         std::fs::write(
             root.join("index.json"),
-            format!(
-                r#"{{"schemaVersion":2,"manifests":[{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"{manifest_digest}","size":{}}}]}}"#,
-                manifest.len()
-            ),
+            format!(r#"{{"schemaVersion":2,"manifests":[{}]}}"#, entries.join(",")),
         )
         .unwrap();
+    }
+
+    fn single_layout() -> (tempfile::TempDir, OciLayout) {
+        let dir = layout_root();
+        let root = dir.path();
+        let config = write_blob(root, b"{}");
+        let layer = write_blob(root, b"layer");
+        let manifest = write_manifest(root, &config, &layer);
+        write_index(
+            root,
+            &[(
+                "application/vnd.oci.image.manifest.v1+json",
+                &manifest,
+                manifest.len(),
+            )],
+        );
+        let layout = OciLayout::open(root).unwrap();
+        (dir, layout)
+    }
+
+    fn index_layout() -> (tempfile::TempDir, OciLayout) {
+        let dir = layout_root();
+        let root = dir.path();
+        let mut children = Vec::new();
+        for arch in ["amd64", "arm64"] {
+            let config = write_blob(root, format!(r#"{{"architecture":"{arch}"}}"#).as_bytes());
+            let layer = write_blob(root, format!("layer-{arch}").as_bytes());
+            let manifest = write_manifest(root, &config, &layer);
+            children.push(manifest);
+        }
+        let entries: Vec<String> = children
+            .iter()
+            .map(|d| {
+                format!(
+                    r#"{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"{d}","size":64}}"#
+                )
+            })
+            .collect();
+        let index_doc = format!(
+            r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{}]}}"#,
+            entries.join(",")
+        );
+        let index_digest = write_blob(root, index_doc.as_bytes());
+        write_index(
+            root,
+            &[(
+                "application/vnd.oci.image.index.v1+json",
+                &index_digest,
+                index_doc.len(),
+            )],
+        );
         let layout = OciLayout::open(root).unwrap();
         (dir, layout)
     }
 
     #[test]
-    fn a_layout_is_read_only_when_every_digest_matches() {
-        let (_d, layout) = layout_fixture();
+    fn a_single_manifest_layout_is_read_only_when_every_digest_matches() {
+        let (_d, layout) = single_layout();
         assert_eq!(layout.blobs().len(), 2);
-        assert!(layout.manifest().digest.starts_with("sha256:"));
+        assert_eq!(layout.manifests().len(), 1);
+        assert!(layout.child_manifest_digests().is_empty());
 
         // Corrupt one byte of a layer -> refused.
-        let layer = layout.blobs()[1].digest.trim_start_matches("sha256:");
+        let layer = layout.blobs()[0].digest.trim_start_matches("sha256:");
         let path = layout.root().join("blobs/sha256").join(layer);
         std::fs::write(&path, b"corrupted").unwrap();
         assert!(matches!(
@@ -1001,41 +1430,103 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_multi_platform_layout_is_an_index_with_every_child_manifest() {
+        let (_d, layout) = index_layout();
+        // Two platform manifests, then the index.
+        assert_eq!(layout.manifests().len(), 3);
+        assert!(is_index_media_type(layout.media_type()));
+        assert_eq!(layout.child_manifest_digests().len(), 2);
+        assert_eq!(layout.blobs().len(), 4);
+
+        // A layout with more than one top-level entry is refused.
+        let dir = layout_root();
+        let root = dir.path();
+        let config = write_blob(root, b"{}");
+        let layer = write_blob(root, b"layer");
+        let manifest = write_manifest(root, &config, &layer);
+        write_index(
+            root,
+            &[
+                ("application/vnd.oci.image.manifest.v1+json", &manifest, 1),
+                ("application/vnd.oci.image.manifest.v1+json", &manifest, 1),
+            ],
+        );
+        assert!(matches!(
+            OciLayout::open(root).unwrap_err(),
+            ImageLayoutError::NotOneManifest { count: 2, .. }
+        ));
+
+        // An index that also carries a config is not an index.
+        let dir = layout_root();
+        let root = dir.path();
+        let bad = write_blob(
+            root,
+            br#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","config":{"mediaType":"x","digest":"sha256:00","size":1},"manifests":[]}"#,
+        );
+        write_index(root, &[("application/vnd.oci.image.index.v1+json", &bad, 1)]);
+        assert!(matches!(
+            OciLayout::open(root).unwrap_err(),
+            ImageLayoutError::BadManifest { .. }
+        ));
+    }
+
     #[derive(Default)]
     struct FakePublisher {
-        pushes: std::sync::Mutex<Vec<(String, String, String)>>,
-        digest: Option<String>,
-        refuse: Option<String>,
+        pushes: Mutex<Vec<(String, String)>>,
+        tags: Mutex<Vec<String>>,
+        digest: String,
+        refuse_push: bool,
+        refuse_tag: bool,
     }
 
     impl ImagePublisher for FakePublisher {
-        fn publish(&self, request: &ImagePublishRequest<'_>) -> Result<ImageDigest, ImagePublishError> {
-            if let Some(reason) = &self.refuse {
+        fn push(&self, request: &ImagePublishRequest<'_>) -> Result<ImageDigest, ImagePublishError> {
+            if self.refuse_push {
                 return Err(ImagePublishError::Registry {
                     registry: request.registry_name.to_owned(),
-                    detail: reason.clone(),
+                    detail: "push refused".to_owned(),
                 });
             }
-            self.pushes.lock().unwrap().push((
-                request.registry_name.to_owned(),
-                request.repository.to_owned(),
-                request.tag.to_owned(),
-            ));
+            self.pushes
+                .lock()
+                .unwrap()
+                .push((request.repository.to_owned(), request.layout.top().digest.clone()));
             Ok(ImageDigest {
                 registry: request.registry_name.to_owned(),
                 repository: request.repository.to_owned(),
-                tag: request.tag.to_owned(),
-                digest: self
-                    .digest
-                    .clone()
-                    .unwrap_or_else(|| format!("sha256:{}", "0".repeat(64))),
-                media_type: request.layout.manifest_media_type().to_owned(),
+                tag: String::new(),
+                digest: self.digest.clone(),
+                media_type: request.layout.media_type().to_owned(),
+                manifests: request.layout.child_manifest_digests(),
             })
+        }
+
+        fn tag(&self, request: &ImageTagRequest<'_>) -> Result<(), ImagePublishError> {
+            if self.refuse_tag {
+                return Err(ImagePublishError::Registry {
+                    registry: request.registry_name.to_owned(),
+                    detail: "tag refused".to_owned(),
+                });
+            }
+            self.tags
+                .lock()
+                .unwrap()
+                .push(format!("{}:{}", request.repository, request.tag));
+            Ok(())
         }
     }
 
     fn image_target() -> ReleaseTarget {
-        ReleaseTarget::image_private("freighter", "0security/console")
+        ReleaseTarget::image_private("freighter", "0sec-labs/0security")
+    }
+
+    fn version() -> SemVer {
+        SemVer {
+            major: 0,
+            minor: 2,
+            patch: 0,
+        }
     }
 
     #[test]
@@ -1047,13 +1538,9 @@ mod tests {
         );
         let publisher = FakePublisher::default();
         let dir = tempfile::tempdir().unwrap();
-        let digests = release_images(
+        let pushed = release_images(
             &[cargo_only],
-            SemVer {
-                major: 0,
-                minor: 2,
-                patch: 0,
-            },
+            version(),
             dir.path(),
             &ImageReleaseOptions {
                 publisher: Some(&publisher),
@@ -1061,14 +1548,17 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(digests.is_empty());
+        assert!(pushed.is_empty());
         assert!(publisher.pushes.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn a_repo_with_an_image_target_plans_and_pushes_it() {
-        let publisher = FakePublisher::default();
-        let (layout_dir, _layout) = layout_fixture();
+    fn a_repo_with_an_image_target_pushes_by_digest_and_tags_afterwards() {
+        let publisher = FakePublisher {
+            digest: "sha256:top".to_owned(),
+            ..Default::default()
+        };
+        let (layout_dir, _layout) = index_layout();
         let (slot_dir, _slot) = {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("freighter.push-token");
@@ -1077,43 +1567,40 @@ mod tests {
             (dir, path)
         };
         let repo = tempfile::tempdir().unwrap();
-        let digests = release_images(
-            &[image_target()],
-            SemVer {
-                major: 0,
-                minor: 2,
-                patch: 0,
-            },
-            repo.path(),
-            &ImageReleaseOptions {
-                publisher: Some(&publisher),
-                layout_dir: Some(layout_dir.path()),
-                build_command: None,
-                slot_dir: Some(slot_dir.path()),
-            },
-        )
-        .unwrap();
-        assert_eq!(digests.len(), 1);
-        assert_eq!(digests[0].tag, "v0.2.0");
-        assert_eq!(digests[0].repository, "0security/console");
+        let options = ImageReleaseOptions {
+            publisher: Some(&publisher),
+            layout_dir: Some(layout_dir.path()),
+            build_command: None,
+            slot_dir: Some(slot_dir.path()),
+        };
+        let pushed = release_images(&[image_target()], version(), repo.path(), &options).unwrap();
+        assert_eq!(pushed.len(), 1);
+        assert_eq!(pushed[0].digest.tag, "v0.2.0");
+        assert_eq!(pushed[0].digest.digest, "sha256:top");
+        assert_eq!(pushed[0].digest.manifests.len(), 2);
+        // Push writes no tag.
+        assert!(publisher.tags.lock().unwrap().is_empty());
         let pushes = publisher.pushes.lock().unwrap();
         assert_eq!(pushes.len(), 1);
-        assert_eq!(pushes[0].2, "v0.2.0");
+        assert_eq!(pushes[0].0, "0sec-labs/0security");
+        drop(pushes);
+
+        publish_image_tags(&pushed, &options).unwrap();
+        assert_eq!(
+            publisher.tags.lock().unwrap().as_slice(),
+            ["0sec-labs/0security:v0.2.0"]
+        );
     }
 
     #[test]
     fn a_missing_slot_fails_closed_before_anything_is_pushed() {
         let publisher = FakePublisher::default();
-        let (layout_dir, _layout) = layout_fixture();
+        let (layout_dir, _layout) = single_layout();
         let empty_slot_dir = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
         let err = release_images(
             &[image_target()],
-            SemVer {
-                major: 0,
-                minor: 2,
-                patch: 0,
-            },
+            version(),
             repo.path(),
             &ImageReleaseOptions {
                 publisher: Some(&publisher),
@@ -1130,76 +1617,195 @@ mod tests {
         assert!(publisher.pushes.lock().unwrap().is_empty());
     }
 
-    fn spawn_oci_mock() -> (String, std::thread::JoinHandle<Vec<String>>) {
+    #[test]
+    fn a_refused_push_is_typed_and_writes_no_tag() {
+        let publisher = FakePublisher {
+            refuse_push: true,
+            ..Default::default()
+        };
+        let (layout_dir, _layout) = single_layout();
+        let (slot_dir, _slot) = {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("freighter.push-token");
+            std::fs::write(&path, "fixture-token\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+            (dir, path)
+        };
+        let repo = tempfile::tempdir().unwrap();
+        let err = release_images(
+            &[image_target()],
+            version(),
+            repo.path(),
+            &ImageReleaseOptions {
+                publisher: Some(&publisher),
+                layout_dir: Some(layout_dir.path()),
+                build_command: None,
+                slot_dir: Some(slot_dir.path()),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, ImageReleaseError::Publish(_)));
+        assert!(publisher.tags.lock().unwrap().is_empty());
+    }
+
+    /// A minimal OCI registry: records every request line, answers uploads, accepts manifests by
+    /// digest or tag, and reports the tag's digest on HEAD once it was written.
+    struct MockRegistry {
+        base: String,
+        requests: Arc<Mutex<Vec<String>>>,
+        tag_digest: Arc<Mutex<Option<String>>>,
+        handle: std::thread::JoinHandle<()>,
+    }
+
+    impl MockRegistry {
+        fn url(&self) -> String {
+            self.base.clone()
+        }
+    }
+
+    fn spawn_mock_registry(existing: Option<&str>, top: String) -> MockRegistry {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let tag_digest = Arc::new(Mutex::new(existing.map(str::to_owned)));
+        let seen = Arc::clone(&requests);
+        let digest_state = Arc::clone(&tag_digest);
         let handle = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            // 1 HEAD manifest, 1 POST + 1 PUT per blob (2), 1 PUT manifest.
-            for _ in 0..6 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 4096];
-                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match stream.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut idle = deadline;
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        idle = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match stream.read(&mut chunk) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                            }
+                        }
+                        let head = String::from_utf8_lossy(&buf).into_owned();
+                        let first = head.lines().next().unwrap_or_default().to_owned();
+                        seen.lock().unwrap().push(first.clone());
+                        let mut parts = first.split_whitespace();
+                        let method = parts.next().unwrap_or_default();
+                        let path = parts.next().unwrap_or_default();
+                        let response = if method == "HEAD" && path.contains("/manifests/") {
+                            let current = digest_state.lock().unwrap().clone();
+                            match current {
+                                Some(d) => format!(
+                                    "HTTP/1.1 200 OK\r\nDocker-Content-Digest: {d}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                ),
+                                None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                            }
+                        } else if method == "POST" && path.contains("/blobs/uploads/") {
+                            "HTTP/1.1 202 Accepted\r\nLocation: /v2/0sec-labs/0security/blobs/uploads/u1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                        } else if method == "PUT" && path.contains("/blobs/uploads/") {
+                            "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_owned()
+                        } else if method == "PUT" && path.contains("/manifests/") {
+                            let reference = path.rsplit('/').next().unwrap_or_default();
+                            if !reference.starts_with("sha256:") {
+                                *digest_state.lock().unwrap() = Some(top.clone());
+                            }
+                            "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_owned()
+                        } else {
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .to_owned()
+                        };
+                        let _ = stream.write_all(response.as_bytes());
                     }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if std::time::Instant::now() > idle {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => break,
                 }
-                let head = String::from_utf8_lossy(&buf).into_owned();
-                let first = head.lines().next().unwrap_or_default().to_owned();
-                seen.push(first.clone());
-                let response = if first.starts_with("HEAD") {
-                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
-                } else if first.starts_with("POST") {
-                    "HTTP/1.1 202 Accepted\r\nLocation: /v2/0security/console/blobs/uploads/upload-1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        .to_owned()
-                } else if first.starts_with("PUT") {
-                    "HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
-                } else {
-                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
-                };
-                let _ = stream.write_all(response.as_bytes());
             }
-            seen
         });
-        (format!("http://{addr}"), handle)
+        MockRegistry {
+            base,
+            requests,
+            tag_digest,
+            handle,
+        }
     }
 
     #[test]
-    fn the_real_publisher_uploads_blobs_and_the_manifest_and_refuses_a_moved_tag() {
-        let (base, handle) = spawn_oci_mock();
-        let (_layout_dir, layout) = layout_fixture();
+    fn the_real_publisher_pushes_by_digest_then_tags_and_reads_it_back() {
+        let (_layout_dir, layout) = index_layout();
+        let top = layout.top().digest.clone();
+        let mock = spawn_mock_registry(None, top.clone());
         let (_slot_dir, slot) = slot_fixture(0o400);
         let credential = slot.open().unwrap();
         let publisher = OciRegistryPublisher {
-            base_url: Url::parse(&base).unwrap(),
+            base_url: Url::parse(&mock.url()).unwrap(),
             timeout: Duration::from_secs(5),
         };
-        let request = ImagePublishRequest {
-            registry_name: "freighter",
-            repository: "0security/console",
-            tag: "v0.2.0",
-            layout: &layout,
-            credential: &credential,
+        let pushed = publisher
+            .push(&ImagePublishRequest {
+                registry_name: "freighter",
+                repository: "0sec-labs/0security",
+                layout: &layout,
+                credential: &credential,
+            })
+            .unwrap();
+        assert_eq!(pushed.digest, top);
+        assert_eq!(pushed.manifests.len(), 2);
+        publisher
+            .tag(&ImageTagRequest {
+                registry_name: "freighter",
+                repository: "0sec-labs/0security",
+                tag: "v0.2.0",
+                digest: &top,
+                media_type: layout.media_type(),
+                manifest_bytes: layout.top_bytes(),
+                credential: &credential,
+            })
+            .unwrap();
+        assert_eq!(mock.tag_digest.lock().unwrap().as_deref(), Some(top.as_str()));
+        mock.handle.join().unwrap();
+        let requests = mock.requests.lock().unwrap();
+        // Three manifests by digest (two platforms + the index), blobs, then HEAD/PUT/HEAD for the tag.
+        let manifest_puts = requests
+            .iter()
+            .filter(|r| r.starts_with("PUT") && r.contains("/manifests/sha256:"))
+            .count();
+        assert_eq!(manifest_puts, 3, "{requests:?}");
+        assert_eq!(
+            requests.iter().filter(|r| r.starts_with("HEAD")).count(),
+            2,
+            "{requests:?}"
+        );
+    }
+
+    #[test]
+    fn the_real_publisher_refuses_to_move_an_existing_tag() {
+        let (_layout_dir, layout) = single_layout();
+        let mock = spawn_mock_registry(Some("sha256:someone-else"), layout.top().digest.clone());
+        let (_slot_dir, slot) = slot_fixture(0o400);
+        let credential = slot.open().unwrap();
+        let publisher = OciRegistryPublisher {
+            base_url: Url::parse(&mock.url()).unwrap(),
+            timeout: Duration::from_secs(5),
         };
-        // The mock reports no Docker-Content-Digest on the manifest PUT, so the local digest stands.
-        let digest = publisher.publish(&request).unwrap();
-        assert_eq!(digest.digest, layout.manifest().digest);
-        let seen = handle.join().unwrap();
-        assert!(seen[0].starts_with("HEAD"), "{seen:?}");
-        assert!(seen.iter().any(|s| s.starts_with("POST")), "{seen:?}");
-        assert!(
-            seen.iter()
-                .filter(|s| s.starts_with("PUT") && s.contains("uploads"))
-                .count()
-                == 2,
-            "{seen:?}"
-        );
-        assert!(
-            seen.iter()
-                .any(|s| s.starts_with("PUT") && !s.contains("uploads")),
-            "{seen:?}"
-        );
+        let err = publisher
+            .tag(&ImageTagRequest {
+                registry_name: "freighter",
+                repository: "0sec-labs/0security",
+                tag: "v0.2.0",
+                digest: &layout.top().digest,
+                media_type: layout.media_type(),
+                manifest_bytes: layout.top_bytes(),
+                credential: &credential,
+            })
+            .unwrap_err();
+        assert!(matches!(err, ImagePublishError::TagImmutable { .. }), "{err}");
+        mock.handle.join().unwrap();
     }
 }

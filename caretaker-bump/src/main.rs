@@ -143,6 +143,19 @@ enum Cmd {
         #[arg(long)]
         push: bool,
     },
+
+    /// Write the registry tag for an image release whose git release already exists (recovery
+    /// after a failed tag write: the manifests are in the registry by digest).
+    ImageTag {
+        /// The released version whose tag (`v<version>`) to write.
+        #[arg(long)]
+        version: String,
+
+        /// The OCI image layout directory of the release (defaults to
+        /// `<repo>/.caretaker/image-layout`).
+        #[arg(long)]
+        image_layout: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -355,6 +368,23 @@ fn main() -> Result<()> {
                 }
             }
             println!("tagged {tag}");
+        }
+        Cmd::ImageTag {
+            version,
+            image_layout,
+        } => {
+            let v = SemVer::parse(version.trim_start_matches('v'))?;
+            let cfg = load_release_targets(&cli.repo, cli.release_targets.as_deref())?
+                .ok_or_else(|| anyhow::anyhow!("no .caretaker/release-targets.toml: nothing to tag"))?;
+            let options = ImageReleaseOptions {
+                publisher: None,
+                layout_dir: image_layout.as_deref(),
+                build_command: None,
+                slot_dir: None,
+            };
+            for digest in caretaker_bump::image::tag_image_layout(&cfg.targets, v, &cli.repo, &options)? {
+                println!("image:           {digest}");
+            }
         }
     }
     Ok(())

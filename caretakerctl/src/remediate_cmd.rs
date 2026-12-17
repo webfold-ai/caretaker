@@ -105,6 +105,12 @@ pub struct BumpArgs {
     /// Never waives `registry-ahead-of-history` or `registry-tag-history-never-earned`.
     #[arg(long = "allow-unverified-registry", value_name = "REASON")]
     allow_unverified_registry: Option<String>,
+    /// A prebuilt OCI image layout directory for `kind = "image"` targets.
+    #[arg(long)]
+    image_layout: Option<PathBuf>,
+    /// A command that builds the OCI image layout for `kind = "image"` targets.
+    #[arg(long)]
+    image_build_command: Option<String>,
 }
 
 pub fn bump(a: BumpArgs) -> Result<()> {
@@ -201,7 +207,12 @@ pub fn bump(a: BumpArgs) -> Result<()> {
             source: None,
             remote_tags_override: None,
         },
-        images: ImageReleaseOptions::default(),
+        images: ImageReleaseOptions {
+            publisher: None,
+            layout_dir: a.image_layout.as_deref(),
+            build_command: a.image_build_command.as_deref(),
+            slot_dir: None,
+        },
     })
     .context("applying the bump")?;
     if a.json {

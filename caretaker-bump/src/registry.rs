@@ -53,6 +53,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::history::{remote_git_tags, HistoryError};
+use crate::image::PushCredentialSlot;
 use crate::version::SemVer;
 
 /// Default path to the per-repository release target configuration, relative to the repo root.
@@ -333,6 +334,13 @@ impl ReleaseTarget {
                 }
             }
             kind => {
+                if self.is_image() {
+                    return Err(TargetConfigError::InvalidTarget {
+                        target: self.display_id(),
+                        reason: "an image target publishes to the private registry: set registry = \"private\" with registry_name and api = \"oci\""
+                            .to_owned(),
+                    });
+                }
                 if self.registry_name.is_some() || self.api.is_some() {
                     return Err(TargetConfigError::InvalidTarget {
                         target: self.display_id(),
@@ -1585,24 +1593,22 @@ impl PrivateRegistrySource {
 
     fn token(
         &self,
+        registry_name: &str,
         endpoint: &PrivateRegistryEndpoint,
         target_id: &str,
     ) -> Result<Option<String>, RegistryReadError> {
         let Some(path) = &endpoint.token_file else {
             return Ok(None);
         };
-        let token = std::fs::read_to_string(path).map_err(|e| RegistryReadError::Network {
-            target: target_id.to_owned(),
-            detail: format!("could not read the credential file at {}: {e}", path.display()),
-        })?;
-        let token = token.trim();
-        if token.is_empty() {
-            return Err(RegistryReadError::Network {
+        // The read token is held to the same standard as the push slot: regular, 0400, owned by
+        // the caller. A token file that is world-readable is not a credential file.
+        let credential = PushCredentialSlot::at(registry_name, path)
+            .open_existing()
+            .map_err(|e| RegistryReadError::Network {
                 target: target_id.to_owned(),
-                detail: format!("the credential file at {} is empty", path.display()),
-            });
-        }
-        Ok(Some(token.to_owned()))
+                detail: e.to_string(),
+            })?;
+        Ok(Some(credential.expose().to_owned()))
     }
 
     fn fetch_cargo(
@@ -1775,7 +1781,7 @@ impl RegistrySource for PrivateRegistrySource {
         })?;
         let endpoint = self.endpoint_for(name);
         let prefix = private_registry_env_prefix(name);
-        let token = self.token(&endpoint, &target_id)?;
+        let token = self.token(name, &endpoint, &target_id)?;
         match api {
             PrivateRegistryApi::Cargo => {
                 let Some(base) = endpoint.cargo_index_url.as_deref() else {
@@ -2435,6 +2441,8 @@ repository = "webfold/pii-svc"
         for bad in [
             "[[target]]\nkind = \"image\"\nregistry = \"private\"\nregistry_name = \"freighter\"\napi = \"cargo\"\nrepository = \"0security/console\"\n",
             "[[target]]\nkind = \"image\"\nregistry = \"crates.io\"\nrepository = \"caretaker\"\n",
+            "[[target]]\nkind = \"image\"\nregistry = \"docker.io\"\nrepository = \"webfold/terredactal\"\n",
+            "[[target]]\nkind = \"image\"\nregistry = \"ghcr.io\"\nrepository = \"webfold-ai/console\"\n",
             "[[target]]\nkind = \"image\"\nregistry = \"docker.io\"\n",
             "[[target]]\nkind = \"layer\"\nregistry = \"docker.io\"\nrepository = \"webfold/terredactal\"\n",
         ] {
