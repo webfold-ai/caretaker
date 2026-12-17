@@ -25,7 +25,7 @@ change will take effect anywhere.
 | `caretaker-pins` | `caretaker-datasource` | moves every stale `git` dependency pin to what its remote offers, aligns duplicates, refreshes the lock (`check`, `apply`, `sync`) | `fleet-update.sh` stage 1–2 (daily CronJob) |
 | `caretaker-toolchain` | `caretaker-datasource` | makes every compiler pin agree (`rust-toolchain.toml`, Dockerfile, `flake.nix`, workflows) and raises MSRV to what the graph needs | `fleet-update.sh` stage 3 |
 | `caretakers-bump` | `caretaker-bump` | conventional commits → semver bump + `Cargo.toml`/`Cargo.lock`/`CHANGELOG.md` + tag (`plan`, `apply`, `tag`), with the fail-closed registry guard over `.caretaker/release-targets.toml` (`RELEASE.md`) | `fleet-update.sh` stage 4; `semver.yml` gate; `release-on-main.yml` in the crates |
-| `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain`, `token` (the managed GitHub App installation-token slot, [`github-token-slot.md`](github-token-slot.md)), the `webfold-ml` model/dataset gate, the `model-check` everystate gate (see below), and the remediation libraries `bump`, `drift`, `plan`, `merge` (each with `--dry-run`; see below) | a person, `caretakerctl verify` in CI profiles, and the `webfold-ml` gate on a PR; the `model-check` ci.yml job ships with the work for a maintainer to apply |
+| `caretakerctl` | `caretakerctl` | the operator CLI: `inventory`, `ossf`, `verify --profile`, `toolchain`, `token` (the managed GitHub App installation-token slot, [`github-token-slot.md`](github-token-slot.md)), the `webfold-ml` model/dataset gate, the `model-check` everystate gate, the harness policy change path `policy check | sign | apply | show | load` (see below), and the remediation libraries `bump`, `drift`, `plan`, `merge` (each with `--dry-run`; see below) | a person, `caretakerctl verify` in CI profiles, and the `webfold-ml` gate on a PR; the `model-check` ci.yml job ships with the work for a maintainer to apply |
 | `caretaker-gate` | `caretaker-gates` | one mechanical gate, run standalone (`build-box`, `profile`) | `caretakerctl verify`, the box |
 | `cargo-slot` | `caretaker-gates` | the build lane: resource gate (disk, memory, swap churn, swap headroom), one flock slot, capped systemd scope; exit 75 = could not start | workers, the box; see the build-slot practice |
 | `spbench` | `caretaker-spbench` | benchmark runner and statistics for wall-clock runs of external commands | a person / `caretaker-harness` |
@@ -52,6 +52,36 @@ each subcommand is a call into its library, and `--dry-run` computes and prints 
 because `fleet-update.sh`, `semver.yml` and `drift.yml` call them. `merge` stops at "propose": it asks the
 authorizer and, without `--dry-run`, builds a candidate. It has no path to the forge merge call, which is the
 daemon's, behind a human approval. Offline `plan` takes `--versions-file`; without it `plan` asks crates.io.
+
+### `caretakerctl policy check | sign | apply | show | load` (the harness policy artefact)
+
+The owner floors of the agent harness as one reviewed, signed, versioned document, `policy/harness-policy.toml`
+(Operately T3; [`policy.md`](policy.md) is the page). The schema is `caretaker-domain::harness_policy` (strict:
+unknown keys, unknown variants, duplicate and missing keys are refused); the change path is the crate
+`caretaker-harness-policy`, called from `caretakerctl/src/policy_cmd.rs`. A change is a pull request; `policy check`
+is the pull-request stage; `policy sign` writes a `policy_apply` evidence record under a **stable** key
+(`--signing-key-file`, no throwaway fallback) and asks the forge for the review proof: through `gh api` and the
+repository's `origin`, the commit must be the merge commit of a **merged pull request approved by a login other
+than its author**, whose head holds the artefact's blob (never the commit's text: a `(#N)` subject or a local merge
+is refused), every list read to its last page; a forge that cannot be asked, or a page that cannot be read, refuses
+too. The basis is in the signed record. `policy apply` re-asks,
+verifies the signed record against `--keys-dir`, compares the bytes with the signed copy and installs them with a
+receipt (one step per stage); `policy show --receipt` prints the digest chain, every link verified; `policy load
+--digest` is the read API T4's hook will call and refuses by name (no applied record, unsigned or untrusted record,
+broken chain, a copy altered by even one byte). Everything lands under the repository's `.caretaker/policy/`
+(git-ignored). Exit codes: 0 did what it says, 2 REFUSED (recorded), 1 could not run. **Nothing consumes the
+artefact yet**; the compiled-in tables in `telos-hook` still enforce. The repository's `Main` ruleset carries no
+pull-request rule, so this proof is where that rule is enforced until the owner adds it ([`policy.md`](policy.md)).
+
+The negative controls are unit tests in `caretaker-harness-policy/src/apply.rs` (so CI's `--lib` run executes
+them): a direct push, a subject that claims `(#N)`, a local `--no-ff` merge and a merged pull request nobody but
+its author approved are each refused at sign and at apply, the refusal a signed record; a forge that cannot be
+asked is refused as `review-unverifiable`; a missing, blanked, untrusted or forged signature is refused at apply;
+an altered copy (the applied one or the signed one) is named by byte offset at read-back, and at apply when the
+signed record is for other bytes (an uncommitted edit after sign is `uncommitted-change`, from git's comparison);
+an edited stream line breaks the chain. The CLI half drives the real binary with a stand-in `gh` on `PATH` in
+`caretakerctl/tests/harness_policy.rs` (6 rows) and `caretakerctl/tests/harness_policy_forge.rs` (9 rows; the
+review's G1: 0 of 6 against the binary at `5b7033a`, 6 of 6 after; its G3: 0 of 3 at `bd404e6`, 3 of 3 after).
 
 ### `caretakerctl webfold-ml`
 
@@ -131,6 +161,9 @@ What is done about it, for the evidence receipt and the mode guard: those rows' 
 - `caretakerctl/tests/remediate.rs` (33 rows) and the `caretakerctl` bin unit tests (5): the rows drive the real binary (`CARGO_BIN_EXE_caretakerctl` exists only in integration tests), so they cannot be moved into a unit test without re-implementing the process-level check;
 - `caretaker-bump/tests/force_reason.rs` (4 rows): the same, for the `caretakers-bump` binary;
 - `caretaker-merge/tests/isolation.rs` (8 rows), the proof that a merge candidate never touches the checkout it was pointed at. Not moved here; it could be moved the same way;
+- `caretakerctl/tests/harness_policy.rs` (6 rows) and `caretakerctl/tests/harness_policy_forge.rs` (9 rows): the
+  harness policy change path through the real binary. The negative controls themselves are unit tests in
+  `caretaker-harness-policy` and do run under `--lib`;
 - everything else under `tests/`, for example `caretaker-drift/tests/checks.rs` (24 rows). A drift test failed on `main` for a while without CI noticing, because CI never ran it.
 
 Mode-dependent rows (a read-only file) cannot be built as uid 0. They print `SKIPPED <row>: file modes not enforced for uid 0: mode-dependent rows skipped` and, with `CARETAKER_REQUIRE_MODE_ROWS=1`, fail instead of passing hollow.
@@ -259,6 +292,7 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 | `throw-apeiron-at-it.md` — the operating model | deciding how to solve a workload |
 | `autofa-and-the-failure-bank.md` — AutoFA | the failure bank |
 | `harness-policy.md` — harness policy by deployment (pointer) | the agent harness's owner floors as a caretaker policy artefact: where the design lives (telos) and what M1 adds here |
+| `policy.md` — the harness policy artefact | the schema of `policy/harness-policy.toml`, the change path (`policy check | sign | apply | show | load`), the receipt, the digest chain, the read API, and the limits |
 
 ## Practices
 

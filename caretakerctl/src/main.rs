@@ -6,8 +6,10 @@
 //! - `inventory list` — list repository records.
 //! - `inventory show <repo-id>` — single repository detail.
 //! - `inventory plan <repo-id>` — latest plan for a repository.
-//! - `policy validate` — validate the embedded policy bundle.
-//! - `policy digest` — print the embedded policy bundle digest.
+//! - `policy validate` / `policy digest` — the embedded merge-policy bundle.
+//! - `policy check | sign | apply | show | load` — the harness policy artefact's change path
+//!   (policy/harness-policy.toml; docs/policy.md): check a pull request's change, sign a reviewed one into
+//!   the evidence stream with a stable key, apply it with a receipt, read the chain and the document back.
 //! - `qa show|diffs|findings <change-id>` — QA runs, pending visual diffs, findings.
 //! - `qa accept|reject <baseline-id>` — human-only baseline decisions (token from env).
 //! - `qa check` — run the configured QA checks locally, standalone.
@@ -31,6 +33,7 @@
 
 mod ml_cmd;
 mod model_check_cmd;
+mod policy_cmd;
 mod qa_cmd;
 mod remediate_cmd;
 mod token_cmd;
@@ -238,12 +241,17 @@ enum InventoryCmd {
     Plan { id: String },
 }
 
+/// `caretakerctl policy`: the embedded merge-policy bundle (`validate`, `digest`) and the harness policy
+/// artefact's change path (`check`, `sign`, `apply`, `show`, `load`; docs/policy.md).
 #[derive(Debug, Subcommand)]
 enum PolicyCmd {
     /// Validate the embedded policy bundle and print its digest.
     Validate,
     /// Print the embedded policy bundle digest.
     Digest,
+    /// The harness policy artefact (policy/harness-policy.toml): check, sign, apply, show, load.
+    #[command(flatten)]
+    Harness(policy_cmd::HarnessPolicyCmd),
 }
 
 #[derive(Debug, Subcommand)]
@@ -385,7 +393,7 @@ fn main() -> Result<()> {
         Cmd::Inventory { cmd } => rt.block_on(inventory(&client, &args.url, cmd)),
         Cmd::Qa { cmd } => rt.block_on(qa_cmd::run(&client, &args.url, cmd)),
         Cmd::Token { cmd } => rt.block_on(token_cmd::run(cmd)),
-        Cmd::Policy { cmd } => rt.block_on(policy(cmd)),
+        Cmd::Policy { cmd } => policy_cmd::run(cmd),
         Cmd::Evidence { cmd } => evidence(cmd),
         Cmd::Ossf { cmd } => ossf(rt, cmd),
         Cmd::Bump(a) => remediate_cmd::bump(a),
@@ -473,29 +481,7 @@ async fn inventory(client: &reqwest::Client, base: &Url, cmd: InventoryCmd) -> R
     Ok(())
 }
 
-#[derive(Debug, Serialize)]
-struct PolicyValidateOutput {
-    digest: String,
-}
-
-async fn policy(cmd: PolicyCmd) -> Result<()> {
-    use caretaker::policy::PolicyLoader;
-    let loader = PolicyLoader::with_defaults();
-    let bundle = loader.load_embedded().context("loading embedded policy bundle")?;
-    match cmd {
-        PolicyCmd::Validate => {
-            let out = PolicyValidateOutput {
-                digest: bundle.digest.to_string(),
-            };
-            println!("{}", serde_json::to_string_pretty(&out)?);
-        }
-        PolicyCmd::Digest => {
-            println!("{}", bundle.digest);
-        }
-    }
-    Ok(())
-}
-
+/// `caretakerctl verify` records, one per gate.
 #[derive(Debug, Serialize)]
 struct VerifyRecord {
     kind: String,

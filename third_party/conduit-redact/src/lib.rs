@@ -45,6 +45,21 @@
 //! deliberately, and the negative cases in `tests/` are load-bearing rather than
 //! decorative. That property is also what makes redaction **idempotent**:
 //! running the pass twice produces the same output.
+//!
+//! # The clock, and wasm32
+//!
+//! One rule reads the clock: the ULID window, which accepts a timestamp up to a
+//! day ahead of now. `wasm32-unknown-unknown` has no clock -
+//! `SystemTime::now()` panics there - so the read lives in one gated function,
+//! every entry that needs it is compiled only off wasm32, and the clock-aware
+//! twin, [`redact_output_at`], is what a wasm binding calls with the host's
+//! clock. README.md states the binding's contract.
+
+// On wasm32 the clock-less entries are not compiled - they would need a clock the
+// target has none of - so the private machinery only they reach (the transcript
+// seam, the JSON walk) is unused there. It still compiles: it takes the clock as
+// a parameter like everything else. The native build enforces `dead_code`.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 mod credential;
 mod dsn;
@@ -172,16 +187,39 @@ impl Redacted {
     }
 }
 
+/// Now, in milliseconds since the Unix epoch. **The one read of the clock in
+/// this crate**, and the only thing gated on the target: `wasm32-unknown-unknown`
+/// has no clock, and `SystemTime::now()` panics there ("time not implemented on
+/// this platform") - a panic no `unwrap_or` downstream can catch, which is what
+/// the LangWatch wasm binding hit on its first bare ULID. So the read is not
+/// compiled there, and neither is any entry that would need it; a wasm binding
+/// calls [`redact_output_at`] with the host's clock instead.
+#[cfg(not(target_arch = "wasm32"))]
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
 /// Redact a plain string through all six layers.
 ///
 /// Never panics: malformed UTF-8 cannot reach here (`&str` is validated), and a
-/// span landing mid-character is dropped rather than sliced.
+/// span landing mid-character is dropped rather than sliced. Reads the clock
+/// once (the ULID window), so it is a native entry: see [`redact_output_at`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn redact(input: &str) -> Redacted {
+    redact_at(input, now_unix_ms())
+}
+
+/// [`redact`] with the clock given by the caller, so every word of one document
+/// is judged against the same instant.
+fn redact_at(input: &str, now_unix_ms: u64) -> Redacted {
     if input.is_empty() {
         return Redacted::clean(input);
     }
 
-    let mut regions = entropy::detect(input);
+    let mut regions = entropy::detect(input, now_unix_ms);
     regions.extend(vendor::detect(input));
     regions.extend(provider::detect(input));
     regions.extend(uri::detect(input));
@@ -204,11 +242,12 @@ pub fn redact(input: &str) -> Redacted {
 /// kept. A caller that grades a match by the layer that found it (the
 /// security scanner: a vendor rule is a confirmed credential, entropy alone is
 /// a guess) needs this instead. Same six detectors, nothing replaced.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn detect_categories(input: &str) -> Vec<Category> {
     if input.is_empty() {
         return Vec::new();
     }
-    let mut regions = entropy::detect(input);
+    let mut regions = entropy::detect(input, now_unix_ms());
     regions.extend(vendor::detect(input));
     regions.extend(provider::detect(input));
     regions.extend(uri::detect(input));
@@ -280,19 +319,50 @@ fn finish(input: &str, regions: Vec<region::Region>) -> Redacted {
 /// transcript's job is to record that a connection string existed, while an
 /// output seam's job is to make sure the credential in it is not readable
 /// anywhere downstream. Neither reimplements the others.
+///
+/// Reads the clock once, for the ULID window, so it exists only off
+/// `wasm32-unknown-unknown`; there, call [`redact_output_at`] with the host's
+/// clock.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn redact_output(input: &str) -> Redacted {
-    if input.is_empty() {
-        return Redacted::clean(input);
-    }
-    finish(input, output_regions(input))
+    redact_output_at(input, now_unix_ms())
 }
 
-/// Every layer the output seam runs, over one string.
+/// [`redact_output`] with the clock given by the caller - **the entry a target
+/// without a clock binds**. Compiled on every target; nothing under it reads the
+/// clock.
 ///
-/// One list, so [`redact_output`] and [`detect_output_categories`] cannot drift
-/// apart - and so a mutation that removes a layer turns the diagnostic red too.
-fn output_regions(input: &str) -> Vec<region::Region> {
-    let mut regions = entropy::detect(input);
+/// `now_unix_ms` is milliseconds since the Unix epoch (`Date.now()` on a JS
+/// host), read once by the caller. It is used for one thing: the upper bound of
+/// the ULID window, which accepts a caretaker id minted up to a day ahead of it
+/// (`ULID_CLOCK_SKEW_MS` in `entropy.rs`). A clock that is behind makes a
+/// genuinely new id look like a key and replaces it - over-redaction, never a
+/// leak - and a clock that is ahead only widens the window by the skew.
+///
+/// This is what the LangWatch wasm binding calls: on `wasm32-unknown-unknown`
+/// `SystemTime::now()` panics, so the clock-less [`redact_output`] is not
+/// compiled there and the host passes its own. README.md states the binding's
+/// export and signature.
+pub fn redact_output_at(text: &str, now_unix_ms: u64) -> Redacted {
+    if text.is_empty() {
+        return Redacted::clean(text);
+    }
+    finish(text, output_regions(text, now_unix_ms))
+}
+
+/// [`redact_output_at`] returning only the redacted string - the form a wasm
+/// binding uses, since an ABI that hands back bytes has no use for the tally.
+pub fn redact_output_text_at(text: &str, now_unix_ms: u64) -> String {
+    redact_output_at(text, now_unix_ms).text
+}
+
+/// Every layer the output seam runs, over one string, judged against a clock of
+/// `now_unix_ms`.
+///
+/// One list, so [`redact_output_at`] and `detect_output_categories` cannot
+/// drift apart - and so a mutation that removes a layer turns the diagnostic red.
+fn output_regions(input: &str, now_unix_ms: u64) -> Vec<region::Region> {
+    let mut regions = entropy::detect(input, now_unix_ms);
     regions.extend(vendor::detect(input));
     regions.extend(provider::detect(input));
     regions.extend(uri::detect_userinfo(input));
@@ -306,8 +376,9 @@ fn output_regions(input: &str) -> Vec<region::Region> {
 /// Which layers flag something in `input` at the output seam, each once - the
 /// diagnostic twin of [`redact_output`], for tests and for a caller that wants
 /// to know *what kind* of secret it is without the text.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn detect_output_categories(input: &str) -> Vec<Category> {
-    let mut found: Vec<Category> = output_regions(input)
+    let mut found: Vec<Category> = output_regions(input, now_unix_ms())
         .into_iter()
         .filter(|r| r.start < r.end)
         .map(|r| r.category)
@@ -326,10 +397,11 @@ enum Mode {
 }
 
 impl Mode {
-    fn redact(self, value: &str) -> Redacted {
+    /// The seam's flat pass, against the clock the document was handed.
+    fn redact(self, value: &str, now_unix_ms: u64) -> Redacted {
         match self {
-            Self::Transcript => redact(value),
-            Self::Output => redact_output(value),
+            Self::Transcript => redact_at(value, now_unix_ms),
+            Self::Output => redact_output_at(value, now_unix_ms),
         }
     }
 
@@ -356,32 +428,34 @@ impl Mode {
 /// prose, logs, a fragment that does not parse — goes through the flat
 /// [`redact`] pass. The counts are whichever path produced them; nothing is
 /// dropped in the dispatch.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn redact_auto(input: &str) -> Redacted {
-    redact_auto_mode(input, Mode::Transcript)
+    redact_auto_mode(input, Mode::Transcript, now_unix_ms())
 }
 
 /// [`redact_auto`] for an output seam: the same dispatch, over
 /// [`redact_output`] and [`redact_output_json`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn redact_output_auto(input: &str) -> Redacted {
-    redact_auto_mode(input, Mode::Output)
+    redact_auto_mode(input, Mode::Output, now_unix_ms())
 }
 
-fn redact_auto_mode(input: &str, mode: Mode) -> Redacted {
+fn redact_auto_mode(input: &str, mode: Mode, now_unix_ms: u64) -> Redacted {
     let trimmed = input.trim();
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
             if value.is_object() || value.is_array() {
-                return redact_json_mode(trimmed, mode);
+                return redact_json_mode(trimmed, mode, now_unix_ms);
             }
         }
         // JSONL parses as no single value, so the check above declines it and
         // the flat pass gets a document it was never meant to see. `redact_json`
         // has always walked this shape; only the dispatch could not name it.
         if is_jsonl(trimmed) {
-            return redact_json_mode(trimmed, mode);
+            return redact_json_mode(trimmed, mode, now_unix_ms);
         }
     }
-    mode.redact(input)
+    mode.redact(input, now_unix_ms)
 }
 
 /// Is this input JSONL: two or more lines, each its own JSON object or array?
@@ -423,6 +497,7 @@ fn is_jsonl(trimmed: &str) -> bool {
 /// corrupt the payload on the way back out, and there is no such thing as a
 /// secret you can find in bytes you cannot read. Callers store the payload
 /// verbatim with a binary marker instead.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn redact_bytes(input: &[u8]) -> Option<Redacted> {
     std::str::from_utf8(input).ok().map(redact)
 }
@@ -432,23 +507,25 @@ pub fn redact_bytes(input: &[u8]) -> Option<Redacted> {
 /// Accepts a single JSON value or JSONL (one value per line) — both shapes occur
 /// in agent transcripts. Any line that does not parse falls back to [`redact`],
 /// so a truncated or malformed transcript is still scrubbed rather than skipped.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn redact_json(input: &str) -> Redacted {
-    redact_json_mode(input, Mode::Transcript)
+    redact_json_mode(input, Mode::Transcript, now_unix_ms())
 }
 
 /// [`redact_json`] for an output seam: the same walk, over [`redact_output`]
 /// and the userinfo-keeping link rule.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn redact_output_json(input: &str) -> Redacted {
-    redact_json_mode(input, Mode::Output)
+    redact_json_mode(input, Mode::Output, now_unix_ms())
 }
 
-fn redact_json_mode(input: &str, mode: Mode) -> Redacted {
+fn redact_json_mode(input: &str, mode: Mode, now_unix_ms: u64) -> Redacted {
     if input.trim().is_empty() {
         return Redacted::clean(input);
     }
 
     let leaf = |value: &str| {
-        let out = mode.redact(value);
+        let out = mode.redact(value, now_unix_ms);
         (out.text, out.counts)
     };
     let link = |value: &str| {
@@ -467,7 +544,7 @@ fn redact_json_mode(input: &str, mode: Mode) -> Redacted {
             Ok(text) => Redacted { text, counts },
             // Re-serialising a value we just parsed cannot realistically fail,
             // but redaction must never be the thing that loses a turn.
-            Err(_) => mode.redact(input),
+            Err(_) => mode.redact(input, now_unix_ms),
         };
     }
 
@@ -491,14 +568,14 @@ fn redact_json_mode(input: &str, mode: Mode) -> Redacted {
                         counts.merge(&line_counts);
                     }
                     Err(_) => {
-                        let fallback = mode.redact(line);
+                        let fallback = mode.redact(line, now_unix_ms);
                         out.push_str(&fallback.text);
                         counts.merge(&fallback.counts);
                     }
                 }
             }
             Err(_) => {
-                let fallback = mode.redact(line);
+                let fallback = mode.redact(line, now_unix_ms);
                 out.push_str(&fallback.text);
                 counts.merge(&fallback.counts);
             }
@@ -588,5 +665,33 @@ mod tests {
             twice.counts.entries()
         );
         assert_eq!(twice.counts.total(), 0);
+    }
+
+    #[test]
+    fn the_clock_aware_entry_runs_every_layer_whatever_the_clock() {
+        // The clock reaches one rule (the ULID window); every other layer is the
+        // same on any clock, which is what lets a wasm host pass its own.
+        for now in [0, 1_780_272_000_000, u64::MAX] {
+            let out = redact_output_at(
+                "push https://deploy:S3cr3tP4ss@git.example.com/o/r.git now",
+                now,
+            );
+            assert_eq!(
+                out.text, "push https://[REDACTED]@git.example.com/o/r.git now",
+                "now={now}"
+            );
+            assert_eq!(out.counts.get(Category::CredentialedUri), 1);
+            let text = redact_output_text_at("API_KEY=supersecretvalue123", now);
+            assert!(text.contains(PLACEHOLDER), "now={now}: {text}");
+            assert!(!text.contains("supersecretvalue123"), "now={now}: {text}");
+            assert_eq!(redact_output_at("", now), Redacted::clean(""), "now={now}");
+        }
+    }
+
+    #[test]
+    fn the_native_entry_is_the_clock_aware_one_at_this_instant() {
+        let out = redact_output_at("API_KEY=supersecretvalue123", now_unix_ms());
+        assert_eq!(out.text, redact_output("API_KEY=supersecretvalue123").text);
+        assert_eq!(out.counts.total(), 1);
     }
 }

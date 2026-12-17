@@ -14,8 +14,11 @@ through caretaker's gates. The one source page for that design is in telos, whic
 
 Operately: project "Harness policy by deployment" (`harness-policy-by-the-by-EEIhE4lnHq3lXH6gNRHlb6`), milestone M0
 (tasks `t1-the-floors-as-data-in-FowaGtve6xZKWsr2ctfQhd`, `t2-the-target-page-dial-C8s8Mtom6PvsdV96vGQtcm`). The
-caretaker-side work is M1: T3, the policy artefact, its signed evidence and its apply receipt, built on
-`caretaker-policy` (the layered, digest-pinned bundle loader) and `caretaker-evidence` (`SignedEvidence`). Measured
+caretaker-side work is M1: T3, the policy artefact, its signed evidence and its apply receipt. T3's schema is
+`caretaker-domain::harness_policy`, its signed record is `caretaker-evidence`'s `policy_apply` event, and its change
+path (`caretakerctl policy check | sign | apply | show | load`) is `caretaker-harness-policy`; the page is
+[`policy.md`](policy.md). The schema is a module of the domain crate rather than of `caretaker-policy`: that crate
+is the merge policy, four layers up, and its loader is lenient where the artefact must be strict. Measured
 at `20d70c7`: caretaker has no harness-floor evaluation, no signed policy bundle and no apply receipt yet; the
 inventory page names each seam and the task that adds it.
 

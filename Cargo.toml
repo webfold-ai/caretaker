@@ -17,6 +17,7 @@ members = [
     "caretaker-worker",
     "caretaker-verification",
     "caretaker-policy",
+    "caretaker-harness-policy",
     "caretaker-merge",
     "caretaker-evidence",
     "caretaker-dashboard",
@@ -150,6 +151,10 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 bitflags = { version = "2", features = ["serde"] }
 indexmap = { version = "2", features = ["serde"] }
 regex = "1"
+# The regex engine `caretakerctl policy check` compiles the artefact's pattern tables with. The exposure
+# classes are Python `re` syntax (lookaround), which the `regex` crate cannot compile; this one can, and it is
+# already in the lock (a transitive dependency), so it adds no package to the graph.
+fancy-regex = "0.19"
 semver = "1"
 once_cell = "1"
 parking_lot = "0.12"

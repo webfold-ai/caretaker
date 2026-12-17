@@ -18,6 +18,7 @@ pub mod evaluation;
 pub mod event;
 pub mod evidence;
 pub mod forge_kind;
+pub mod harness_policy;
 pub mod identifier;
 pub mod lifecycle;
 pub mod policy;
@@ -47,9 +48,13 @@ pub use evidence::{
     ArtifactRef, AttestationRef, Conclusion, Evidence, EvidenceKind, EvidenceStatus, ProducerIdentity,
 };
 pub use forge_kind::ProviderKind;
+pub use harness_policy::{
+    HarnessPolicy, HarnessPolicyError, PolicyActor, PolicyReceipt, ReceiptOutcome, HARNESS_POLICY_PATH,
+    HARNESS_POLICY_SCHEMA, HARNESS_POLICY_SCHEMA_VERSION,
+};
 pub use identifier::{
     BaselineId, BranchName, CampaignId, ChangeId, EventId, EvidenceId, GitSha, HumanId, PatchId, PlanId,
-    QaFindingId, QaRunId, RepositoryId, ReviewFindingId, ReviewRunId, SnapshotId, TenantId,
+    PolicyReceiptId, QaFindingId, QaRunId, RepositoryId, ReviewFindingId, ReviewRunId, SnapshotId, TenantId,
 };
 pub use lifecycle::{EvaluationState, LifecycleState};
 pub use policy::{Exception, ExceptionExpiry, PolicyDecision, PolicyState, PolicySummary};

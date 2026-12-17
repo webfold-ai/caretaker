@@ -1,0 +1,31 @@
+[package]
+name = "caretaker-harness-policy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The change path of the harness policy artefact (policy/harness-policy.toml): check, the review proof, sign, apply with a receipt, and read-back by digest. The schema lives in caretaker-domain."
+publish = false
+
+[features]
+default = ["regex-checks"]
+# Compile the artefact's pattern tables (the exposure shape classes, the destructive raw patterns, the
+# completion-claim patterns) with a lookaround-capable engine. A reader that only loads an applied artefact
+# never re-compiles a pattern, so it can build without this; `caretakerctl policy check` always has it.
+regex-checks = ["dep:fancy-regex"]
+
+[dependencies]
+caretaker-domain = { path = "../caretaker-domain" }
+caretaker-evidence = { path = "../caretaker-evidence" }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+fancy-regex = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = "3"

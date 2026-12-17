@@ -5,6 +5,18 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This product includes software developed by third parties. Each entry says what was taken and where it lives.
 
+webfold-ai/telos (Apache-2.0, Webfold): the harness-floor policy tables copied as DATA into policy/harness-policy.toml at
+telos `f33c9ee9` - the model pools (telos-harness/policy/pools.toml), the documentation placement policy
+(telos-harness/policy/placement.json), the remote-build policy record, the loop phrases, the destructive-command
+classes (both halves), the exposure scanner's shape classes, the R-C and R-H tables and the fifteen rule texts.
+No telos code is included in that data; the inventory the data comes from is telos/docs/harness-policy/floors-as-data.md
+and the places the text differs from the source are named in docs/policy.md.
+
+webfold-ai/telos, conduit/redact (Apache-2.0, Webfold): the secret-redaction core under third_party/conduit-redact is telos
+source copied verbatim at the commit named in third_party/conduit-redact/UPSTREAM.md, with the local delta named there; it
+carries its own licence records beside it (LIFTED-FROM.md, LICENSE-betterleaks). caretaker-redact composes it and is the one
+function every emission seam calls.
+
 webfold-ai/spbench and webfold-ai/faultbox (Apache-2.0, Webfold): merged with their history into caretaker-spbench and
 caretaker-chaos.
 

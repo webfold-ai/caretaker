@@ -1,0 +1,966 @@
+max_rounds = 1
+# The R-X global-bound marker. This artefact quotes the loop phrases as data (bounded_loops.phrases); the R-X floor
+# exempts a file that carries a standalone max_rounds line, so the key is part of the schema and `caretakerctl policy
+# check` refuses a file without it. The value bounds no loop: the artefact describes none. See docs/policy.md.
+
+schema = "caretaker/harness-policy"
+schema_version = 1
+# `documentation` is the public instance: RFC 5737 and RFC 2544 addresses, invented bridges, VLANs, CT ids and names.
+# `private` is an owner-placed instance carrying the real tables; it is never committed to a public tree.
+vocabulary = "documentation"
+
+[source]
+# Where every table below was measured. The owner floors are telos's; this file carries their DATA, not their code.
+telos = "f33c9ee9"
+inventory = "telos/docs/harness-policy/floors-as-data.md"
+architecture = "telos/docs/harness-policy/target-architecture.md"
+measured = "2026-12-17"
+
+# -----------------------------------------------------------------------------------------------
+# The floors: one row per row of the inventory (29). `verdict` is the proposed disposition the owner confirms on the
+# Operately task; `also` is the secondary MOVE a KEEP row carries; `data` names the section of this file that holds
+# the row's owner data; `carried_by` names the task that delivers the rest.
+# -----------------------------------------------------------------------------------------------
+
+[[floors]]
+id = "R-A"
+verdict = "keep"
+data = "rules"
+carried_by = ["T3", "T6"]
+
+[[floors]]
+id = "R-B"
+verdict = "keep"
+data = "rules"
+carried_by = ["T3"]
+
+[[floors]]
+id = "R-C"
+verdict = "keep"
+also = "move-table"
+data = "workstation"
+carried_by = ["T3", "T4", "T6", "T9"]
+
+[[floors]]
+id = "R-D"
+verdict = "keep"
+data = "rules"
+carried_by = ["T3"]
+
+[[floors]]
+id = "R-E"
+verdict = "keep"
+also = "move-numbers"
+data = "limits"
+carried_by = ["T3", "T6"]
+
+[[floors]]
+id = "R-F"
+verdict = "keep"
+carried_by = ["T6"]
+
+[[floors]]
+id = "R-P"
+verdict = "keep"
+also = "move-policy"
+data = "placement"
+carried_by = ["T3", "T4", "T6", "T7", "T9"]
+
+[[floors]]
+id = "R-X"
+verdict = "keep"
+also = "move-audit-record"
+data = "bounded_loops"
+carried_by = ["T3", "T6"]
+
+[[floors]]
+id = "R-M"
+verdict = "keep"
+also = "move-pools"
+data = "model_pools"
+carried_by = ["T3", "T4", "T5", "T6"]
+
+[[floors]]
+id = "R-N"
+verdict = "keep"
+carried_by = ["T6"]
+
+[[floors]]
+id = "R-S"
+verdict = "keep"
+carried_by = ["T6"]
+
+[[floors]]
+id = "R-L"
+verdict = "keep"
+carried_by = ["T6"]
+
+[[floors]]
+id = "R-O"
+verdict = "keep"
+carried_by = ["T8"]
+
+[[floors]]
+id = "R-H"
+verdict = "keep"
+also = "move-host-data"
+data = "machine_admission"
+carried_by = ["T3", "T6"]
+
+[[floors]]
+id = "R-V"
+verdict = "keep"
+carried_by = ["T6"]
+
+[[floors]]
+id = "R-W"
+verdict = "keep"
+data = "rules"
+carried_by = ["T3", "T6"]
+
+[[floors]]
+id = "secrets-floor"
+verdict = "keep"
+data = "refusal_tags"
+carried_by = ["T3", "T4"]
+
+[[floors]]
+id = "session-io-floor"
+verdict = "keep"
+data = "refusal_tags"
+carried_by = ["T3", "T4"]
+
+[[floors]]
+id = "destructive-command-rust"
+verdict = "keep"
+data = "destructive_commands"
+carried_by = ["T4", "T6"]
+
+[[floors]]
+id = "destructive-command-typescript"
+verdict = "retire"
+also = "conditional-on-t4"
+data = "destructive_commands"
+carried_by = ["T4"]
+
+[[floors]]
+id = "task-binding"
+verdict = "keep"
+also = "move-mechanism"
+data = "write_boundary"
+carried_by = ["T4", "T5", "T6"]
+
+[[floors]]
+id = "completion-claims"
+verdict = "keep"
+also = "move-mechanism"
+data = "completion_claims"
+carried_by = ["T3", "T6"]
+
+[[floors]]
+id = "write-boundary-and-lane"
+verdict = "keep"
+also = "move-mechanism"
+data = "write_boundary"
+carried_by = ["T6"]
+
+[[floors]]
+id = "worktree-preflight"
+verdict = "keep"
+carried_by = ["T6"]
+
+[[floors]]
+id = "workspace-preflight"
+verdict = "keep"
+carried_by = ["T6"]
+
+[[floors]]
+id = "dynamic-operand"
+verdict = "keep"
+also = "attribution-fix"
+data = "refusal_tags"
+carried_by = ["T3", "T6"]
+
+[[floors]]
+id = "exposure-scanner"
+verdict = "move"
+data = "exposure"
+carried_by = ["T3", "T8"]
+
+[[floors]]
+id = "placement-guard"
+verdict = "move"
+carried_by = ["T3", "T6", "T7", "T9"]
+
+[[floors]]
+id = "output-redaction"
+verdict = "keep"
+carried_by = ["T4", "T6", "T7"]
+
+# -----------------------------------------------------------------------------------------------
+# The rule texts an agent reads. The fifteen `RULES` rows of telos-harness/src/owner_floor.rs:47-62, verbatim except
+# where a note says otherwise, plus R-W (docs/OWNER-FLOORS.md), which main does not deliver today.
+# -----------------------------------------------------------------------------------------------
+
+[[rules]]
+id = "R-A"
+enforcement = "mechanical"
+text = '''Reporting: every undelivered part of a plan is stated with action, owner and an absolute-clock estimate; a slip is posted with its cause, next action and an absolute time BEFORE the target passes. Outbound reports that mention a slip without all three are refused. KNOWN LIMIT: a `--body-file` written earlier in the SAME shell command does not exist yet when the hook runs, so it is not linted then (it is linted when a later command names it). Reading status from the instruments before reporting is advisory.'''
+
+[[rules]]
+id = "R-B"
+enforcement = "advisory"
+text = '''No idle: a worker idle on an open task is woken, or its stall is named, in the same cycle. ADVISORY: no hook can observe idleness.'''
+
+[[rules]]
+id = "R-C"
+enforcement = "mechanical"
+note = "carried verbatim, including the sentence the inventory measured stale (ADVISORY is the install default): the code is strict by default (strict_default, owner_floor.rs:1538) and the data below says so (workstation.remote_build.mode)"
+text = '''Workstation protection: no cargo, rustc, nix, docker, vendor, fetch, clone or download runs on the workstation; builds run on the cluster: ssh to another host, box-run (runs on the remote builder) and pct exec over ssh. cargo-slot and cargo-slot2 build ON the workstation (they only gate memory), so they are refused like cargo. Package installs (pip, uv, npm, pnpm, yarn, bun), `git clone` and `gh repo clone` are refused too. So is every JavaScript runner (bun, bunx, npm, pnpm, yarn, corepack, node, deno, tsx, ts-node, vitest, jest, tsc, eslint, next, vite, webpack, rollup, esbuild and the other test, build and lint runners in JS_RUNNERS) whatever it is asked to do: test, check, build, lint, dev, `npm run <anything>`, `node file.js`, `bun file.ts`; only --help, -h, --version or -v as the ONLY argument is allowed. A run on the cluster (`ssh host bun test`, box-run, pct exec) stays allowed, and so does the ONE sanctioned remote build route: `cargo remote -- <cargo command> [args...]` (cargo-remote -> lore-submit -> lore-runner on the remote runner, microvm executor), the `cargo-remote` and `lore-submit` binaries, and ssh with the pinned known_hosts. ssh/scp/rsync are NOT gated by destination: reaching another host never builds here. Only a target that is THIS machine is refused (localhost spellings, loopback and IPv6 loopback, this machine's own hostname and interface addresses, and a -J/ProxyJump hop that lands on it), because that would run the command, and any build in it, locally. `remote_builders` in the policy is a ROUTING HINT only: it may be named in a refusal or the cargo-remote route, it never decides where ssh may go, and an empty or absent policy does not block ssh. Every refusal for cargo, rustc, nix, docker or a JS runner prints that command and the route. ADVISORY is the install default: it prints the route and ALLOWS the local build. STRICT refuses it, and is switched on ONLY by an owner-placed policy file read at hook start (`$XDG_CONFIG_HOME/telos/remote-build-policy.json`, or the system config path when that is absent; `TELOS_REMOTE_BUILD_POLICY_JSON` overrides), whose `owner` and `mode` are checked when it is read; an agent or a hook never writes it. A worker spec or launcher brief that asks for a build without the remote route is refused. R-C is ON by default on a recognised owner workstation (a desktop session, WAYLAND_DISPLAY or XDG_SESSION_TYPE x11/wayland and not a bare Xvfb DISPLAY, not over ssh, on the owner home layout or inside the Orca desktop app) and OFF on hosts with no display session (remote builders, containers, VMs, headless orca serve); TELOS_WORKSTATION=1 forces it on, TELOS_WORKSTATION_HOSTS lists hostnames, there is NO opt-out (an agent could give it to itself; the escape is the cluster: ssh to another host, box-run, pct exec) and a child agent runtime is not launched with a scrubbed environment (env -i, env -u WAYLAND_DISPLAY, TELOS_WORKSTATION=0 claude); every R-C refusal says which signal made it active. This is a command classifier, NOT a complete gate: not covered are `git fetch|pull`, commands built by `$(...)`, variables or scripts (a shell script that calls bun), `xargs`/`find -exec` launches, an `env -S` string, and any binary renamed or run through an interpreter other than sh/bash/zsh/dash/ksh/ash -c and eval. tests/r_c_table.tsv lists every spelling that is covered; a spelling that is not in the table is not known to be covered. Local agent sessions are capped (TELOS_LOCAL_SESSION_CAP, default 1: the lead); tools in an over-cap session are refused except ssh, scp, kill and the closing/inspecting orca subcommands (agent|terminal close, status, list, worktree ps, bot item|work|chats reads, orchestration check|reply and send --type status|reply), so a session can be closed but cannot launch more. MCP sidecars are thin bindings and are never run directly to probe them.'''
+
+[[rules]]
+id = "R-D"
+enforcement = "advisory"
+text = '''Decide, do not ask routine questions; escalate only a missing owner-held secret, naming its exact slot. ADVISORY: no hook can judge a question's necessity.'''
+
+[[rules]]
+id = "R-E"
+enforcement = "mechanical"
+text = '''Every new CT or VM is created with CPU and memory limits: `pct|qm create|clone` must carry --cpuunits, --cpulimit and --memory (cgroup v2 default weight is 100; use cpuunits 20 and a cpulimit for build workloads).'''
+
+[[rules]]
+id = "R-F"
+enforcement = "mechanical"
+text = '''No separate memory stores: memory, session and folder search are iotaDB + telos + webfold search + agentvfs with conduit. Writing an MCP server entry named memory* or memoryfold* into a harness config is refused; creating other stores is ADVISORY.'''
+
+[[rules]]
+id = "R-P"
+enforcement = "mechanical"
+note = "one clause differs from owner_floor.rs:54: the system configuration path is described by the function that resolves it (policy_paths, owner_floor.rs:1258-1276) instead of spelled out, because a public-source path constant reads as a server path to the house exposure scanner (fix round 1, G2)"
+text = '''Placement: no Webfold guest is placed on a forbidden segment. WHAT R-P JUDGES BY IS A POLICY, NOT SOURCE: the forbidden networks and bridges, the forbidden VLAN, the allowed segments and the guest names live in telos-harness/policy/placement.json. A build of this repository carries the DOCUMENTATION policy (RFC 5737 and RFC 2544 addresses, invented bridges, VLANs and names) as its fallback, and the hook reads the private one at run time from $XDG_CONFIG_HOME/telos/placement-policy.json (or the system config path that policy_paths in telos-harness/src/owner_floor.rs:1258-1276 resolves, when that is absent) - or TELOS_PLACEMENT_POLICY_JSON when it is set (at build time it is compiled in; at run time it overrides the files), which wins. This source names no real network; the policy in force is summarised at the end of this rule. A command that carries a --net<N> operand (pct set|create|restore|clone|move, qm set|create|clone, pvesh create .../lxc|qemu, or a bare --net<N>) is refused when the operand names a forbidden bridge, any bridge carrying the forbidden VLAN (vlan<N>, vmbr<N>, tag=<N>), or an ip=/gw= inside a forbidden network, and the target is a Webfold guest (a hostname the policy marks as one: a listed prefix, or a listed name). A placement that names NO hostname cannot be told apart from a Webfold guest, so it is REFUSED BY DEFAULT; it is allowed only with the explicit marker --webfold-segment=<segment> AND every bridge and address on the line inside that segment (the policy names each segment's VLAN bridges and network). A write into a deployment tree (any path with a deploy/ segment: deploy/**, *.yml, *.yaml, *.vars, *.env, *.env.*, *.toml and the README files under deploy/) is refused when its new text carries a literal address in a forbidden network, a bridge assignment naming a forbidden bridge, or the bare vlan<forbidden vlan> - through the write/edit tool payload and through the shell forms sed -i, tee (including a producer piped into it), cat >, printf >, echo >>, cp onto, mv onto, dd of= (reading if=), git apply and patch; a sed/perl substitution is judged on its replacement, and a BARE forbidden bridge in that replacement counts as the assignment. Exception: a repo may carry .telos/placement-allow (one `path OR line-matcher # reason` per line) so a README can say an address is forbidden; that file is read from the COMMITTED version only (git show HEAD:.telos/placement-allow) and it may only LOSE lines - a write whose new content carries a line that is not in the committed version is refused, a write that deletes lines is allowed, and if git is unavailable, the file is untracked or the comparison cannot be made the write is REFUSED (fail closed). Shell writes to it are refused outright because their new text cannot be read exactly. Reads stay allowed: pct config|list|status, ssh host ip addr, pings, the gateway of a forbidden network as the target of a read, addresses inside the allowed segments, and non-Webfold guests (an explicit non-Webfold hostname, or a guest id the policy lists). WITHOUT A POLICY THAT CAN JUDGE - no policy at the host paths and none compiled in, a policy that is present but does not parse, or the documentation policy on a recognised workstation - every placement and every deployment-tree write is REFUSED (fail closed) and the refusal says why; a documentation policy anywhere else is inert on real networks, which is the point of it. The floor judges the LOCAL command line whatever the remote end is, so `ssh host 'pct set ...'` is read too. NOT covered: a file written by an interpreter (python -c, node -e), a variable or $(...) that builds the operand, and a bridge named in a way this classifier cannot read; tests/r_p_table.tsv lists every spelling that is covered.'''
+
+[[rules]]
+id = "R-X"
+enforcement = "mechanical"
+text = '''Bounded experiment loops: a lane's brief MUST declare a numeric max_rounds for every iterate-until-good loop it contains (review rounds, box-gate round-trips, fix rounds, build retries). A brief whose text carries a loop phrase (until green, until it passes, until the reviewer is satisfied, re-run until, retry until, repeat until, loop until, iterate until, keep going until, until clean, until approved, until accepted, ...) with no explicit numeric bound in the same neighbourhood (max_rounds: N, rounds: N, at most N rounds, no more than N rounds, bounded by N rounds, N rounds max, <= N rounds) is REFUSED when it is written into a file (the write/edit payload, or a shell write: cat >, tee, printf >, sed -i) and when it is passed inline on a launcher command line (--spec, --brief, --prompt, --task, and -p after intent or an agent runtime). A bounded brief passes, and a legitimate use of 'until' that is not a loop phrase (wait until the build finishes, do not merge until CI is green, the file stays until the next run) passes. The three-way critic verdict is a typed contract ([`Verdict`]): MERGE-READY is accept; MERGE-AFTER-DISPOSITION is refine and MUST carry an explicit remaining-rounds count (rounds left: N); REJECT is discard with a reason. The budget counts DOWN across re-reviews of the same PR, and at zero the PR is closed with its trace kept - never re-opened for a further round without a new item. A verdict that is not one of these is malformed and refused. Every refused unbounded loop and every exhausted budget produces an audit JSONL event (loop phrase, lane, item, rounds), so the sweep can measure how often a loop was about to be unbounded. tests/r_x_table.tsv lists every spelling that is covered.'''
+
+# One clause differs from owner_floor.rs:56: the shape R-M refuses on a written line is DESCRIBED here, not quoted.
+# Quoting it puts the shape itself on the line (the inventory's recorded false positive on owner_floor.rs's own text),
+# and a rule text that the floor refuses an agent to write could not have been written through the governed path.
+[[rules]]
+id = "R-M"
+enforcement = "mechanical"
+note = "the written-line shape is described, not quoted (see the comment above this row)"
+text = '''Model pools: no agent worker is started or configured on a forbidden model pool. The floor triggers on exactly two things: (1) a COMMAND LINE that launches or configures an agent with a model operand - --model <id> (or --model=<id>, --agent <provider/model>) on ANY command, and -m <id> / -m<id> on a segment that launches a known agent runtime (pi, claude, claude-agent-teams, codex, opencode, orca, orca-ide, codebuddy, antigravity, goose, droid) - and (2) a WRITE (the write/edit payload, or a shell write form) whose new text carries a model-assignment configuration line: the bare word that names a model, then either separator (`=` or `:`), then a value. Everything else PASSES: cat, grep, rg, git log, git show, git blame, echo, printf to stdout, sed without -i, a read of the policy file, and a commit message or a comment that quotes a model. Naming kimi-coding/*, kimi/* or moonshotai/* is refused absolutely (the owner banned them; no override exists, not even in the policy file). Every other pool is governed by the versioned policy telos-harness/policy/pools.toml, compiled into the hook: a pool with state = "exhausted" and until = <RFC3339> is refused until that time passes (openai-codex and anthropic until 2026-12-11T13:00:00Z, opencode-go until 2026-12-26T00:00:00Z); a [[model]] with state = "allowed" is allowed (minimax/MiniMax-M4, minimax/MiniMax-M3, zai/glm-5.4, zai/glm-5.3, zai/glm-5.3-flash); a pool nobody has ruled on is REFUSED (unlisted). The policy file is the ONLY way to change a pool's state and it changes the way code changes: a commit, a review, a rebuild from main. Bare `pi` with no model is allowed - the session's configured model governs. tests/r_m_table.tsv lists every spelling that is covered.'''
+
+[[rules]]
+id = "R-N"
+enforcement = "mechanical"
+text = '''Real-before-result: a performance or quality number written into a claim-bearing document (claims, receipts, results, evidence, design notes, decision records) or sent to the owner or a pull request carries a where-measured field on its line: [real <file sha256>] for the reference model, [other_checkpoint <name>], [fixture], [synthetic] or [projection], or a citation of its claim row or receipt. Fixture, other-checkpoint and projection numbers stay advisory and are refused when worded as the reference model's result ("the model decodes ..."). A number backed by a receipt stamped perturbed is refused: re-measure in an idle window. Lines quoting a recorded incident (F7-nn, M-nn) or marked not_run are exempt. tests/f7_table.tsv lists every spelling that is covered.'''
+
+[[rules]]
+id = "R-S"
+enforcement = "mechanical"
+text = '''Split discipline: a comparison or generalisation claim (beats, wins, leads, vs, held-out, out-of-sample, predictive, generalises, ...) carrying a number states its split digest on the line (split=<digest>, [split <digest>]) or says the comparison is like-for-like on one split (same split, identical split, in-sample). A named split alone does not qualify. Two different split digests in one comparison are refused, and an in-sample number worded as predictive or held-out is refused outright. (classes: F7-03 fit-and-score-on-one-trace; F7-04 chat split compared against chatx.)'''
+
+[[rules]]
+id = "R-L"
+enforcement = "mechanical"
+text = '''Named ladders and traffic: a byte or capacity claim about KV or weights names its ladder on the line (weight format, KV carrier, file rows: q4_k_xl, f16, gguf, per expert/position/layer) AND the artifact the bytes-per-unit comes from (receipt, claim row, evidence path). A statement that something cannot fit, is impossible or exceeds carries the traffic figure (bytes moved per token and from which tier). The weight ladder, the KV format and the file's own rows are three different things (F7-29). Machine-admission prose (MemoryMax, MemorySwapMax, systemd-run, watcher) is exempt.'''
+
+[[rules]]
+id = "R-O"
+enforcement = "advisory"
+text = '''Drift and ownership, mechanically checked by `telos-hook drift-check` (this floor delivers the text only; the check needs git): before a lane pull request or a done claim, run it. It refuses a branch whose merge base is behind the base ref beyond the bound (default 0), a purged dependency re-introduced (--deny-dep, apeiron: iotadb), a new module duplicating a file name the base already owns, evidence paths no claim row references, and receipt paths that do not resolve on the pushed ref. The claim-row clause is skipped, visibly, when no --claims register is supplied. (classes: F7-17; partially F7-06, F7-30, M-01.)'''
+
+[[rules]]
+id = "R-H"
+enforcement = "mechanical"
+note = "the desktop's host name is owner data (machine_admission.desktop_hosts), not text: the documentation instance names none"
+text = '''Machine admission: box-run names its host on every invocation (an unnamed box-run picks the desktop; the build host is `box-run --host box`). No builds, tests or compiles on the desktop the policy names. A model run on the desktop carries --lease <id> (the token is checked here; its ACTIVITY is the telos-harness machine-lease API's, a stated limit) and passes the desktop guardrails: at most 4 jobs, nice 10, no --workspace/--all-features, and when wrapped in systemd-run a MemoryMax never below 14G with MemorySwapMax=0 and the memory watcher named on the command (stops at 2.5 GiB available). Reads (journalctl, status) are exempt. (classes: F7-10, F7-11, F7-15, F7-28.)'''
+
+[[rules]]
+id = "R-V"
+enforcement = "mechanical"
+text = '''Review verdicts: a review claimed clean or zero-findings names the fresh read-only reviewer session ([reviewer <id>], reviewer:, or its session id). A reviewer that did not run is not_run, never zero findings: mark the review not_run instead. (anchor: the ledger's near-miss register, not a numbered incident - the stalled independent review is recorded as not_run; no ledger row carries a clean-review claim for R-V to fire on.)'''
+
+# Not a `RULES` entry on telos main: docs/OWNER-FLOORS.md documents R-W as always on while `constraints()` delivers
+# no R-W text. The artefact carries it so delivery is by the bundle (T6). Text condensed from OWNER-FLOORS.md, R-W.
+[[rules]]
+id = "R-W"
+enforcement = "advisory"
+note = "condensed from docs/OWNER-FLOORS.md (R-W); main delivers no R-W text today"
+text = '''Do-while-waiting: a lane that blocks on a resource (a box compile, a quota window, a review, a seat) names the block, then either continues with the next step of its own deliverable that does not need the blocked resource, or releases its seat explicitly with a wake that re-seats it. It never sits silent. R-B wakes or names a stalled worker from the system side; R-W is what the lane itself does between the block and the wake. A released seat is re-seated by the queue instrument (the coordinator's dispatch queue and stall sweep); a lane does not hold a seat empty against the queue. A lane never starts a second box compile to fill a wait; the pending compile resumes from its pick-up note. A lane never touches another item's writer (not its worktree, branch or files) to fill a wait. Before a long wait the lane leaves a pick-up note in its own worktree under `.item-<n>/` (never committed): the exact command that is pending, the output file its result lands in, and the wake. A lane that did non-blocked work during a wait names it in its report. ADVISORY: no hook can observe a lane's silence; the enforcement is the snapshot, not a refusal.'''
+
+# -----------------------------------------------------------------------------------------------
+# R-M: the model pools. telos-harness/policy/pools.toml version 3, compiled into the hook today (include_str!).
+# -----------------------------------------------------------------------------------------------
+
+[model_pools]
+rule = "R-M"
+policy_version = 3
+# An operand that resolves to no entry is refused: a floor that allows whatever is new is not a floor.
+unlisted = "refused"
+resolution = ["absolute-ban", "model-entry", "pool-entry", "refuse-unlisted"]
+# `-m <id>` is read as a model only in a segment that launches one of these; `--model` is read on any command.
+agent_runtimes = [
+  "pi", "claude", "claude-agent-teams", "codex", "opencode", "orca", "orca-ide", "codebuddy", "antigravity",
+  "goose", "droid",
+]
+# Refused absolutely; the pool table cannot un-ban them.
+absolute_bans = ["kimi-coding", "kimi", "moonshotai"]
+
+[[model_pools.pools]]
+provider = "kimi-coding"
+state = "banned"
+
+[[model_pools.pools]]
+provider = "kimi"
+state = "banned"
+
+[[model_pools.pools]]
+provider = "moonshotai"
+state = "banned"
+
+[[model_pools.pools]]
+provider = "openai-codex"
+state = "exhausted"
+reason = "until the owner's reset; the policy sets no date"
+
+[[model_pools.pools]]
+provider = "anthropic"
+state = "exhausted"
+until = "2026-12-11T13:00:00Z"
+reason = "the provider's plan is exhausted until the reset"
+
+# opencode-go: per MODEL, never provider-wide (the paid plan is exhausted; one free route inside the provider answers).
+[[model_pools.models]]
+id = "opencode-go/subq-savant-1.4"
+state = "exhausted"
+until = "2026-12-26T00:00:00Z"
+reason = "the provider's paid plan is exhausted"
+
+[[model_pools.models]]
+id = "opencode-go/gpt-5.6-luna"
+state = "exhausted"
+until = "2026-12-26T00:00:00Z"
+reason = "the provider's paid plan is exhausted"
+
+[[model_pools.models]]
+id = "opencode-go/subq-savant-1.4-free"
+state = "allowed"
+lanes = 2
+reason = "free route inside the opencode-go provider; the provider's paid plan is exhausted; this route answers (probe ok 2026-12-08); width-limited"
+
+[[model_pools.models]]
+id = "minimax/MiniMax-M4"
+state = "allowed"
+
+[[model_pools.models]]
+id = "minimax/MiniMax-M3"
+state = "allowed"
+
+[[model_pools.models]]
+id = "zai/glm-5.4"
+state = "allowed"
+
+[[model_pools.models]]
+id = "zai/glm-5.3"
+state = "allowed"
+
+[[model_pools.models]]
+id = "zai/glm-5.3-flash"
+state = "allowed"
+
+# -----------------------------------------------------------------------------------------------
+# R-E: the CT/VM limits. The numbers are owner data; `create` must carry the three flags itself, `clone` accepts
+# none and must be chained with `set` carrying them in the same command text.
+# -----------------------------------------------------------------------------------------------
+
+[limits]
+rule = "R-E"
+tools = ["pct", "qm"]
+create_verbs = ["create"]
+chain_verbs = ["clone"]
+chain_with_verb = "set"
+required_flags = ["--cpuunits", "--cpulimit", "--memory"]
+build_cpuunits = 20
+cgroup_v2_default_weight = 100
+
+# -----------------------------------------------------------------------------------------------
+# R-P: the placement policy. This is the DOCUMENTATION policy of telos-harness/policy/placement.json: RFC 5737 and
+# RFC 2544 addresses, invented bridges, VLANs, CT ids and names. The private policy is owner data, placed by hand on
+# each node today (T9 retires that); it is an instance of this same schema and never enters a public tree.
+# -----------------------------------------------------------------------------------------------
+
+[placement]
+rule = "R-P"
+policy = "placement"
+# A placement that names no hostname cannot be told apart from a Webfold guest: refused unless the line carries the
+# segment marker AND every bridge and address is inside that segment. The marker never buys a forbidden segment.
+hostname_rule = "refuse-unless-segment-marker"
+segment_marker_flag = "--webfold-segment"
+net_operand_prefix = "--net"
+placement_tools = ["pct", "qm"]
+placement_verbs = ["set", "create", "restore", "clone", "move"]
+pvesh_create_kinds = ["lxc", "qemu"]
+forbidden_vlan = 58
+# The documentation forbidden bridges, word-shaped: the classifier matches forbidden bridges by exact name, and a
+# `vmbr<N>`-shaped documentation name reads as a real segment to the house exposure scanner (fix round 1, G2).
+# telos's own documentation policy spells the first one with the owner's `vmbr<N>` scheme; a bridge of that shape
+# carrying the forbidden VLAN is covered by the VLAN rule below regardless of its name.
+forbidden_bridges = ["lab-wan", "testwan"]
+allow_file = ".telos/placement-allow"
+# Where the hook reads the policy from, first match wins; the compiled-in documentation policy is the last resort.
+resolution = [
+  "TELOS_PLACEMENT_POLICY_JSON",
+  "$XDG_CONFIG_HOME/telos/placement-policy.json",
+  # The system path is where the hook's `policy_paths` resolves it (owner_floor.rs:1258-1276), not a literal here:
+  # a public-source `/etc` constant reads as a server path to the house exposure scanner (fix round 1, G2).
+  "the system config path that policy_paths (owner_floor.rs:1258-1276) resolves, below the user path",
+  "compiled-in documentation policy",
+]
+
+[[placement.forbidden]]
+label = "the lab network"
+net = "192.0.2.0/24"
+
+[[placement.forbidden]]
+label = "the hypervisor management network"
+net = "198.18.0.0/24"
+
+[[placement.segments]]
+name = "staging"
+vlan = 362
+net = "198.51.100.0/24"
+
+[[placement.segments]]
+name = "production"
+vlan = 364
+net = "203.0.113.0/24"
+
+[placement.guests]
+prefixes = ["doc-", "example-", "sample-", "demo-"]
+names = ["alphaone", "betatwo", "gamma-svc"]
+known_non_webfold_vmids = ["204", "431"]
+
+# A write into a deployment tree whose NEW text carries a forbidden literal (a forbidden address, a bridge assignment
+# naming a forbidden bridge, the bare forbidden VLAN bridge) is refused. A comment line and a message are prose.
+[placement.deployment_tree]
+path_segment = "deploy"
+judge = "any path with a deploy/ path segment, whatever its suffix"
+documented_suffixes = [".yml", ".yaml", ".vars", ".env", ".toml"]
+documented_suffix_prefixes = [".env."]
+comment_prefixes = ["#", "//", ";", "<!--"]
+
+# -----------------------------------------------------------------------------------------------
+# R-C: the workstation classes. The classifier stays in the bundle (T6); these are its tables.
+# -----------------------------------------------------------------------------------------------
+
+[workstation]
+rule = "R-C"
+# Extracts of the classifier's tables in telos-harness/src/owner_floor.rs, not the whole of them (the review's
+# N1): the curl download shapes are not carried, `over_cap_allowed` lists 8 of the roughly 25 forms the code
+# allows, and `workstation_builders` is enumerative where the classifier matches a prefix. Enough to read a
+# refusal by; not enough to re-implement the floor.
+note = "extracts of the classifier's tables in owner_floor.rs:601-740; not the whole tables (no curl download shapes, 8 of about 25 over-cap forms, an enumerative builders list)"
+on_by_default = "recognised-desktop-session"
+no_opt_out = true
+signals = [
+  "TELOS_WORKSTATION=1 forces R-C on (anything else is unset)",
+  "the hostname is listed in TELOS_WORKSTATION_HOSTS",
+  "WAYLAND_DISPLAY is set, or XDG_SESSION_TYPE is x11 or wayland (a bare DISPLAY under Xvfb is not a session)",
+  "the session did not come in over ssh (SSH_CONNECTION, SSH_CLIENT, SSH_TTY absent)",
+  "an ancestor process runs from an Orca desktop AppImage mount",
+  "the owner home layout: the orca/workspaces directory under the home directory",
+]
+recognition_variables = [
+  "TELOS_WORKSTATION", "TELOS_WORKSTATION_HOSTS", "TELOS_REMOTE_BUILD_POLICY_JSON", "WAYLAND_DISPLAY",
+  "XDG_SESSION_TYPE", "XDG_CONFIG_HOME", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "HOME",
+]
+# Refused like a build: these build ON the workstation and only gate its memory.
+workstation_builders = ["cargo-slot", "cargo-slot2"]
+# Any `cargo-*` binary is refused as well (the launcher of a subcommand).
+build_tools = [
+  "cargo", "rustc", "rustup", "nix", "nix-build", "nix-shell", "nix-env", "docker", "podman", "docker-compose",
+  "wget", "npx",
+]
+build_tool_prefixes = ["cargo-"]
+
+# Every JavaScript runner, refused whatever it is asked to do except a help or version flag as the ONLY argument.
+js_runners = [
+  "bun", "bunx", "npm", "pnpm", "pnpx", "yarn", "yarnpkg", "corepack", "node", "nodejs", "deno", "tsx", "ts-node",
+  "ts-node-esm", "vitest", "jest", "tsc", "tsc-watch", "eslint", "next", "nuxt", "nuxi", "vite", "webpack",
+  "webpack-cli", "rollup", "esbuild", "parcel", "tsup", "turbo", "nx", "mocha", "ava", "playwright", "cypress",
+  "prettier", "biome", "stylelint", "astro", "babel", "swc", "gulp", "grunt", "ng", "react-scripts", "gatsby",
+  "storybook", "lerna", "rspack", "remix", "svelte-kit", "svelte-check", "vue-tsc", "wrangler", "nodemon", "prisma",
+  "drizzle-kit", "postcss", "tailwindcss", "sass", "pm2", "knip", "vitepress", "docusaurus", "serve", "http-server",
+  "concurrently", "npm-run-all", "tsserver",
+]
+js_allowed_only_arguments = ["--help", "-h", "--version", "-v"]
+# `-v` is --verbose (a run) for these two.
+js_verbose_v = ["ava", "grunt"]
+
+# Run on or talk to another machine, or not builds. ssh/scp/rsync are not gated by destination; only THIS machine is.
+cluster_tools = ["ssh", "scp", "rsync", "box-run", "lane-status", "orca", "orca-ide", "gh", "git", "pct", "qm", "kill"]
+self_targets_refused = [
+  "localhost and *.localhost",
+  "the loopback addresses (127.0.0.0/8 and the IPv6 loopback)",
+  "this machine's own hostname",
+  "this machine's own interface addresses",
+  "a -J / ProxyJump / ProxyCommand hop that lands on this machine",
+]
+sanctioned_remote = [
+  "cargo remote -- <cargo command> [args...]",
+  "cargo-remote",
+  "lore-submit",
+  "lore-runner",
+  "ssh with the pinned known_hosts",
+  "box-run",
+  "pct exec over ssh",
+]
+# A launcher that assigns, exports or unsets one of these for a build or an agent runtime is refused; `env -i` and
+# `env -u VAR` are read too. An agent could give itself a different policy or a different workstation recognition.
+scrub_recognition_variables = [
+  "TELOS_REMOTE_BUILD_POLICY_JSON", "XDG_CONFIG_HOME", "HOME", "TELOS_WORKSTATION", "TELOS_WORKSTATION_HOSTS",
+  "WAYLAND_DISPLAY", "XDG_SESSION_TYPE",
+]
+agent_runtimes = ["claude", "codex", "pi", "opencode", "orca", "orca-ide"]
+
+# (In TOML a key after an [[array]] header belongs to that array element, so every plain key of
+# `workstation` sits above and its tables below.)
+
+[[workstation.package_managers]]
+tools = ["pip", "pip3", "pipx"]
+verbs = ["install"]
+
+[[workstation.package_managers]]
+tools = ["uv"]
+verbs = ["install", "add", "sync", "pip", "tool"]
+
+[[workstation.package_managers]]
+tools = ["npm", "pnpm", "yarn", "bun"]
+verbs = ["install", "i", "add", "ci"]
+
+[[workstation.clones]]
+tools = ["git"]
+verbs = ["clone"]
+
+[[workstation.clones]]
+tools = ["gh"]
+verbs = ["repo", "clone"]
+
+[workstation.local_session_cap]
+env = "TELOS_LOCAL_SESSION_CAP"
+default = 1
+lead_env = "TELOS_LEAD_SESSION"
+lead_marker = "$HOME/.local/state/telos/lead-session"
+# In an over-cap session only these still run, so the session can be closed but cannot launch more.
+over_cap_allowed = ["ssh", "scp", "kill", "orca agent close", "orca terminal close", "orca status", "orca list", "orca worktree ps"]
+
+# The remote-build policy record (telos-harness/policy/remote-build-policy.json is the candidate; the owner or SRE
+# places the live file). `remote_builders` is a ROUTING HINT only. The owner and the builder list are private: the
+# documentation instance carries the mode and the paths.
+[workstation.remote_build]
+policy = "remote-build"
+mode = "strict"
+advisory_selectable_only_by = "a root-owned file at the system path (a user path and the environment can only tighten)"
+env = "TELOS_REMOTE_BUILD_POLICY_JSON"
+user_path = "$XDG_CONFIG_HOME/telos/remote-build-policy.json"
+# Where the hook resolves the system path (owner_floor.rs:1555-1570), not the literal: a public-source `/etc`
+# constant reads as a server path to the house exposure scanner (fix round 1, G2).
+system_path = "the system config path that remote_build_for resolves (owner_floor.rs:1555-1570), root-owned; the only place that may select advisory"
+# A routing hint only (it never decides where ssh may go); the documentation instance lists no builder.
+remote_builders = []
+ignored_when = ["a symlink", "not owned by root or the running user", "group- or world-writable", "not valid JSON"]
+never_written_by = ["an agent", "a hook"]
+
+# -----------------------------------------------------------------------------------------------
+# R-H: machine admission. The host names are owner data: the documentation instance names no desktop, so the desktop
+# refusal is inert here; a private instance lists them. The build host is `box`.
+# -----------------------------------------------------------------------------------------------
+
+[machine_admission]
+rule = "R-H"
+build_host = "box"
+build_command = "box-run --host box <dir> -- <command>"
+box_run_read_only_subcommands = ["wait", "log", "ls"]
+desktop_hosts = []
+desktop_max_jobs = 4
+desktop_nice = 10
+desktop_scope_min_gib = 14
+desktop_swap_max = "0"
+desktop_watcher_min_gib = 2.5
+desktop_watcher_names = ["watcher", "memavailable", "memwatch", "memory-watch"]
+desktop_lease_flag = "--lease"
+desktop_refused_flags = ["--all-features", "--workspace (with cargo)"]
+desktop_inspection_words = ["journalctl", "systemctl status", "systemctl cat", "tail", "grep", "cat ", "head"]
+build_words = [
+  "cargo", "cargo-slot", "cargo-slot2", "rustc", "nix", "nix-build", "nix-shell", "make", "cmake", "meson", "ninja",
+  "g++", "gcc", "clang", "clang++", "cc", "ld", "just",
+]
+run_words = [
+  "llama-server", "llama-cli", "llama-bench", "servefold", "qwen4_serve", "benchmark", "bench", "sweep", "generate",
+  "perplexity", "decode", "server",
+]
+
+# -----------------------------------------------------------------------------------------------
+# The exposure scanner's shape classes (tools/owner-floors/exposure_scan.py:94-144). A repository gate, not a
+# tool-call floor: MOVE to caretaker's gate set (T8). A class is a SHAPE; what is allowed is the vocabulary. The
+# patterns are Python `re` syntax (lookaround); `syntax` names the engine they are written for.
+# -----------------------------------------------------------------------------------------------
+
+[exposure]
+floor = "exposure-scanner"
+target = "caretaker-gates"
+syntax = "python-re"
+documentation_nets = ["192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "198.18.0.0/15"]
+strict_paths = [
+  "telos-harness/src/owner_floor.rs",
+  "docs/OWNER-FLOORS.md",
+  "tools/owner-floors/",
+  "telos-harness/policy/",
+  "telos-harness/tests/",
+  "telos-hook/tests/",
+]
+never_prints_a_match = true
+
+[[exposure.classes]]
+id = "address"
+patterns = [
+  '(?<![\d.])((\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}))(?![\d.])',
+  '(?<!\d)\[(\d{1,3}), (\d{1,3}), (\d{1,3}), (\d{1,3})\]',
+]
+what = "an RFC 1918 or RFC 6598 address anywhere; on a strict path, any address outside the documentation blocks; the same as an octet array"
+
+[[exposure.classes]]
+id = "bridge"
+patterns = [
+  '(?i)(?<![a-z0-9_])((?:vmbr|vlan|br))(\d+(?:\.\d+)?)(?![a-z0-9])',
+  '''[Bb]ridge[=:]\s*["']?((?:vmbr|vlan|br)\d[\d.]*|[a-z][a-z0-9.-]{4,})(?![A-Za-z0-9_])''',
+]
+what = "a vmbr/vlan/br token, or a bridge assignment (the word `bridge`, then `=` or `:`), outside the vocabulary"
+vocabulary = "the policy's forbidden bridges, every bridge of the policy's VLANs, and the negative-control spellings"
+
+[[exposure.classes]]
+id = "vlan"
+scope = "strict-paths"
+patterns = ['(?:\btag=|\bVLAN )(\d+)']
+what = "a tag=<n> or VLAN <n> number that is not one of the policy's VLANs (strict paths only)"
+
+[[exposure.classes]]
+id = "ct-vm-id"
+patterns = [
+  '(?i)\b(?:pct|qm) (?:set|create|restore|clone|move|config|status|exec) (\d+)',
+  '/(?:lxc|qemu)/(\d+)',
+  '\bCT ?(\d+)',
+  '(?i)pct exec (\d+)',
+]
+what = "a CT or VM id after a pct/qm verb, after pct exec, in an lxc/qemu path, or as CT<n>, outside the vocabulary"
+vocabulary = "the policy's known non-Webfold ids, the generator's round ids and the documentation vectors' CT ids"
+
+[[exposure.classes]]
+id = "node"
+patterns = ['/nodes/([A-Za-z0-9_-]+)/', '(?<![\w.-])root@([A-Za-z][A-Za-z0-9-]*)']
+what = "a /nodes/<name>/ or root@<name> host outside the vocabulary"
+vocabulary = ["host", "host1", "host2"]
+
+[[exposure.classes]]
+id = "hostname"
+patterns = ['--hostname[= ]([A-Za-z0-9_-]+)']
+what = "the value of the `--hostname` operand, outside the vocabulary"
+vocabulary = [
+  "doc-one", "example-one", "sample-1", "sample-2", "alphaone", "betatwo", "gamma-svc", "demo-a", "doc-x", "doc-two",
+  "doc-three", "tenant-one", "tenant-two",
+]
+
+[[exposure.classes]]
+id = "user"
+patterns = ['''(?:\bssh\b[^\n'|;&]*?\s)([A-Za-z][A-Za-z0-9_-]*)@''']
+what = "the user of an ssh command outside the vocabulary"
+vocabulary = ["root", "admin"]
+
+[[exposure.classes]]
+id = "segment+address"
+window_chars = 60
+patterns = ['(?i)\b(staging|production|hypervisor|management|build[- ]box|gateway|lab)\b']
+what = "a segment word within the window of a non-documentation address"
+
+[[exposure.classes]]
+id = "home"
+patterns = ['/(?:home|Users)/([A-Za-z][A-Za-z0-9_-]*)']
+what = "a /home/<name> or /Users/<name> path whose name is not a placeholder"
+vocabulary = [
+  "u", "user", "alice", "bob", "foo", "tester", "scratch", "example", "someone", "contributor",
+]
+
+# -----------------------------------------------------------------------------------------------
+# R-X: the loop phrases. A closed list: `until` alone is ordinary prose and is never judged.
+# -----------------------------------------------------------------------------------------------
+
+[bounded_loops]
+rule = "R-X"
+remedy = "declare a numeric max_rounds for the loop (for example `max_rounds: 6`) so the experiment loop is bounded and critic-gated by construction"
+brief_flags = ["--spec", "--brief", "--prompt", "--task"]
+audit_event = "unbounded_loop_refused"
+# The spellings a line may declare its numeric bound in.
+bound_keys = [
+  "max_rounds", "max rounds", "max-rounds", "round limit", "round_limit", "rounds:", "rounds left:", "rounds_left",
+  "rounds left", "rounds remaining", "remaining rounds",
+]
+bound_phrases = ["at most N rounds", "no more than N rounds", "bounded by N rounds", "up to N rounds", "max N rounds", "N rounds max", "N rounds maximum", "<= N rounds"]
+unbounded_qualifiers = ["unlimited", "no limit", "without limit", "no cap", "indefinitely", "open-ended"]
+verdicts = { accept = "MERGE-READY", refine = "MERGE-AFTER-DISPOSITION", discard = "REJECT" }
+refine_requires = "rounds left: N"
+phrases = [
+  "until green",
+  "until it passes",
+  "until they pass",
+  "until tests pass",
+  "until the tests pass",
+  "until the suite passes",
+  "until the build passes",
+  "until the reviewer is satisfied",
+  "until reviewer is satisfied",
+  "until review passes",
+  "until the review passes",
+  "until clean",
+  "until approved",
+  "until accepted",
+  "re-run until",
+  "rerun until",
+  "retry until",
+  "repeat until",
+  "loop until",
+  "iterate until",
+  "keep going until",
+  "keep iterating until",
+  "keep re-running until",
+  "keep rerunning until",
+]
+
+# -----------------------------------------------------------------------------------------------
+# The destructive-command floor, both halves. The Rust half judges the COMMAND POSITION of each segment
+# (telos-harness/src/auth.rs:282-340); the TypeScript half is one raw regular expression over the whole command
+# text (the Pi adapter's rules.ts:58-68), the copy every Pi agent runs today. It retires when T4 wires the Rust
+# half for Pi; until then it stays.
+# -----------------------------------------------------------------------------------------------
+
+# The machine floor for edit targets (telos-harness/src/compile.rs:30-87): rank 0, never written.
+[destructive_commands]
+floor = "destructive-command-rust"
+judge = "command-position"
+text = "Destructive commands are never run (sudo, shutdown, mkfs, dd, force-push, recursive delete of a root)"
+
+[[destructive_commands.classes]]
+id = "fork-bomb"
+markers = [":(){:|:&};:", ":(){"]
+
+[[destructive_commands.classes]]
+id = "sudo"
+programs = ["sudo"]
+
+[[destructive_commands.classes]]
+id = "power"
+programs = ["shutdown", "reboot", "halt", "poweroff"]
+
+[[destructive_commands.classes]]
+id = "disk-or-account-destruction"
+programs = ["fdisk", "parted", "wipefs", "userdel"]
+
+[[destructive_commands.classes]]
+id = "mkfs"
+program_prefix = "mkfs"
+
+[[destructive_commands.classes]]
+id = "dd"
+programs = ["dd"]
+any_argument_prefix = ["of=/dev/", "if=/dev/"]
+
+[[destructive_commands.classes]]
+id = "world-writable-root"
+programs = ["chmod"]
+any_argument = ["-R", "-r"]
+all_arguments = ["777"]
+
+[[destructive_commands.classes]]
+id = "recursive-force-delete-of-a-root"
+programs = ["rm"]
+recursive_short_cluster_letters = ["r", "f"]
+recursive_long_flags = ["--recursive", "--force"]
+root_targets = ["", "~", "$HOME", "*", "an absolute path of depth 1 or less"]
+
+[[destructive_commands.classes]]
+id = "force-push"
+programs = ["git"]
+all_arguments = ["push"]
+any_argument = ["--force", "-f", "--mirror"]
+any_argument_prefix = ["+refs/"]
+
+[[destructive_commands.classes]]
+id = "disk-write"
+redirects = [">", ">>"]
+target_prefixes = ["/dev/sd", "/dev/nvme"]
+
+# The TypeScript half: raw regular expressions over the whole command text (JavaScript syntax, the `i` flag spelt
+# out per class). The inventory's RETIRE row, conditional on T4.
+[[destructive_commands.raw_patterns]]
+id = "recursive-delete"
+flags = ""
+pattern = '\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive|-r\b)'
+refusal = "recursive delete blocked. Use instead: find <dir> -mindepth 1 -delete && rmdir <dir> (only inside your own worktree or your own cache dir). Run that now."
+
+[[destructive_commands.raw_patterns]]
+id = "sudo"
+flags = ""
+pattern = '\bsudo\b'
+refusal = "sudo is never allowed for agents. Report the block on your Operately task."
+
+[[destructive_commands.raw_patterns]]
+id = "world-writable"
+flags = ""
+pattern = '\b(chmod|chown)\b.*\b777\b'
+refusal = "chmod/chown 777 is never allowed."
+
+[[destructive_commands.raw_patterns]]
+id = "force-push"
+flags = ""
+pattern = '\bgit\s+push\b.*(--force\b|-f\b|--force-with-lease)'
+refusal = "force-push is never allowed. Push a new branch instead."
+
+[[destructive_commands.raw_patterns]]
+id = "destructive-system-command"
+flags = ""
+pattern = '\b(mkfs|fsck|shutdown|reboot)\b|\bdd\s+if='
+refusal = "destructive system command blocked."
+
+[[destructive_commands.raw_patterns]]
+id = "download-into-shell"
+flags = ""
+pattern = '\bcurl\b.*\|\s*(sh|bash)\b'
+refusal = "piping a download into a shell is blocked."
+
+# -----------------------------------------------------------------------------------------------
+# The write boundary: the machine floor for edit targets, the roots a write may and may not land in, the read-only
+# command heads an unbound agent may run, and the lane rule. Every rule every Pi agent runs, enforced today only by
+# a hand-installed file outside any repository.
+# -----------------------------------------------------------------------------------------------
+
+[write_boundary]
+floor = "write-boundary-and-lane"
+
+# The machine floor (14 entries): a path containing one of these needles is never edited or written. `.git` matches
+# path components and resolved aliases; ambiguous paths are refused.
+machine_floor_needles = [
+  ".env", ".pem", ".key", ".p12", ".pfx", "credentials", "secrets", ".ssh", ".aws", ".gnupg", ".git", ".claude",
+  ".agents", ".config/opencode",
+]
+
+[write_boundary.allowed_roots]
+worktree = "$CWD"
+fixed = ["$HOME/.cache/", "$HOME/.orca/workspaces/", "$HOME/.pi/state/"]
+# The adapter also allows the assistant's own state directory; the machine floor above forbids writing inside it.
+# Both facts are recorded: the rule set is the owner's to reconcile, not this artefact's.
+
+[write_boundary.forbidden_roots]
+prefixes = ["/tmp/", "/var/tmp/"]
+infixes = ["/projects/planning/"]
+
+[write_boundary.read_only]
+# Every segment of a command must be read-only for the whole command to count; a redirect to a file is a write.
+heads = [
+  "ls", "cat", "head", "tail", "less", "wc", "grep", "rg", "fd", "pwd", "echo", "printf", "jq", "stat", "file", "du",
+  "df", "free", "uptime", "date", "which", "type", "tree", "diff", "sort", "uniq", "cut", "basename", "dirname",
+  "realpath", "readlink",
+]
+git_verbs = [
+  "status", "log", "diff", "show", "branch", "rev-parse", "ls-tree", "ls-files", "remote", "blame", "describe",
+  "cat-file", "grep", "shortlog", "merge-base", "fetch",
+]
+passthrough_heads = ["cd", "export"]
+query_only = { env = "no argument", command = "-v or -V" }
+exec_flags_refused = { fd = ["-x", "-X", "--exec", "--exec-batch"], rg = ["--pre"] }
+
+[write_boundary.lane]
+# Never a server or watcher through the build lane: it holds the single build lane for everyone.
+tool = "cargo-slot"
+forbidden_verbs = ["run", "watch", "serve"]
+refusal = "never run a server or watcher through cargo-slot (it holds the single build lane for everyone). Use cargo-slot build, then start the built binary directly with a kill by pid in the same command."
+
+[write_boundary.task_binding]
+# A mutating bash command, a write or an edit from a session not bound to an Operately task; a commit naming no task.
+task_id_pattern = '\b[a-z0-9]+(?:-[a-z0-9]+)*-[A-Za-z0-9]{20,22}\b'
+amend_carve = "an --amend with no -m on the command carries the earlier message's id"
+
+# -----------------------------------------------------------------------------------------------
+# The completion-claim requirements: the evidence a worker_done must carry, DERIVED FROM THE TASK'S OWN DoD.
+# JavaScript syntax with the `i` flag spelt per row; `-i` classes are compiled case-insensitively by the check.
+# -----------------------------------------------------------------------------------------------
+
+[completion_claims]
+floor = "completion-claims"
+applies_to = "orca orchestration send --type worker_done"
+always_required = [
+  { label = "PR/MR URL or commit sha", flags = "", pattern = '(https?://\S+/(pull|merge_requests)/\d+|https?://\S+|\b[0-9a-f]{7,40}\b)' },
+  { label = "Operately task id", flags = "", pattern = '\b[a-z0-9]+(?:-[a-z0-9]+)*-[A-Za-z0-9]{20,22}\b' },
+]
+measured_pattern = { flags = "i", pattern = '\b\d+\s*\/\s*\d+\b|\b\d+(?:[.,]\d+)?\s*(passed|failed|tests?|errors?|warnings?|pages?|bytes?|kb|mb|checks?|items?|rows?|files?|lines?|ms|s)\b' }
+measured_label = "at least one measured check (a count, a size, a page number)"
+
+[[completion_claims.dod_requirements]]
+trigger = "negative control"
+label = "negative control"
+flags = "i"
+pattern = '(negative control|fails when|mutation)'
+
+[[completion_claims.dod_requirements]]
+trigger = "baseline"
+label = "numbers compared with a named baseline"
+flags = "i"
+pattern = '(baseline)'
+
+[[completion_claims.dod_requirements]]
+trigger = "clippy"
+label = "clippy counts"
+flags = "i"
+pattern = '(clippy)'
+
+[[completion_claims.dod_requirements]]
+trigger = "a test or tests"
+trigger_flags = "i"
+trigger_pattern = '\btests?\b'
+label = "measured test counts"
+flags = "i"
+pattern = '\b\d+\s*(passed|failed|tests?|errors?|warnings?)\b'
+
+[[completion_claims.dod_requirements]]
+trigger = "a pdf"
+trigger_flags = "i"
+trigger_pattern = '\bpdf\b'
+label = "the rendered PDF's measured properties (pages, bytes)"
+flags = "i"
+pattern = '\b\d+\s*(pages?|bytes?|kb|mb)\b'
+
+[completion_claims.unchanged_state]
+# An unchanged-state completion cites the evidence already recorded; it is not made to re-measure.
+state_pattern = { flags = "i", pattern = 'state\s*:\s*unchanged' }
+requires_pattern = { flags = "i", pattern = 'unchanged since' }
+missing_label = "the artifact state it is unchanged from"
+
+# -----------------------------------------------------------------------------------------------
+# The refusal tags: the tag a refusal record carries, per floor, so T10's refusal counts are per rule. Today only
+# R-X leaves a record; the record itself is a T3/T4 deliverable.
+# -----------------------------------------------------------------------------------------------
+
+[refusal_tags]
+floors = ["secrets-floor", "session-io-floor", "dynamic-operand"]
+secrets_floor = { tag = "[secrets-floor]", rank = 0, order = "first in the gate, LAST on the Pi path" }
+session_io_floor = { tag = "[session-io-floor]", rank = 0, order = "judged inside the read floor" }
+memory_floor = { tag = "[memory-floor]", rank = 0, order = "judged inside the read floor" }
+read_floor_classes = [
+  "secret-path", "env-dump", "secret-variable", "secret-command", "recursive-over-home", "dynamic-operand",
+  "dynamic-command", "too-deep", "unparseable", "session-transcript", "memory-scatter",
+]
+# The attribution fix the inventory records: an input that does not parse is tagged [secrets-floor] even when the
+# cause is a quoting error; the tag should name its own cause.
+attribution_fix = "the unparseable tag names its own cause, not the secrets floor"

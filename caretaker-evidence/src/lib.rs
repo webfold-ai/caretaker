@@ -518,6 +518,13 @@ pub enum EvidenceEvent {
     /// §3.14: a request to the runner-facing git endpoint. Lease subject, repo, refs, result;
     /// never a credential.
     RunnerGit(RunnerGitEvent),
+
+    /// §3.15: a harness-policy record (Operately T3). `caretakerctl policy sign` and `policy apply` write
+    /// one, and refuse with one: it carries who, what, when, the artefact's content digest, the reviewed
+    /// change's diff digest, the review basis (the forge's answer: the pull request, its merge commit, the
+    /// approving login and the review id) and the two links of the digest chain. The first record a floor
+    /// writes other than R-X's audit line. Never a credential: `repository` is an origin URL or `-`.
+    PolicyApply(PolicyApplyEvent),
 }
 
 // ---------- event payload schemas ----------
@@ -892,6 +899,50 @@ pub struct RunnerGitEvent {
     pub bytes_in: u64,
 }
 
+/// §3.15: a harness-policy record. `outcome` is `signed` (the `sign` step wrote the record for a reviewed
+/// artefact), `applied` (the `apply` step installed it) or `refused`; `reason` is a stable code (`ok`,
+/// `unreviewed-change`, `uncommitted-change`, `schema-invalid`, `check-failed`, `unsigned-record`,
+/// `unknown-signing-key`, `bad-signature`, `tampered-artefact`); `command` is `sign` or `apply`. The two
+/// `previous_*` digests chain the records: each names the previous applied policy and the previous record
+/// line, so an edited or removed line breaks the chain at its successor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyApplyEvent {
+    pub ts: DateTime<Utc>,
+    pub outcome: String,
+    pub reason: String,
+    /// The sentence a person reads: what was refused and where. `-` when there is nothing to add; the
+    /// receipt carries the per-stage detail.
+    pub detail: String,
+    pub command: String,
+    /// `service:<principal>` or `human_<handle>`: the name on the record. The signature is the proof.
+    pub actor: String,
+    /// The repository's origin URL, or `-` when it has none. Never a credential.
+    pub repository: String,
+    /// The commit the review check judged, or `-`.
+    pub commit: String,
+    /// What the review proof rests on: `pull-request-approval`, `none` or `unverifiable`. A `signed` or
+    /// `applied` record always carries `pull-request-approval`; a `refused` one says which, and the four
+    /// `pr_*` fields below carry the basis (the pull request, its merge commit, the approving review).
+    pub review_basis: String,
+    /// The pull request number, or `-`.
+    pub pr_number: String,
+    /// The commit the pull request's merge put on the base branch, or `-`.
+    pub pr_merge_commit: String,
+    /// The login that approved the pull request (someone other than its author), or `-`.
+    pub pr_reviewer: String,
+    /// The approving review's id, or `-`.
+    pub pr_review_id: String,
+    pub policy_path: String,
+    /// `sha256:<hex>` of the artefact bytes the record is about.
+    pub policy_digest: String,
+    /// `sha256:<hex>` of the reviewed change's diff, or `-`.
+    pub diff_digest: String,
+    /// The previous applied policy's content digest, or `-` at genesis.
+    pub previous_policy_digest: String,
+    /// The previous record line's digest, or `-` at genesis.
+    pub previous_record_digest: String,
+}
+
 // ---------- the global sink + helper API ----------
 
 static GLOBAL_SINK: Mutex<Option<Arc<dyn EventSink>>> = Mutex::new(None);
@@ -949,6 +1000,7 @@ impl EvidenceEvent {
             EvidenceEvent::ForgeBench(_) => "forge_bench",
             EvidenceEvent::OssfCompliance(_) => "ossf_compliance",
             EvidenceEvent::RunnerGit(_) => "runner_git",
+            EvidenceEvent::PolicyApply(_) => "policy_apply",
         }
     }
 }
@@ -1522,5 +1574,44 @@ mod tests {
             snapshot.starts_with(b"{\"kind\":\"reconcile_tick\""),
             "expected JSONL line starting with kind"
         );
+    }
+
+    #[test]
+    fn a_policy_record_keeps_its_label_and_its_digests_through_the_signing_path() {
+        // Pin: the label is what log filters and the chain verifier select on.
+        let event = EvidenceEvent::PolicyApply(PolicyApplyEvent {
+            ts: Utc::now(),
+            outcome: "applied".to_owned(),
+            reason: "ok".to_owned(),
+            detail: "-".to_owned(),
+            command: "apply".to_owned(),
+            actor: "service:policy-evaluator".to_owned(),
+            repository: "https://github.com/webfold-ai/caretaker.git".to_owned(),
+            commit: "01944d7c1d2e3f405162738495061728394a5b6c".to_owned(),
+            review_basis: "pull-request-approval".to_owned(),
+            pr_number: "122".to_owned(),
+            pr_merge_commit: "01944d7c1d2e3f405162738495061728394a5b6c".to_owned(),
+            pr_reviewer: "reviewer-one".to_owned(),
+            pr_review_id: "11".to_owned(),
+            policy_path: "policy/harness-policy.toml".to_owned(),
+            policy_digest: format!("sha256:{}", "ab".repeat(32)),
+            diff_digest: format!("sha256:{}", "cd".repeat(32)),
+            previous_policy_digest: "-".to_owned(),
+            previous_record_digest: "-".to_owned(),
+        });
+        assert_eq!(event.kind_label(), "policy_apply");
+        // The emission seam redacts every string before signing; a content digest is not a credential shape
+        // and must arrive byte-for-byte, or the chain verifier would refuse every record.
+        let signer = Signer::generate();
+        let signed = signer.sign(&event);
+        assert!(Signer::verify(&signed, signer.public_key()).is_ok());
+        let EvidenceEvent::PolicyApply(back) = &signed.event else {
+            panic!("wrong variant")
+        };
+        assert_eq!(back.policy_digest, format!("sha256:{}", "ab".repeat(32)));
+        assert_eq!(back.commit, "01944d7c1d2e3f405162738495061728394a5b6c");
+        assert_eq!(back.actor, "service:policy-evaluator");
+        let line = serde_json::to_string(&signed).unwrap();
+        assert!(line.starts_with("{\"kind\":\"policy_apply\""), "{line}");
     }
 }
