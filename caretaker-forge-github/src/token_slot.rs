@@ -8,8 +8,11 @@
 //! The token itself never appears in an error, a log line or a `Debug`.
 
 use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
+use std::fs::File;
+use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -98,6 +101,8 @@ pub enum TokenSlotError {
     MultilineToken,
     #[error("refusing to write a token with {remaining_secs}s left (minimum {minimum_secs}s)")]
     NearExpiry { remaining_secs: i64, minimum_secs: i64 },
+    #[error("the managed token slot is only supported on unix (0400 and uid:gid)")]
+    UnsupportedPlatform,
 }
 
 impl TokenSlotError {
@@ -157,6 +162,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+#[cfg(unix)]
 fn owner_string(uid: u32, gid: u32) -> String {
     format!("{uid}:{gid}")
 }
@@ -205,22 +211,30 @@ fn verify_file(
             reason: "not a regular file (symlink, device or directory)".to_owned(),
         });
     }
+    #[cfg(unix)]
     let mode = meta.permissions().mode() & 0o7777;
-    if mode != SLOT_MODE {
-        return Err(TokenSlotError::WrongMode {
-            path: path.to_path_buf(),
-            mode,
-        });
-    }
-    if let Some((uid, gid)) = owner {
-        if meta.uid() != uid || meta.gid() != gid {
-            return Err(TokenSlotError::WrongOwner {
+    #[cfg(not(unix))]
+    let mode = 0;
+    #[cfg(unix)]
+    {
+        if mode != SLOT_MODE {
+            return Err(TokenSlotError::WrongMode {
                 path: path.to_path_buf(),
-                expected: owner_string(uid, gid),
-                actual: owner_string(meta.uid(), meta.gid()),
+                mode,
             });
         }
+        if let Some((uid, gid)) = owner {
+            if meta.uid() != uid || meta.gid() != gid {
+                return Err(TokenSlotError::WrongOwner {
+                    path: path.to_path_buf(),
+                    expected: owner_string(uid, gid),
+                    actual: owner_string(meta.uid(), meta.gid()),
+                });
+            }
+        }
     }
+    #[cfg(not(unix))]
+    let _ = owner;
     let bytes = fs::read(path).map_err(|e| TokenSlotError::io(path, e))?;
     let body = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
     if body.is_empty() {
@@ -253,6 +267,11 @@ fn verify_file(
 /// temp file in the same directory until every check has passed and the
 /// rename publishes them.
 pub fn write_token_slot(target: &SlotTarget, token: &MintedToken) -> Result<SlotReceipt, TokenSlotError> {
+    // 0400 and uid:gid have no meaning off unix; refuse rather than write a
+    // slot with weaker protection.
+    if !cfg!(unix) {
+        return Err(TokenSlotError::UnsupportedPlatform);
+    }
     let remaining_secs = token.remaining_secs(Utc::now());
     if remaining_secs < MIN_REMAINING.num_seconds() {
         return Err(TokenSlotError::NearExpiry {
@@ -280,14 +299,16 @@ pub fn write_token_slot(target: &SlotTarget, token: &MintedToken) -> Result<Slot
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
 
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(SLOT_MODE)
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(SLOT_MODE);
+    let mut file = options
         .open(&temp_path)
         .map_err(|e| TokenSlotError::io(&temp_path, e))?;
     let mut guard = TempSlot::new(temp_path.clone());
 
+    #[cfg(unix)]
     if let Some((uid, gid)) = target.owner {
         std::os::unix::fs::chown(&temp_path, Some(uid), Some(gid)).map_err(|source| {
             if source.kind() == ErrorKind::PermissionDenied {
@@ -302,31 +323,36 @@ pub fn write_token_slot(target: &SlotTarget, token: &MintedToken) -> Result<Slot
             }
         })?;
     }
+    #[cfg(not(unix))]
+    if target.owner.is_some() {
+        return Err(TokenSlotError::UnsupportedPlatform);
+    }
 
     // Never replace a slot that belongs to another principal. The temp file
     // is ours, so its ownership is the writer's (or the requested owner).
+    #[cfg(unix)]
     let temp_meta = fs::symlink_metadata(&temp_path).map_err(|e| TokenSlotError::io(&temp_path, e))?;
-    if let Err(error) = fs::symlink_metadata(&target.path) {
-        if error.kind() != ErrorKind::NotFound {
-            return Err(TokenSlotError::io(&target.path, error));
-        }
-    } else {
-        let existing = fs::symlink_metadata(&target.path).map_err(|e| TokenSlotError::io(&target.path, e))?;
-        if existing.file_type().is_symlink() || !existing.is_file() {
-            return Err(TokenSlotError::UnsafeSlot {
-                path: target.path.clone(),
-                reason: "the existing slot is not a regular file".to_owned(),
-            });
-        }
-        if existing.uid() != temp_meta.uid() || existing.gid() != temp_meta.gid() {
-            return Err(TokenSlotError::UnsafeSlot {
-                path: target.path.clone(),
-                reason: format!(
-                    "the existing slot is owned by {}, the writer is {}",
-                    owner_string(existing.uid(), existing.gid()),
-                    owner_string(temp_meta.uid(), temp_meta.gid())
-                ),
-            });
+    match fs::symlink_metadata(&target.path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(TokenSlotError::io(&target.path, error)),
+        Ok(existing) => {
+            if existing.file_type().is_symlink() || !existing.is_file() {
+                return Err(TokenSlotError::UnsafeSlot {
+                    path: target.path.clone(),
+                    reason: "the existing slot is not a regular file".to_owned(),
+                });
+            }
+            #[cfg(unix)]
+            if existing.uid() != temp_meta.uid() || existing.gid() != temp_meta.gid() {
+                return Err(TokenSlotError::UnsafeSlot {
+                    path: target.path.clone(),
+                    reason: format!(
+                        "the existing slot is owned by {}, the writer is {}",
+                        owner_string(existing.uid(), existing.gid()),
+                        owner_string(temp_meta.uid(), temp_meta.gid())
+                    ),
+                });
+            }
         }
     }
 
@@ -341,19 +367,25 @@ pub fn write_token_slot(target: &SlotTarget, token: &MintedToken) -> Result<Slot
     guard.disarm();
 
     // Make the rename durable before reporting success.
-    let dir = File::open(&parent).map_err(|e| TokenSlotError::io(&parent, e))?;
-    dir.sync_all().map_err(|e| TokenSlotError::io(&parent, e))?;
+    #[cfg(unix)]
+    {
+        let dir = File::open(&parent).map_err(|e| TokenSlotError::io(&parent, e))?;
+        dir.sync_all().map_err(|e| TokenSlotError::io(&parent, e))?;
+    }
 
     verify_file(&target.path, target.owner, Some(&expected_digest))
 }
 
 /// Read a slot back and verify its contract. Never mints.
 pub fn check_token_slot(target: &SlotTarget) -> Result<SlotReceipt, TokenSlotError> {
+    if !cfg!(unix) {
+        return Err(TokenSlotError::UnsupportedPlatform);
+    }
     validate_target(target)?;
     verify_file(&target.path, target.owner, None)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use chrono::TimeZone;
