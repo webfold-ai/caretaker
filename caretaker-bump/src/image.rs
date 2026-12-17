@@ -1365,20 +1365,24 @@ fn recorded_release(
         }
     })?;
     let mut found = None;
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+    for (number, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+        // The real on-disk shape: `SignedEvidence`, whose event is flattened (so `kind`,
+        // `repository_id`, `reason` sit at the top level). A line that is not that shape is
+        // corruption, refused typed rather than skipped.
+        let signed: caretaker_evidence::SignedEvidence =
+            serde_json::from_str(line).map_err(|e| ImageReleaseError::ImageTagEvidenceUnparseable {
+                detail: format!("{} line {}: {e}", evidence_path.display(), number + 1),
+            })?;
+        let caretaker_evidence::EvidenceEvent::AuthorizerVerdict(event) = signed.event else {
             continue;
         };
-        let event = &value["event"];
-        if event["kind"] != "authorizer_verdict"
-            || event["action"] != "version_bump"
-            || event["repository_id"] != package
-            || event["change_id"] != version.to_string()
+        if event.action != "version_bump"
+            || event.repository_id != package
+            || event.change_id != version.to_string()
         {
             continue;
         }
-        let reason = event["reason"].as_str().unwrap_or_default();
-        found = Some(parse_recorded_reason(reason, version)?);
+        found = Some(parse_recorded_reason(&event.reason, version)?);
     }
     found.ok_or_else(|| ImageReleaseError::ImageTagNoEvidence {
         package: package.to_owned(),
@@ -2151,12 +2155,23 @@ mod tests {
         );
         git(p, &["commit", "-q", "-m", &message]);
         git(p, &["tag", "-a", &recorded.tag, "-m", "release"]);
-        let evidence = format!(
-            r#"{{"event":{{"kind":"authorizer_verdict","action":"version_bump","repository_id":"td","change_id":"{}","reason":"from 0.1.0 to 0.1.1 (patch); image {}"}},"signing_key_id":"","signature":""}}"#,
+        // The evidence is written by the REAL signed-evidence sink, so the reader is tested against
+        // the exact bytes production carries (a flattened SignedEvidence line), never a hand shape.
+        let bump = crate::evidence::VersionBumpEvent::new(
+            "td",
+            "0.1.0",
             recorded.tag.trim_start_matches('v'),
-            recorded.render_full()
-        );
-        std::fs::write(p.join("evidence.jsonl"), format!("{evidence}\n")).unwrap();
+            "patch",
+            1,
+        )
+        .with_images(vec![recorded.clone()]);
+        let event = crate::evidence::bump_evidence_event(&bump);
+        let sink = caretaker_evidence::JsonlFileSink::open(
+            p.join("evidence.jsonl"),
+            caretaker_evidence::Signer::generate(),
+        )
+        .unwrap();
+        caretaker_evidence::EventSink::emit(&sink, &event);
         dir
     }
 
@@ -2212,6 +2227,13 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].digest, recorded.digest);
         assert_eq!(out[0].tag, "v0.1.1");
+        // The fixture really is the sink's shape: flattened, with no `event` object.
+        let evidence = std::fs::read_to_string(repo.path().join("evidence.jsonl")).unwrap();
+        assert!(
+            evidence.starts_with(r#"{"kind":"authorizer_verdict""#),
+            "{evidence}"
+        );
+        assert!(!evidence.contains("\"event\":{"), "{evidence}");
         assert_eq!(
             publisher.tags.lock().unwrap().as_slice(),
             ["0sec-labs/0security:v0.1.1"]
@@ -2342,6 +2364,36 @@ mod tests {
         .unwrap_err();
         assert!(
             matches!(err, ImageReleaseError::ImageTagNoEvidence { .. }),
+            "{err}"
+        );
+        assert!(publisher.tags.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn image_tag_refuses_a_corrupted_evidence_line() {
+        let (_layout_dir, layout) = single_layout();
+        let recorded = recorded_from_layout(&layout);
+        let repo = release_fixture(&recorded);
+        // A truncated line: the sink never writes this, and the reader must refuse it typed
+        // instead of skipping it and falling through to a tag write.
+        std::fs::write(
+            repo.path().join("evidence.jsonl"),
+            "{\"kind\":\"authorizer_verdict\",\"reason\":\"from 0.1.0",
+        )
+        .unwrap();
+        let (_slot_dir, slot) = slot_fixture(0o400);
+        let publisher = FakePublisher::default();
+        let err = tag_image_layout(
+            &[image_target()],
+            &recovery(
+                repo.path(),
+                layout.root(),
+                slot.path().parent().unwrap(),
+                &publisher,
+            ),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ImageReleaseError::ImageTagEvidenceUnparseable { .. }),
             "{err}"
         );
         assert!(publisher.tags.lock().unwrap().is_empty());

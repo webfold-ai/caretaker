@@ -65,6 +65,13 @@ impl VersionBumpEvent {
 /// for `install_sink` first; we don't auto-install to avoid
 /// surprising side effects in tests.
 pub fn emit_bump(event: &VersionBumpEvent) -> Result<(), String> {
+    emit(&bump_evidence_event(event));
+    Ok(())
+}
+
+/// The evidence event a bump writes. Exposed so a test can send it through the real
+/// [`caretaker_evidence::JsonlFileSink`] instead of hand-writing a line the sink would never produce.
+pub fn bump_evidence_event(event: &VersionBumpEvent) -> caretaker_evidence::EvidenceEvent {
     // The evidence crate uses serde_json to round-trip; for version
     // bump we co-opt the `AuthorizerVerdictEvent` schema and
     // override `action = "version_bump"` so the §3.2 query lands
@@ -87,8 +94,7 @@ pub fn emit_bump(event: &VersionBumpEvent) -> Result<(), String> {
         &event.package,
         &event.to,
     );
-    emit(&caretaker_evidence::EvidenceEvent::AuthorizerVerdict(verdict));
-    Ok(())
+    caretaker_evidence::EvidenceEvent::AuthorizerVerdict(verdict)
 }
 
 /// Install a file-backed sink for use in tests or for callers
