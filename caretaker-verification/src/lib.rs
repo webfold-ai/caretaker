@@ -32,6 +32,8 @@ pub mod gates;
 /// checks, all from one model (Orca item 129). `caretakerctl model_check` drives it.
 pub mod model_diagram;
 pub mod qa;
+/// What each gate row proved, did not prove and the next safe step (Orca item 365).
+pub mod report;
 
 use std::path::Path;
 
@@ -841,7 +843,8 @@ impl Verifier {
             let ev = driver.execute(subject, &self.runner, workdir).await?;
             // Fail fast: anything that is not a pass (failed, timed out, infrastructure error)
             // stops the profile; the rest would be built on a state already known to be bad.
-            if !ev.status.counts_as_passed() {
+            // A skip is not a known-bad state: stopping on it would only manufacture more skips.
+            if stops_on(ev.status) {
                 out.push(ev);
                 break;
             }
@@ -854,6 +857,14 @@ impl Verifier {
         }
         Ok(out)
     }
+}
+
+/// Does this row's status stop the profile?
+///
+/// Failed, timed out, infrastructure error, neutral, cancelled and the non-terminal states stop
+/// it. A `Skipped` row does not: the gate did not run, and the gates after it still can.
+pub fn stops_on(status: EvidenceStatus) -> bool {
+    !matches!(status, EvidenceStatus::Passed | EvidenceStatus::Skipped)
 }
 
 #[cfg(test)]
@@ -878,6 +889,25 @@ mod tests {
     }
 
     use caretaker_domain::ProfileId;
+
+    #[test]
+    fn a_profile_does_not_stop_after_a_skip() {
+        // No driver emits `Skipped` today (the design page records this), so the rule is tested
+        // where it lives: the fail-fast decision.
+        assert!(!stops_on(EvidenceStatus::Skipped));
+        assert!(!stops_on(EvidenceStatus::Passed));
+        for status in [
+            EvidenceStatus::Failed,
+            EvidenceStatus::TimedOut,
+            EvidenceStatus::InfrastructureError,
+            EvidenceStatus::Neutral,
+            EvidenceStatus::Cancelled,
+            EvidenceStatus::Pending,
+            EvidenceStatus::Running,
+        ] {
+            assert!(stops_on(status), "{status:?}");
+        }
+    }
 
     #[test]
     fn gate_profiles_run_the_gates_and_round_trip() {

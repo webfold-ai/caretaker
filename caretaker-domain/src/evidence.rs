@@ -133,8 +133,10 @@ impl EvidenceStatus {
         !matches!(self, Self::Pending | Self::Running)
     }
 
+    /// A skip is its own verdict, never a pass: a gate that did not run established nothing
+    /// (Orca item 365). Callers that want to keep going after a skip test for `Skipped` itself.
     pub fn counts_as_passed(self) -> bool {
-        matches!(self, Self::Passed | Self::Skipped)
+        matches!(self, Self::Passed)
     }
 }
 
@@ -186,8 +188,8 @@ mod tests {
     }
 
     #[test]
-    fn skipped_counts_as_passed() {
-        assert!(EvidenceStatus::Skipped.counts_as_passed());
+    fn skipped_is_not_a_pass() {
+        assert!(!EvidenceStatus::Skipped.counts_as_passed());
         assert!(EvidenceStatus::Passed.counts_as_passed());
         assert!(!EvidenceStatus::Neutral.counts_as_passed());
         assert!(!EvidenceStatus::Failed.counts_as_passed());
