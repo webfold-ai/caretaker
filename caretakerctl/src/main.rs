@@ -7,7 +7,7 @@
 //! - `inventory show <repo-id>` — single repository detail.
 //! - `inventory plan <repo-id>` — latest plan for a repository.
 //! - `policy validate` / `policy digest` — the embedded merge-policy bundle.
-//! - `policy check | sign | apply | show | load` — the harness policy artefact's change path
+//! - `policy keygen | check | sign | apply | show | load` — the harness policy artefact's change path
 //!   (policy/harness-policy.toml; docs/policy.md): check a pull request's change, sign a reviewed one into
 //!   the evidence stream with a stable key, apply it with a receipt, read the chain and the document back.
 //! - `qa show|diffs|findings <change-id>` — QA runs, pending visual diffs, findings.
@@ -242,7 +242,7 @@ enum InventoryCmd {
 }
 
 /// `caretakerctl policy`: the embedded merge-policy bundle (`validate`, `digest`) and the harness policy
-/// artefact's change path (`check`, `sign`, `apply`, `show`, `load`; docs/policy.md).
+/// artefact's change path (`keygen`, `check`, `sign`, `apply`, `show`, `load`; docs/policy.md).
 #[derive(Debug, Subcommand)]
 enum PolicyCmd {
     /// Validate the embedded policy bundle and print its digest.
@@ -257,7 +257,7 @@ enum PolicyCmd {
 #[derive(Debug, Subcommand)]
 enum EvidenceCmd {
     /// Verify a JSONL audit log against a directory of PEM-encoded
-    /// ED25519 public keys. Each PEM file's stem is the expected
+    /// ML-DSA-87 public keys. Each PEM file's stem is the expected
     /// `signing_key_id`. Exits non-zero on any defect.
     Verify {
         /// Path to a JSONL audit log.
@@ -269,7 +269,7 @@ enum EvidenceCmd {
     /// Print the public half of a signing seed file as PEM, or write it as `<key id>.pem` into
     /// `--keys-dir`, which is the form `evidence verify` trusts. Prints only public material.
     Pubkey {
-        /// File holding the signing seed (64 hex characters).
+        /// File holding the ML-DSA-87 signing seed (64 hex characters, mode 0400 or 0600).
         #[arg(long, env = "CARETAKERS_BUMP_SIGNING_KEY_FILE")]
         signing_key_file: std::path::PathBuf,
         /// Write `<key id>.pem` here instead of printing the PEM.
@@ -637,7 +637,7 @@ fn evidence(cmd: EvidenceCmd) -> Result<()> {
         } => {
             let signer = caretaker_evidence::Signer::from_seed_file(&signing_key_file)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let pem = caretaker_evidence::verify::public_key_to_pem(signer.public_key());
+            let pem = caretaker_evidence::verify::public_key_to_pem(&signer.public_key());
             match keys_dir {
                 Some(dir) => {
                     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;

@@ -818,7 +818,7 @@ fn select_signer(key_file: Option<&Path>) -> Result<(Signer, SignerReceipt), Str
             Ok((signer, receipt))
         }
         None => {
-            let signer = Signer::generate();
+            let signer = Signer::generate().map_err(|e| e.to_string())?;
             let receipt = SignerReceipt::Ephemeral {
                 key_id: signer.signing_key_id().to_owned(),
             };
@@ -990,7 +990,7 @@ mod evidence_receipt_tests {
             &req,
             &tmp.path().join("no-such-dir").join("evidence.jsonl"),
             &snap,
-            Signer::generate(),
+            Signer::generate().unwrap(),
             None,
             &[],
             &[],
@@ -1006,7 +1006,7 @@ mod evidence_receipt_tests {
         let path = tmp.path().join("evidence.jsonl");
         let req = request(tmp.path(), plan());
         let snap = Snapshot::take(&[&path]).unwrap();
-        write_evidence(&req, &path, &snap, Signer::generate(), None, &[], &[]).unwrap();
+        write_evidence(&req, &path, &snap, Signer::generate().unwrap(), None, &[], &[]).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
     }
 
@@ -1019,14 +1019,14 @@ mod evidence_receipt_tests {
 
     fn stable() -> SignerReceipt {
         SignerReceipt::Stable {
-            key_id: "ed25519:abcd".into(),
+            key_id: "ml-dsa-87:abcd".into(),
             key_file: PathBuf::from("/k/seed"),
         }
     }
 
     fn ephemeral() -> SignerReceipt {
         SignerReceipt::Ephemeral {
-            key_id: "ed25519:dead".into(),
+            key_id: "ml-dsa-87:dead".into(),
         }
     }
 
@@ -1046,14 +1046,16 @@ mod evidence_receipt_tests {
     fn the_receipt_names_the_key_and_never_implies_a_chain_it_cannot_check() {
         let p = PathBuf::from("/r/evidence.jsonl");
         let s = receipt(EvidenceOutcome::Committed(p.clone()), stable());
-        assert!(s.describe().contains("signed by ed25519:abcd (key from /k/seed)"));
+        assert!(s
+            .describe()
+            .contains("signed by ml-dsa-87:abcd (key from /k/seed)"));
         assert!(!s.describe().contains("CANNOT"));
         assert!(s.is_verifiable());
 
         let e = receipt(EvidenceOutcome::Committed(p), ephemeral());
         let d = e.describe();
         assert!(
-            d.contains("ed25519:dead") && d.contains("not kept") && d.contains("CANNOT be verified"),
+            d.contains("ml-dsa-87:dead") && d.contains("not kept") && d.contains("CANNOT be verified"),
             "{d}"
         );
         assert!(d.contains(SIGNING_KEY_ENV), "it must say how to fix it: {d}");
@@ -1076,7 +1078,7 @@ mod evidence_receipt_tests {
         };
         let d = r.describe();
         assert_eq!(d, "evidence: NOT WRITTEN: disk full", "{d}");
-        for forbidden in ["signed by", "verify", "ed25519", "key"] {
+        for forbidden in ["signed by", "verify", "ml-dsa-87", "key"] {
             assert!(
                 !d.contains(forbidden),
                 "a not-written receipt must not mention `{forbidden}`: {d}"

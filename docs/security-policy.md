@@ -109,7 +109,7 @@ essential; client wrappers can be bypassed.
 ## Evidence
 
 `caretaker-evidence::Signer` (`caretaker-evidence/src/lib.rs:240`) signs and
-verifies Ed25519 evidence, and `caretakerd::install_evidence_sink`
+verifies ML-DSA-87 (FIPS 204) evidence, and `caretakerd::install_evidence_sink`
 (`caretakerd/src/main.rs:2259`) usually generates a startup signer and installs
 JSONL sinks; trust in that key still needs an authenticated registry or
 provenance. Evidence can be disabled with `NullSink`, and a file-open failure

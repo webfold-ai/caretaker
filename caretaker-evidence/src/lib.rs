@@ -10,10 +10,11 @@
 //! control in `docs/COMPLIANCE.md`. Two threats:
 //!
 //! 1. **Tampering** — an operator deletes or rewrites history.
-//!    Mitigation: every event carries an ED25519 signature over the
+//!    Mitigation: every event carries an ML-DSA-87 (FIPS 204) signature over the
 //!    canonical JSON of the event (excluding the signature field
 //!    itself); verification is `Signer::verify(&SignedEvidence, pk)`;
-//!    the signing key id is recorded in each event.
+//!    the signing key id, which names the algorithm and a digest of the
+//!    public key, is recorded in each event.
 //!
 //! 2. **Disclosure** — the stream leaks secret material. Mitigation:
 //!    `EvidenceEvent` has no token / bearer / webhook-secret fields.
@@ -39,8 +40,8 @@
 //!
 //! No background threads are spawned. The global sink is a
 //! `Mutex<Option<Arc<dyn EventSink>>>`; the inner Arc is reference-
-//! counted. Sinks own only a `Signer` (small: ~150 bytes for the
-//! keypair + 64 byte key id string) and an open `File` handle. Sinks
+//! counted. Sinks own only a `Signer` (the ML-DSA-87 key pair and its
+//! key id string) and an open `File` handle. Sinks
 //! are `Send + Sync` and never `Drop` for the lifetime of the process.
 
 #![forbid(unsafe_code)]
@@ -232,13 +233,33 @@ impl EventSink for JsonlFileSink {
 
 // ---------- signing ----------
 
-/// Ed25519 signer. The signing key lives in process memory for the
-/// lifetime of the daemon. The signing key id (a short hex prefix of
-/// `blake3(public_key)`) is logged at startup so an operator can
+/// The algorithm id every new evidence record carries, and the only one the verifier accepts.
+/// ML-DSA-87 is FIPS 204's highest parameter set (the CNSA 2.0 profile); there is no fallback.
+pub const SIGNING_ALGORITHM: &str = "ml-dsa-87";
+
+/// The key id of an ML-DSA-87 public key: the algorithm id and a digest of the key. The digest is
+/// the first eight bytes of BLAKE3 over the raw public key, hex encoded, so an anchor holding the
+/// public key can recompute it and a record can never name a key it was not signed by.
+pub fn key_id_for(public_key: &[u8]) -> String {
+    format!(
+        "{}:{}",
+        SIGNING_ALGORITHM,
+        hex_encode(&blake3::hash(public_key).as_bytes()[..8])
+    )
+}
+
+/// The algorithm prefix of a key id (`ml-dsa-87`, `ed25519`, …), or the whole id when it has no colon.
+pub fn key_id_algorithm(key_id: &str) -> &str {
+    key_id.split_once(':').map(|(a, _)| a).unwrap_or(key_id)
+}
+
+/// ML-DSA-87 signer. The signing key lives in process memory for the
+/// lifetime of the daemon. The signing key id (the algorithm id and a
+/// digest of `public_key`) is logged at startup so an operator can
 /// record it in the audit-log signing-key registry.
 #[derive(Clone)]
 pub struct Signer {
-    signing_key: ed25519_compact::KeyPair,
+    key_pair: std::sync::Arc<aws_lc_rs::signature::PqdsaKeyPair>,
     signing_key_id: String,
 }
 
@@ -251,36 +272,40 @@ impl std::fmt::Debug for Signer {
 }
 
 impl Signer {
-    /// Generate a fresh keypair. Used at startup; the resulting
+    /// Generate a fresh ML-DSA-87 keypair. Used at startup; the resulting
     /// `signing_key_id` is logged in the daemon's boot line so an
     /// operator can record it in the audit-log signing-key registry.
-    pub fn generate() -> Self {
-        let kp = ed25519_compact::KeyPair::generate();
-        let key_id = format!(
-            "ed25519:{}",
-            hex_encode(&blake3::hash(kp.pk.as_ref()).as_bytes()[..8])
-        );
-        Self {
-            signing_key: kp,
-            signing_key_id: key_id,
-        }
+    pub fn generate() -> Result<Self, EvidenceError> {
+        use aws_lc_rs::signature::PqdsaKeyPair;
+        let key_pair = PqdsaKeyPair::generate(&aws_lc_rs::signature::ML_DSA_87_SIGNING)
+            .map_err(|_| EvidenceError::Internal("ml-dsa-87 key generation failed".to_owned()))?;
+        Ok(Self::from_key_pair(key_pair))
     }
 
-    /// Construct a signer from an existing keypair (e.g., loaded
-    /// from disk by Phase-2 startup code). The key id is recomputed
+    /// Generate a fresh keypair and return the private seed with it: 32 bytes as 64 hex
+    /// characters, the form [`Self::from_seed_hex`] reads. The seed is the root secret; the
+    /// caller stores it (mode 0400) and this crate never logs or prints it.
+    pub fn generate_with_seed() -> Result<(Self, String), EvidenceError> {
+        let mut seed = [0u8; 32];
+        aws_lc_rs::rand::fill(&mut seed)
+            .map_err(|_| EvidenceError::Internal("ml-dsa-87 seed generation failed".to_owned()))?;
+        let seed_hex = hex_encode(&seed);
+        let signer = Self::from_seed_hex(&seed_hex)?;
+        Ok((signer, seed_hex))
+    }
+
+    /// Construct a signer from an existing key pair. The key id is recomputed
     /// from the public key.
-    pub fn from_keypair(kp: ed25519_compact::KeyPair) -> Self {
-        let key_id = format!(
-            "ed25519:{}",
-            hex_encode(&blake3::hash(kp.pk.as_ref()).as_bytes()[..8])
-        );
+    fn from_key_pair(key_pair: aws_lc_rs::signature::PqdsaKeyPair) -> Self {
+        use aws_lc_rs::signature::KeyPair;
+        let signing_key_id = key_id_for(key_pair.public_key().as_ref());
         Self {
-            signing_key: kp,
-            signing_key_id: key_id,
+            key_pair: std::sync::Arc::new(key_pair),
+            signing_key_id,
         }
     }
 
-    /// A signer from a stable Ed25519 seed: 32 bytes written as 64 hex characters (surrounding
+    /// A signer from a stable ML-DSA-87 seed: 32 bytes written as 64 hex characters (surrounding
     /// whitespace is ignored). The same seed always gives the same key and the same key id, which
     /// is what lets evidence signed today be checked against a key an operator has registered.
     /// The error never echoes the input.
@@ -289,8 +314,10 @@ impl Signer {
         let bytes = hex_decode(seed_hex.trim())
             .filter(|b| b.len() == 32)
             .ok_or_else(bad)?;
-        let seed = ed25519_compact::Seed::from_slice(&bytes).map_err(|_| bad())?;
-        Ok(Self::from_keypair(ed25519_compact::KeyPair::from_seed(seed)))
+        let key_pair =
+            aws_lc_rs::signature::PqdsaKeyPair::from_seed(&aws_lc_rs::signature::ML_DSA_87_SIGNING, &bytes)
+                .map_err(|_| bad())?;
+        Ok(Self::from_key_pair(key_pair))
     }
 
     /// A signer from a seed file (see [`Self::from_seed_hex`]). The file's permissions are checked
@@ -335,32 +362,48 @@ impl Signer {
                 return signed;
             }
         };
-        let sig = self.signing_key.sk.sign(&canonical, None);
-        signed.signature = hex_encode(sig.as_ref());
+        let mut sig = vec![0u8; aws_lc_rs::signature::ML_DSA_87_SIGNING.signature_len()];
+        match self.key_pair.sign(&canonical, &mut sig) {
+            Ok(len) => {
+                sig.truncate(len);
+                signed.signature = hex_encode(&sig);
+            }
+            Err(_) => {
+                error!("evidence: ml-dsa-87 signing failed");
+                signed.signature = String::new();
+            }
+        }
         signed
     }
 
-    /// Verify a signed event against `public_key`. Used by auditors
-    /// and (Phase 2) by `caretakerctl evidence verify`.
-    pub fn verify(
-        signed: &SignedEvidence,
-        public_key: &ed25519_compact::PublicKey,
-    ) -> Result<(), EvidenceError> {
+    /// Verify a signed event against a raw ML-DSA-87 public key. Used by auditors
+    /// and by `caretakerctl evidence verify`. A record whose key id names another
+    /// algorithm is refused by name: an Ed25519 record never verifies as ML-DSA.
+    pub fn verify(signed: &SignedEvidence, public_key: &[u8]) -> Result<(), EvidenceError> {
+        let algorithm = key_id_algorithm(&signed.signing_key_id);
+        if algorithm != SIGNING_ALGORITHM {
+            return Err(EvidenceError::AlgorithmNotAllowed(algorithm.to_owned()));
+        }
+        let expected = aws_lc_rs::signature::ML_DSA_87_SIGNING.public_key_len();
+        if public_key.len() != expected {
+            return Err(EvidenceError::BadPublicKeyLength {
+                expected,
+                actual: public_key.len(),
+            });
+        }
         let canonical = serde_json::to_vec(&signed.event_for_signing())
             .map_err(|e| EvidenceError::Internal(format!("serialise: {e}")))?;
-        let sig_bytes = hex_decode(&signed.signature)
+        let sig = hex_decode(&signed.signature)
             .ok_or_else(|| EvidenceError::Internal("signature hex".to_owned()))?;
-        let sig = ed25519_compact::Signature::try_from(sig_bytes.as_slice())
-            .map_err(|_| EvidenceError::Internal("signature slice".to_owned()))?;
-        public_key
+        aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ML_DSA_87, public_key)
             .verify(&canonical, &sig)
-            .map_err(|_| EvidenceError::SignatureMismatch)?;
-        Ok(())
+            .map_err(|_| EvidenceError::SignatureMismatch)
     }
 
-    /// Access the underlying public key for verification.
-    pub fn public_key(&self) -> &ed25519_compact::PublicKey {
-        &self.signing_key.pk
+    /// Access the raw public key (2592 bytes for ML-DSA-87) for verification and anchors.
+    pub fn public_key(&self) -> Vec<u8> {
+        use aws_lc_rs::signature::KeyPair;
+        self.key_pair.public_key().as_ref().to_vec()
     }
 
     /// Access the signing key id (for logging).
@@ -376,6 +419,15 @@ pub enum EvidenceError {
     #[error("signature mismatch")]
     SignatureMismatch,
 
+    /// The record names an algorithm this verifier does not accept. There is no downgrade:
+    /// an `ed25519:` record is refused by name, never checked as something else.
+    #[error("algorithm `{0}` is not allowed: only ml-dsa-87 records verify")]
+    AlgorithmNotAllowed(String),
+
+    /// The public key is not the size ML-DSA-87 defines.
+    #[error("ml-dsa-87 public key is {actual} bytes, expected {expected}")]
+    BadPublicKeyLength { expected: usize, actual: usize },
+
     #[error("internal: {0}")]
     Internal(String),
 }
@@ -386,10 +438,10 @@ pub struct SignedEvidence {
     /// The event itself (without `signature` or `signing_key_id`).
     #[serde(flatten)]
     pub event: EvidenceEvent,
-    /// ED25519 key id that signed this event. Operator records these
-    /// in the audit-log signing-key registry.
+    /// ML-DSA-87 key id that signed this event (`ml-dsa-87:<key digest>`).
+    /// Operator records these in the audit-log signing-key registry.
     pub signing_key_id: String,
-    /// Hex-encoded ED25519 signature over the canonical serialisation
+    /// Hex-encoded ML-DSA-87 signature over the canonical serialisation
     /// of `event` (without this field or `signing_key_id`).
     pub signature: String,
 }
@@ -1360,11 +1412,11 @@ mod tests {
         let a = Signer::from_seed_hex(&seed).unwrap();
         let b = Signer::from_seed_hex(&format!("  {seed}\n")).unwrap();
         assert_eq!(a.signing_key_id(), b.signing_key_id());
-        assert_eq!(a.public_key().as_ref(), b.public_key().as_ref());
+        assert_eq!(a.public_key(), b.public_key());
         let other = Signer::from_seed_hex(&("00".repeat(31) + "08")).unwrap();
         assert_ne!(a.signing_key_id(), other.signing_key_id());
         // Not the generated key either.
-        assert_ne!(a.signing_key_id(), Signer::generate().signing_key_id());
+        assert_ne!(a.signing_key_id(), Signer::generate().unwrap().signing_key_id());
         for bad in ["", "zz", &"00".repeat(31), &"00".repeat(33)] {
             let err = Signer::from_seed_hex(bad).unwrap_err().to_string();
             assert!(err.contains("64 hex"), "{err}");
@@ -1375,25 +1427,25 @@ mod tests {
 
     #[test]
     fn signer_round_trip() {
-        let signer = Signer::generate();
+        let signer = Signer::generate().unwrap();
         let event = EvidenceEvent::Rank0Gate(Rank0GateResult::new("cargo-test", "ok", 1234, "ci"));
         let signed = signer.sign(&event);
         assert!(!signed.signature.is_empty(), "signature should be present");
         assert!(!signed.signing_key_id.is_empty(), "key id should be present");
         // Verify with the signer's public key.
-        assert!(Signer::verify(&signed, signer.public_key()).is_ok());
+        assert!(Signer::verify(&signed, &signer.public_key()).is_ok());
     }
 
     #[test]
     fn signature_mismatch_for_tampered_event() {
-        let signer = Signer::generate();
+        let signer = Signer::generate().unwrap();
         let event = EvidenceEvent::Rank0Gate(Rank0GateResult::new("cargo-test", "ok", 1234, "ci"));
         let mut signed = signer.sign(&event);
         // Tamper: change the result field after signing.
         if let EvidenceEvent::Rank0Gate(ref mut r) = signed.event {
             r.result = "tampered".to_owned();
         }
-        assert!(Signer::verify(&signed, signer.public_key()).is_err());
+        assert!(Signer::verify(&signed, &signer.public_key()).is_err());
     }
 
     #[test]
@@ -1406,7 +1458,7 @@ mod tests {
 
     #[test]
     fn stdout_jsonl_sink_writes_valid_json_per_line() {
-        let sink = StdoutJsonlSink::in_memory(Signer::generate());
+        let sink = StdoutJsonlSink::in_memory(Signer::generate().unwrap());
         sink.emit(&EvidenceEvent::Rank0Gate(Rank0GateResult::new(
             "cargo-test",
             "ok",
@@ -1439,7 +1491,7 @@ mod tests {
     #[test]
     fn jsonl_file_sink_round_trip() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        let sink = JsonlFileSink::open(tmp.path(), Signer::generate()).unwrap();
+        let sink = JsonlFileSink::open(tmp.path(), Signer::generate().unwrap()).unwrap();
         sink.emit(&EvidenceEvent::MergeAttempt(MergeAttemptEvent::allow(
             "merge-queue-controller",
             "tenant_01",
@@ -1464,8 +1516,8 @@ mod tests {
 
     #[test]
     fn fan_out_sink_calls_all() {
-        let s1 = Arc::new(StdoutJsonlSink::in_memory(Signer::generate()));
-        let s2 = Arc::new(StdoutJsonlSink::in_memory(Signer::generate()));
+        let s1 = Arc::new(StdoutJsonlSink::in_memory(Signer::generate().unwrap()));
+        let s2 = Arc::new(StdoutJsonlSink::in_memory(Signer::generate().unwrap()));
         let fan = FanOutSink::new(vec![s1.clone(), s2.clone()]);
         fan.emit(&EvidenceEvent::RedactionEvent(RedactionEvent::new(
             "gitea_token",
@@ -1533,7 +1585,7 @@ mod tests {
         assert!(raw.contains(email));
         assert!(raw.contains(ssn));
 
-        let sink = StdoutJsonlSink::in_memory(Signer::generate());
+        let sink = StdoutJsonlSink::in_memory(Signer::generate().unwrap());
         sink.emit(&event);
         let line = String::from_utf8(sink.snapshot()).unwrap();
         for needle in [
@@ -1564,7 +1616,7 @@ mod tests {
 
     #[test]
     fn install_sink_then_emit_reaches_sink() {
-        let sink = Arc::new(StdoutJsonlSink::in_memory(Signer::generate()));
+        let sink = Arc::new(StdoutJsonlSink::in_memory(Signer::generate().unwrap()));
         install_sink(sink.clone());
         emit(&EvidenceEvent::ReconcileTick(ReconcileTickResult::new(7, 3, 42)));
         uninstall_sink();
@@ -1602,9 +1654,9 @@ mod tests {
         assert_eq!(event.kind_label(), "policy_apply");
         // The emission seam redacts every string before signing; a content digest is not a credential shape
         // and must arrive byte-for-byte, or the chain verifier would refuse every record.
-        let signer = Signer::generate();
+        let signer = Signer::generate().unwrap();
         let signed = signer.sign(&event);
-        assert!(Signer::verify(&signed, signer.public_key()).is_ok());
+        assert!(Signer::verify(&signed, &signer.public_key()).is_ok());
         let EvidenceEvent::PolicyApply(back) = &signed.event else {
             panic!("wrong variant")
         };

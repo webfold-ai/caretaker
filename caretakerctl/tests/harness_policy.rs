@@ -201,7 +201,7 @@ fn the_round_trip_through_the_real_binary() {
     assert!(shown["chain"]["links"][1]["signature"]
         .as_str()
         .unwrap()
-        .starts_with("verified (key ed25519:"));
+        .starts_with("verified (key ml-dsa-87:"));
 
     let out = c.policy(&[
         "load",
@@ -376,4 +376,84 @@ fn a_digest_never_applied_and_a_missing_key_file_are_refused_by_name() {
     ]);
     assert_eq!(out.status.code(), Some(1));
     assert!(c.fx.receipts().is_empty());
+}
+
+#[test]
+fn policy_keygen_writes_an_owner_only_private_key_and_prints_only_the_public_half() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = dir.path().join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    let private = keys.join("policy.seed");
+    let public = keys.join("policy.pub");
+    let out = ctl(
+        &[
+            "policy",
+            "keygen",
+            "--private-key-file",
+            private.to_str().unwrap(),
+            "--public-key-file",
+            public.to_str().unwrap(),
+        ],
+        dir.path(),
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    let seed = std::fs::read_to_string(&private).unwrap();
+    let seed = seed.trim();
+    assert_eq!(seed.len(), 64, "a 32-byte ML-DSA-87 seed in hex");
+    assert!(seed.bytes().all(|b| b.is_ascii_hexdigit()));
+    let mode = std::fs::metadata(&private).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o400, "the private key is owner-read only");
+
+    let printed = stdout(&out);
+    assert!(
+        !printed.contains(seed),
+        "the private seed must never reach stdout:\n{printed}"
+    );
+    assert!(printed.contains("BEGIN ML-DSA-87 PUBLIC KEY"), "{printed}");
+    assert!(printed.contains("END ML-DSA-87 PUBLIC KEY"), "{printed}");
+    assert_eq!(
+        printed.trim(),
+        std::fs::read_to_string(&public).unwrap().trim(),
+        "what is printed is what the anchor reads"
+    );
+    assert!(
+        stderr(&out).contains("key id: ml-dsa-87:"),
+        "the key id names the algorithm: {}",
+        stderr(&out)
+    );
+
+    // A key is never overwritten.
+    let again = ctl(
+        &[
+            "policy",
+            "keygen",
+            "--private-key-file",
+            private.to_str().unwrap(),
+            "--public-key-file",
+            public.to_str().unwrap(),
+        ],
+        dir.path(),
+    );
+    assert!(!again.status.success(), "an existing key must not be replaced");
+
+    // And never written inside a repository.
+    std::fs::create_dir_all(dir.path().join("repo/.git")).unwrap();
+    let in_repo = dir.path().join("repo/policy.seed");
+    let refused = ctl(
+        &[
+            "policy",
+            "keygen",
+            "--private-key-file",
+            in_repo.to_str().unwrap(),
+        ],
+        dir.path(),
+    );
+    assert!(!refused.status.success());
+    assert!(!in_repo.exists(), "a refused key leaves no file behind");
+    assert!(
+        stderr(&refused).contains("git working tree"),
+        "{}",
+        stderr(&refused)
+    );
 }

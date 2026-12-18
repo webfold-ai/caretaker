@@ -2268,7 +2268,14 @@ fn install_evidence_sink() {
         info!("evidence sink: disabled (NullSink)");
         return;
     }
-    let signer = caretaker_evidence::Signer::generate();
+    let signer = match caretaker_evidence::Signer::generate() {
+        Ok(signer) => signer,
+        Err(e) => {
+            tracing::error!(error = %e, "evidence: could not generate the signing key; using NullSink");
+            caretaker_evidence::install_sink(Arc::new(caretaker_evidence::NullSink));
+            return;
+        }
+    };
     let key_id = signer.signing_key_id().to_owned();
     let sink: Arc<dyn caretaker_evidence::EventSink> = match std::env::var("CARETAKER_EVIDENCE_FILE").ok() {
         Some(path) => match caretaker_evidence::JsonlFileSink::open(&path, signer.clone()) {
