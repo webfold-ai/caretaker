@@ -178,7 +178,45 @@ to `apply`, `show` and `load`: a record under a key the directory does not hold 
 exports, **2592 bytes**, in a PEM whose body is that raw key base64-encoded and whose label is
 `ML-DSA-87 PUBLIC KEY`. The file's stem is the key id, `ml-dsa-87:<first 8 bytes of BLAKE3(public key), hex>`: the
 algorithm id and a digest of the key, so an anchor can recompute it from the bytes it holds. A PEM body of any
-other length is refused. Publish it with `caretakerctl evidence pubkey --signing-key-file F --keys-dir D`.
+other length is refused. `caretakerctl evidence pubkey --signing-key-file F --keys-dir D` writes it as
+`D/<key id>.pem`, the form `evidence verify` and the anchor trust.
+
+#### The one-time owner commands
+
+Run once, by the owner, on a host he controls - **never on an agent-readable host**:
+
+```sh
+# 1. the key pair (the seed is 0400, never printed, and refused inside a git working tree)
+install -d -m 0700 "$HOME/policy-keys"
+caretakerctl policy keygen --private-key-file "$HOME/policy-keys/harness-policy.seed" \
+    --public-key-file "$HOME/policy-keys/harness-policy.pub"
+
+# 2. the public half as the anchor's <key id>.pem (this writes $HOME/policy-keys/anchor/<key id>.pem)
+caretakerctl evidence pubkey --signing-key-file "$HOME/policy-keys/harness-policy.seed" \
+    --keys-dir "$HOME/policy-keys/anchor"
+
+# 3. on the host the hook runs on, as root: the anchor directory and the PUBLIC key, root-owned 0644
+install -d -o root -g root -m 0755 /etc/telos-policy/keys
+install -o root -g root -m 0644 "$HOME/policy-keys/anchor/"*.pem /etc/telos-policy/keys/
+```
+
+The **private seed never leaves the owner's host**: it is not copied to the hook's host, not into the anchor, not
+into a repository, and not onto any host an agent can read. Only the public key is placed; the anchor is the one
+place the hook's reader takes a trusted key from, and no environment variable selects it.
+
+**The retired Ed25519 path.** An anchor or record from before this change names `ed25519:`. It is refused **by
+name**, never checked as something else (`algorithm-not-allowed`, or `key-id-mismatch` when the anchor's file name
+is not its key's id). There is no downgrade and no automatic migration: remove the `ed25519:` key from the anchor,
+place the ML-DSA-87 key above, and re-sign and re-apply the policy with the new seed. There is no Ed25519 seed
+path any more: a signing seed is 32 bytes, and `caretakerctl evidence pubkey` - like `policy keygen` and every
+`Signer::from_seed_hex` - always derives an ML-DSA-87 key from it, whatever the hex happens to resemble. Its output
+is therefore the 2,592-byte ML-DSA-87 PEM the anchor accepts, never an Ed25519 key.
+
+**Dependency follow-up (not fixed here).** `RUSTSEC-2023-0071` (rsa 0.9.x, a Marvin timing side channel in
+PKCS#1 v1.5 decryption) remains in the graph through zen-engine -> reqsign; no patched stable release exists. It
+is not part of the ML-DSA path and caretaker does no RSA decryption on attacker-chosen input. The ignore is
+recorded with its removal condition in `.cargo/audit.toml`; removing it is a dependency upgrade (zen-engine
+dropping reqsign, or a fixed rsa), not this change.
 
 ### The refusals, in the order they are asked
 
