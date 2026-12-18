@@ -465,8 +465,8 @@ pub struct SignedEvidence {
     /// ML-DSA-87 key id that signed this event (`ml-dsa-87:<key digest>`).
     /// Operator records these in the audit-log signing-key registry.
     pub signing_key_id: String,
-    /// Hex-encoded ML-DSA-87 signature over the canonical serialisation
-    /// of `event` (without this field or `signing_key_id`).
+    /// Hex-encoded ML-DSA-87 signature over the canonical JSON of
+    /// `{algorithm, signing_key_id, event}` (this field itself is not signed).
     pub signature: String,
 }
 
