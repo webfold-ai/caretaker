@@ -61,9 +61,10 @@ pub mod version;
 pub use commit::{parse_log_range, CommitKind, ConventionalCommit};
 pub use crates::{
     cargo_registry_env, credential_provider_env, dirty_allowance, has_crate_targets, index_env,
-    manifest_version, publish_args, refuse_already_published, release_crates, CargoRegistryPublisher,
-    CratePublishRequest, CratePublisher, CrateReceipt, CrateReleaseError, CrateReleaseOptions,
-    DirtyAllowance, CREDENTIAL_PROVIDER_ENV_SUFFIX, INDEX_ENV_SUFFIX,
+    manifest_version, member_manifest_version, publish_args, refuse_already_published, release_crates,
+    workspace_packages, CargoRegistryPublisher, CratePublishDeferral, CratePublishRequest, CratePublisher,
+    CrateReceipt, CrateReleaseError, CrateReleaseOptions, CrateReleaseOutcome, DirtyAllowance,
+    WorkspacePackage, CREDENTIAL_PROVIDER_ENV_SUFFIX, INDEX_ENV_SUFFIX,
 };
 pub use image::{
     check_credential_metadata, default_slot_dir, default_slot_path, image_tag, owner_setup_line,
