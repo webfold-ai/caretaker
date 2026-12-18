@@ -207,8 +207,10 @@ place the hook's reader takes a trusted key from, and no environment variable se
 **The retired Ed25519 path.** An anchor or record from before this change names `ed25519:`. It is refused **by
 name**, never checked as something else (`algorithm-not-allowed`, or `key-id-mismatch` when the anchor's file name
 is not its key's id). There is no downgrade and no automatic migration: remove the `ed25519:` key from the anchor,
-place the ML-DSA-87 key above, and re-sign and re-apply the policy with the new seed. `caretakerctl evidence
-pubkey` of an Ed25519 seed still prints an Ed25519 PEM - the anchor refuses it by name.
+place the ML-DSA-87 key above, and re-sign and re-apply the policy with the new seed. There is no Ed25519 seed
+path any more: a signing seed is 32 bytes, and `caretakerctl evidence pubkey` - like `policy keygen` and every
+`Signer::from_seed_hex` - always derives an ML-DSA-87 key from it, whatever the hex happens to resemble. Its output
+is therefore the 2,592-byte ML-DSA-87 PEM the anchor accepts, never an Ed25519 key.
 
 **Dependency follow-up (not fixed here).** `RUSTSEC-2023-0071` (rsa 0.9.x, a Marvin timing side channel in
 PKCS#1 v1.5 decryption) remains in the graph through zen-engine -> reqsign; no patched stable release exists. It
