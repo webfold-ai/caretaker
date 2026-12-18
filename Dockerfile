@@ -95,4 +95,4 @@ LABEL org.opencontainers.image.title="caretakerd" \
       org.opencontainers.image.vendor="webfold-ai" \
       org.opencontainers.image.url="${VCS_URL}" \
       io.caretaker.daemon.config-layer-deny="yes" \
-      io.caretaker.daemon.signing-key-id="ed25519:${VCS_REF}"
+      io.caretaker.daemon.signing-key-id="ml-dsa-87:${VCS_REF}"

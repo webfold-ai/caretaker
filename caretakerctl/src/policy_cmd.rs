@@ -1,5 +1,5 @@
 //! `caretakerctl policy`: the embedded merge-policy bundle (`validate`, `digest`) and the harness policy
-//! artefact's change path (`check`, `sign`, `apply`, `show`, `load`; docs/policy.md).
+//! artefact's change path (`keygen`, `check`, `sign`, `apply`, `show`, `load`; docs/policy.md).
 //!
 //! This file holds no policy: each subcommand is a call into `caretaker-harness-policy`, and the two older
 //! ones into the embedded bundle loader. Exit codes: 0 when the command did what it says; 2 when it REFUSED
@@ -100,6 +100,17 @@ pub enum HarnessPolicyCmd {
         #[command(flatten)]
         keys: KeysArgs,
     },
+    /// Generate the ML-DSA-87 signing key. The PRIVATE key (the 32-byte FIPS 204 seed) is written ONLY to
+    /// `--private-key-file`, mode 0400, owner only: never printed, never logged, never inside a repository.
+    /// The PUBLIC key (raw bytes, PEM) is printed and written for the anchor.
+    Keygen {
+        /// Where the private seed goes. Refused if it exists, or if it is inside a git working tree.
+        #[arg(long)]
+        private_key_file: PathBuf,
+        /// Where the public key goes (default: `<private-key-file>.pub`).
+        #[arg(long)]
+        public_key_file: Option<PathBuf>,
+    },
     /// The read API: the parsed document in force under a content digest, printed as JSON. What the deployed
     /// hook calls. Refuses (exit 2) a digest nothing is in force under, an unsigned or untrusted record, a
     /// broken chain, and an altered copy.
@@ -112,6 +123,43 @@ pub enum HarnessPolicyCmd {
         #[command(flatten)]
         keys: KeysArgs,
     },
+}
+
+/// Write the private seed to exactly one operator-named path: a new file, mode 0400, owner only, and
+/// never inside a git working tree (a private key in a repository is a leak waiting for a push).
+fn write_private_seed(path: &Path, seed_hex: &str) -> Result<()> {
+    use std::io::Write;
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        if d.join(".git").exists() {
+            bail!(
+                "refusing to write a private key inside a git working tree ({}); name a path outside every repository",
+                d.display()
+            );
+        }
+        dir = d.parent();
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o400);
+    }
+    let mut file = options.open(path).with_context(|| {
+        format!(
+            "creating {} (it must not exist: a key is never overwritten)",
+            path.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400))
+            .with_context(|| format!("setting mode 0400 on {}", path.display()))?;
+    }
+    writeln!(file, "{seed_hex}").with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
 }
 
 struct NamedSigner {
@@ -188,6 +236,32 @@ fn harness(cmd: HarnessPolicyCmd) -> Result<()> {
                     paths.policy_label()
                 );
             }
+            Ok(())
+        }
+        HarnessPolicyCmd::Keygen {
+            private_key_file,
+            public_key_file,
+        } => {
+            let (signer, seed_hex) = Signer::generate_with_seed()?;
+            write_private_seed(&private_key_file, &seed_hex)?;
+            let public_path = public_key_file.unwrap_or_else(|| {
+                let mut p = private_key_file.clone();
+                let name = format!(
+                    "{}.pub",
+                    private_key_file.file_name().unwrap_or_default().to_string_lossy()
+                );
+                p.set_file_name(name);
+                p
+            });
+            let pem = caretaker_evidence::verify::public_key_to_pem(&signer.public_key());
+            std::fs::write(&public_path, &pem)
+                .with_context(|| format!("writing {}", public_path.display()))?;
+            eprintln!(
+                "key id: {} (public key {})",
+                signer.signing_key_id(),
+                public_path.display()
+            );
+            print!("{}", String::from_utf8_lossy(&pem));
             Ok(())
         }
         HarnessPolicyCmd::Sign { artefact, signer } => {

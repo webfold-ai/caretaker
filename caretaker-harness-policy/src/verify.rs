@@ -22,6 +22,10 @@ pub enum RecordVerdict {
     Unsigned { key_id: String },
     UnknownKey { key_id: String },
     BadSignature { key_id: String },
+    // The record names an algorithm this verifier does not accept (no downgrade).
+    AlgorithmNotAllowed { algorithm: String },
+    // The record's key id is not the id of the key that would verify it.
+    KeyIdMismatch { claimed: String, actual: String },
 }
 
 impl fmt::Display for RecordVerdict {
@@ -31,6 +35,14 @@ impl fmt::Display for RecordVerdict {
             RecordVerdict::Unsigned { key_id } => write!(f, "UNSIGNED (key id {key_id:?}, no signature)"),
             RecordVerdict::UnknownKey { key_id } => write!(f, "UNKNOWN KEY {key_id}"),
             RecordVerdict::BadSignature { key_id } => write!(f, "BAD SIGNATURE under key {key_id}"),
+            RecordVerdict::AlgorithmNotAllowed { algorithm } => write!(
+                f,
+                "ALGORITHM NOT ALLOWED: {algorithm} (only ml-dsa-87 records verify)"
+            ),
+            RecordVerdict::KeyIdMismatch { claimed, actual } => write!(
+                f,
+                "KEY ID MISMATCH: the record says {claimed}, the key is {actual}"
+            ),
         }
     }
 }
@@ -43,6 +55,12 @@ pub fn verify_record(signed: &SignedEvidence, trusted: &TrustedKeys, line_no: u6
         Ok(()) => RecordVerdict::Verified { key_id },
         Err(VerifyError::Unsigned { .. }) => RecordVerdict::Unsigned { key_id },
         Err(VerifyError::UnknownSigningKey { .. }) => RecordVerdict::UnknownKey { key_id },
+        Err(VerifyError::AlgorithmNotAllowed { algorithm, .. }) => {
+            RecordVerdict::AlgorithmNotAllowed { algorithm }
+        }
+        Err(VerifyError::KeyIdMismatch { claimed, actual, .. }) => {
+            RecordVerdict::KeyIdMismatch { claimed, actual }
+        }
         Err(VerifyError::BadSignature { .. }) | Err(VerifyError::Parse { .. }) => {
             RecordVerdict::BadSignature { key_id }
         }
@@ -267,7 +285,7 @@ mod tests {
     fn trusted(signer: &Signer) -> Verifier {
         Verifier::new(vec![PublicKey {
             key_id: signer.signing_key_id().to_owned(),
-            raw: *signer.public_key(),
+            raw: signer.public_key(),
         }])
     }
 
@@ -308,8 +326,8 @@ mod tests {
 
     #[test]
     fn a_record_verdict_names_the_key() {
-        let a = Signer::generate();
-        let b = Signer::generate();
+        let a = Signer::generate().unwrap();
+        let b = Signer::generate().unwrap();
         let event = caretaker_evidence::EvidenceEvent::ReconcileTick(
             caretaker_evidence::ReconcileTickResult::new(0, 0, 0),
         );
@@ -337,6 +355,31 @@ mod tests {
         assert!(matches!(
             verify_record(&forged, &trusted(&a), 1),
             RecordVerdict::BadSignature { .. }
+        ));
+
+        // An Ed25519 record is refused by name even when the old key is trusted under that id.
+        let mut legacy = signed.clone();
+        legacy.signing_key_id = "ed25519:1f0ead09".to_owned();
+        let legacy_trusted = Verifier::new(vec![PublicKey {
+            key_id: legacy.signing_key_id.clone(),
+            raw: a.public_key(),
+        }]);
+        assert!(matches!(
+            verify_record(&legacy, &legacy_trusted, 1),
+            RecordVerdict::AlgorithmNotAllowed { algorithm } if algorithm == "ed25519"
+        ));
+
+        // A record renamed to another key's id under an anchor labelled with that id but holding
+        // the original key is a key-id mismatch, named.
+        let mut swapped = signed.clone();
+        swapped.signing_key_id = b.signing_key_id().to_owned();
+        let wrong_anchor = Verifier::new(vec![PublicKey {
+            key_id: b.signing_key_id().to_owned(),
+            raw: a.public_key(),
+        }]);
+        assert!(matches!(
+            verify_record(&swapped, &wrong_anchor, 1),
+            RecordVerdict::KeyIdMismatch { .. }
         ));
     }
 

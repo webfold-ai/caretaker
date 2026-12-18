@@ -968,7 +968,7 @@ fn evidence_signed_by_a_configured_key_verifies_end_to_end() {
     assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
     let out = stdout(&o);
     assert!(
-        out.contains("signed by ed25519:"),
+        out.contains("signed by ml-dsa-87:"),
         "the receipt must name the key:\n{out}"
     );
     assert!(
@@ -1283,7 +1283,7 @@ fn an_owner_only_seed_is_accepted_at_0400() {
         gnupg.path(),
     );
     assert!(o.status.success(), "{}\n{}", stdout(&o), stderr(&o));
-    assert!(stdout(&o).contains("signed by ed25519:"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("signed by ml-dsa-87:"), "{}", stdout(&o));
 }
 
 #[test]
@@ -1336,7 +1336,7 @@ fn an_unwritable_tracked_evidence_file_gives_a_not_written_receipt_with_no_signe
     );
     let all = format!("{}\n{}", stdout(&o), stderr(&o));
     assert!(all.contains("evidence: NOT WRITTEN"), "{all}");
-    for forbidden in ["signed by", "verify with", "ed25519", key_id.as_str()] {
+    for forbidden in ["signed by", "verify with", "ml-dsa-87", key_id.as_str()] {
         assert!(
             !all.contains(forbidden),
             "a not-written receipt must not mention `{forbidden}`:\n{all}"

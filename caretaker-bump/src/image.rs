@@ -2168,7 +2168,7 @@ mod tests {
         let event = crate::evidence::bump_evidence_event(&bump);
         let sink = caretaker_evidence::JsonlFileSink::open(
             p.join("evidence.jsonl"),
-            caretaker_evidence::Signer::generate(),
+            caretaker_evidence::Signer::generate().unwrap(),
         )
         .unwrap();
         caretaker_evidence::EventSink::emit(&sink, &event);

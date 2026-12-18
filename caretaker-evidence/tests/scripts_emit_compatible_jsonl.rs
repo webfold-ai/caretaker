@@ -131,7 +131,7 @@ fn daemon_event_round_trip_via_jsonl() {
             .with_commit("b20ffeb")
             .with_tests(191, 191),
     );
-    let signer = caretaker_evidence::Signer::generate();
+    let signer = caretaker_evidence::Signer::generate().unwrap();
     let signed = signer.sign(&event);
     let line = serde_json::to_string(&signed).unwrap();
     let back: SignedEvidence = serde_json::from_str(&line).unwrap();

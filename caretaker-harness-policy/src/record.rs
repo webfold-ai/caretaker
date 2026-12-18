@@ -200,7 +200,7 @@ mod tests {
         // The line is the same bytes JsonlFileSink writes: the existing verifier accepts it.
         let pk = caretaker_evidence::verify::PublicKey {
             key_id: signer.signing_key_id().to_owned(),
-            raw: *signer.public_key(),
+            raw: signer.public_key(),
         };
         let verifier = caretaker_evidence::verify::Verifier::new(vec![pk]);
         let report = verifier.verify_stream(std::io::Cursor::new(format!("{line}\n").as_bytes()));

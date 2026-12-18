@@ -354,6 +354,8 @@ pub fn apply(
                 RecordVerdict::Unsigned { .. } => "unsigned-record",
                 RecordVerdict::UnknownKey { .. } => "unknown-signing-key",
                 RecordVerdict::BadSignature { .. } => "bad-signature",
+                RecordVerdict::AlgorithmNotAllowed { .. } => "algorithm-not-allowed",
+                RecordVerdict::KeyIdMismatch { .. } => "key-id-mismatch",
                 RecordVerdict::Verified { .. } => unreachable!("handled above"),
             };
             let detail = format!("line {}: {verdict}", line.line_no);
@@ -571,6 +573,21 @@ pub fn load(
             return Err(refused(
                 "bad-signature",
                 format!("line {}: {key_id}", link.line_no),
+            ))
+        }
+        RecordVerdict::AlgorithmNotAllowed { algorithm } => {
+            return Err(refused(
+                "algorithm-not-allowed",
+                format!("line {}: algorithm {algorithm} is not allowed", link.line_no),
+            ))
+        }
+        RecordVerdict::KeyIdMismatch { claimed, actual } => {
+            return Err(refused(
+                "key-id-mismatch",
+                format!(
+                    "line {}: the record's key id {claimed} is not the key's {actual}",
+                    link.line_no
+                ),
             ))
         }
     };
@@ -795,7 +812,7 @@ mod tests {
         // Trusting that key instead makes it a foreign chain, and trusting both makes it apply.
         let trusting_other = TrustedKeys::new(vec![PublicKey {
             key_id: fx.other.signing_key_id().to_owned(),
-            raw: *fx.other.public_key(),
+            raw: fx.other.public_key(),
         }]);
         // Under a verifier that knows only the other key the stream is broken at the refusal record.
         assert!(
@@ -803,11 +820,11 @@ mod tests {
         );
         let mut both = vec![PublicKey {
             key_id: fx.signer.signing_key_id().to_owned(),
-            raw: *fx.signer.public_key(),
+            raw: fx.signer.public_key(),
         }];
         both.push(PublicKey {
             key_id: fx.other.signing_key_id().to_owned(),
-            raw: *fx.other.public_key(),
+            raw: fx.other.public_key(),
         });
         let both = TrustedKeys::new(both);
         assert_eq!(

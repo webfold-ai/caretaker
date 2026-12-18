@@ -86,7 +86,7 @@ fn full_evidence_pipeline_through_global_sink() {
 #[test]
 fn file_sink_records_signed_events() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
-    let signer = Signer::generate();
+    let signer = Signer::generate().unwrap();
     let sink = JsonlFileSink::open(tmp.path(), signer.clone()).unwrap();
 
     let resource = Resource {
@@ -112,15 +112,15 @@ fn file_sink_records_signed_events() {
     assert!(v.get("signature").is_some());
 
     let signed: SignedEvidence = serde_json::from_str(body.trim()).unwrap();
-    Signer::verify(&signed, signer.public_key()).unwrap();
+    Signer::verify(&signed, &signer.public_key()).unwrap();
 }
 
 #[test]
 fn stdout_sink_does_not_panic_under_load() {
-    let sink = StdoutJsonlSink::in_memory(Signer::generate());
-    // 10k events back-to-back. The buffer is bounded by writes;
-    // the test verifies the sink doesn't OOM or panic.
-    for i in 0..10_000 {
+    let sink = StdoutJsonlSink::in_memory(Signer::generate().unwrap());
+    // 1k events back-to-back (ML-DSA-87 signatures are large and not free).
+    // The buffer is bounded by writes; the test verifies the sink doesn't OOM or panic.
+    for i in 0..1_000 {
         sink.emit(&EvidenceEvent::ReconcileTick(ReconcileTickResult::new(
             i as u32, 0, 0,
         )));
@@ -128,7 +128,7 @@ fn stdout_sink_does_not_panic_under_load() {
     let snapshot = sink.snapshot();
     assert!(
         snapshot.len() > 100_000,
-        "10k events should produce >100KB of JSONL"
+        "1k ML-DSA-87-signed events should produce >100KB of JSONL"
     );
     assert!(!snapshot.is_empty());
 }
@@ -136,7 +136,7 @@ fn stdout_sink_does_not_panic_under_load() {
 #[test]
 fn tampered_signature_fails_verification() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
-    let signer = Signer::generate();
+    let signer = Signer::generate().unwrap();
 
     let mut signed = signer.sign(&EvidenceEvent::ReconcileTick(ReconcileTickResult::new(0, 0, 0)));
     // Replace the signature with a bogus value to simulate
@@ -147,5 +147,5 @@ fn tampered_signature_fails_verification() {
 
     let content = std::fs::read_to_string(tmp.path()).unwrap();
     let parsed: SignedEvidence = serde_json::from_str(content.trim()).unwrap();
-    assert!(Signer::verify(&parsed, signer.public_key()).is_err());
+    assert!(Signer::verify(&parsed, &signer.public_key()).is_err());
 }

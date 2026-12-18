@@ -255,7 +255,7 @@ mod tests {
     /// A real signed line, the bytes `JsonlFileSink` would write.
     fn signed_line() -> String {
         let event = EvidenceEvent::ReconcileTick(ReconcileTickResult::new(0, 0, 0));
-        serde_json::to_string(&Signer::generate().sign(&event)).unwrap()
+        serde_json::to_string(&Signer::generate().unwrap().sign(&event)).unwrap()
     }
 
     #[test]

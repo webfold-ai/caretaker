@@ -261,7 +261,7 @@ for S2).
 * `EvaluationSubject` = `repository_id, head_sha, base_sha, patch_id, policy_digest, profile_digest, environment`; its
   `digest()` is what evidence rows are keyed on (`caretaker-domain/src/evaluation.rs`). This is the "exact commit, base,
   policy and profile" rule, already in the data model.
-* Evidence is an append-only, ED25519-signed stream (`caretaker-evidence/src/lib.rs`).
+* Evidence is an append-only, ML-DSA-87-signed stream (`caretaker-evidence/src/lib.rs`).
 * QA producers are ingested as versioned JSON; a check that cannot run is `errored`, never passes (`docs/qa-checks.md`).
   The `webfold-qa` fixture (`caretaker-verification/tests/fixtures/webfold-qa/`) is a content-hashed manifest
   (`root_blake3`, per-file `blake3`): the pattern for an artefact bundle.

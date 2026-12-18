@@ -15,7 +15,7 @@ fn end_to_end_round_trip() {
     let keys_dir = tmp.path().join("keys");
     std::fs::create_dir_all(&keys_dir).unwrap();
 
-    let signer = Signer::generate();
+    let signer = Signer::generate().unwrap();
     let pk_id = signer.signing_key_id().to_owned();
 
     // Step 2: emit the audit log on disk.
@@ -26,7 +26,7 @@ fn end_to_end_round_trip() {
     drop(sink);
 
     // Step 3: write the public key as PEM (key id is the file stem).
-    let pem = public_key_to_pem(signer.public_key());
+    let pem = public_key_to_pem(&signer.public_key());
     let key_path = keys_dir.join(format!("{pk_id}.pem"));
     std::fs::write(&key_path, &pem).unwrap();
 
@@ -34,7 +34,7 @@ fn end_to_end_round_trip() {
     let pubkeys = Verifier::load_pubkeys_from_dir(&keys_dir).unwrap();
     assert_eq!(pubkeys.len(), 1, "loader must find exactly one PEM");
     let loaded = parse_pem(&std::fs::read(&key_path).unwrap()).expect("the PEM we just wrote must parse");
-    assert_eq!(loaded.as_ref(), signer.public_key().as_ref());
+    assert_eq!(loaded, signer.public_key());
 
     // Step 4: verify.
     let verifier = Verifier::new(pubkeys);
@@ -52,7 +52,7 @@ fn tampered_event_fails_verification() {
     let keys_dir = tmp.path().join("keys");
     std::fs::create_dir_all(&keys_dir).unwrap();
 
-    let signer = Signer::generate();
+    let signer = Signer::generate().unwrap();
     let pk_id = signer.signing_key_id().to_owned();
 
     let sink = JsonlFileSink::open(&log_path, signer.clone()).expect("open");
@@ -62,7 +62,7 @@ fn tampered_event_fails_verification() {
     // Re-export the public key so the verifier trusts it.
     std::fs::write(
         keys_dir.join(format!("{pk_id}.pem")),
-        public_key_to_pem(signer.public_key()),
+        public_key_to_pem(&signer.public_key()),
     )
     .unwrap();
 

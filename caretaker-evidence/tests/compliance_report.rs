@@ -8,16 +8,16 @@
 
 use std::process::Command;
 
-const SYNTH: &str = r#"{"kind":"rank0_gate","ts":"2025-01-01T10:00:00Z","commit":"abc","gate":"cargo-test","result":"ok","duration_ms":12000,"runner":"ci","signing_key_id":"ed25519:abcd1234","signature":"x"}
-{"kind":"rank0_gate","ts":"2025-01-01T10:05:00Z","commit":"abc","gate":"clippy","result":"ok","duration_ms":4000,"runner":"ci","signing_key_id":"ed25519:abcd1234","signature":"x"}
-{"kind":"rank0_gate","ts":"2025-01-01T10:10:00Z","commit":"abc","gate":"cargo-test","result":"failed","duration_ms":3000,"runner":"ci","signing_key_id":"ed25519:abcd1234","signature":"x"}
-{"kind":"authorizer_verdict","ts":"2025-01-01T10:11:00Z","principal":"merge-queue-controller","action":"merge","tenant_id":"t","repository_id":"r","change_id":"c","decision":"deny","reason":"tier-0 deny","policy_digest":"x","authorizer":"CedarStub","signing_key_id":"ed25519:abcd1234","signature":"x"}
-{"kind":"authorizer_verdict","ts":"2025-01-01T10:12:00Z","principal":"merge-queue-controller","action":"merge","tenant_id":"t","repository_id":"r","change_id":"c","decision":"allow","reason":"tier-2 ok","policy_digest":"x","authorizer":"CedarStub","signing_key_id":"ed25519:abcd1234","signature":"x"}
-{"kind":"threat_intel_rejection","ts":"2025-01-01T10:13:00Z","path":"../etc/passwd","rejection":"InvalidPath","signing_key_id":"ed25519:abcd1234","signature":"x"}
-{"kind":"threat_intel_rejection","ts":"2025-01-01T10:13:30Z","path":"/repo","rejection":"RateLimit","signing_key_id":"ed25519:abcd1234","signature":"x"}
-{"kind":"merge_attempt","ts":"2025-01-01T10:14:00Z","principal":"merge-queue-controller","tenant_id":"t","repository_id":"r","change_id":"c","candidate_sha":"abc","expected_head_sha":"def","expected_base_sha":"aaa","decision":"deny","policy_digest":"x","tier":"tier-0","signing_key_id":"ed25519:abcd1234","signature":"x"}
-{"kind":"merge_attempt","ts":"2025-01-01T10:14:30Z","principal":"merge-queue-controller","tenant_id":"t","repository_id":"r","change_id":"c","candidate_sha":"abc","expected_head_sha":"def","expected_base_sha":"aaa","decision":"allow","policy_digest":"x","tier":"tier-2","signing_key_id":"ed25519:abcd1234","signature":"x"}
-{"kind":"reconcile_tick","ts":"2025-01-01T10:15:00Z","repos":3,"webhook_deliveries":2,"duration_ms":5,"signing_key_id":"ed25519:abcd1234","signature":"x"}
+const SYNTH: &str = r#"{"kind":"rank0_gate","ts":"2025-01-01T10:00:00Z","commit":"abc","gate":"cargo-test","result":"ok","duration_ms":12000,"runner":"ci","signing_key_id":"ml-dsa-87:abcd1234","signature":"x"}
+{"kind":"rank0_gate","ts":"2025-01-01T10:05:00Z","commit":"abc","gate":"clippy","result":"ok","duration_ms":4000,"runner":"ci","signing_key_id":"ml-dsa-87:abcd1234","signature":"x"}
+{"kind":"rank0_gate","ts":"2025-01-01T10:10:00Z","commit":"abc","gate":"cargo-test","result":"failed","duration_ms":3000,"runner":"ci","signing_key_id":"ml-dsa-87:abcd1234","signature":"x"}
+{"kind":"authorizer_verdict","ts":"2025-01-01T10:11:00Z","principal":"merge-queue-controller","action":"merge","tenant_id":"t","repository_id":"r","change_id":"c","decision":"deny","reason":"tier-0 deny","policy_digest":"x","authorizer":"CedarStub","signing_key_id":"ml-dsa-87:abcd1234","signature":"x"}
+{"kind":"authorizer_verdict","ts":"2025-01-01T10:12:00Z","principal":"merge-queue-controller","action":"merge","tenant_id":"t","repository_id":"r","change_id":"c","decision":"allow","reason":"tier-2 ok","policy_digest":"x","authorizer":"CedarStub","signing_key_id":"ml-dsa-87:abcd1234","signature":"x"}
+{"kind":"threat_intel_rejection","ts":"2025-01-01T10:13:00Z","path":"../etc/passwd","rejection":"InvalidPath","signing_key_id":"ml-dsa-87:abcd1234","signature":"x"}
+{"kind":"threat_intel_rejection","ts":"2025-01-01T10:13:30Z","path":"/repo","rejection":"RateLimit","signing_key_id":"ml-dsa-87:abcd1234","signature":"x"}
+{"kind":"merge_attempt","ts":"2025-01-01T10:14:00Z","principal":"merge-queue-controller","tenant_id":"t","repository_id":"r","change_id":"c","candidate_sha":"abc","expected_head_sha":"def","expected_base_sha":"aaa","decision":"deny","policy_digest":"x","tier":"tier-0","signing_key_id":"ml-dsa-87:abcd1234","signature":"x"}
+{"kind":"merge_attempt","ts":"2025-01-01T10:14:30Z","principal":"merge-queue-controller","tenant_id":"t","repository_id":"r","change_id":"c","candidate_sha":"abc","expected_head_sha":"def","expected_base_sha":"aaa","decision":"allow","policy_digest":"x","tier":"tier-2","signing_key_id":"ml-dsa-87:abcd1234","signature":"x"}
+{"kind":"reconcile_tick","ts":"2025-01-01T10:15:00Z","repos":3,"webhook_deliveries":2,"duration_ms":5,"signing_key_id":"ml-dsa-87:abcd1234","signature":"x"}
 "#;
 
 fn run_report(args: &[&str]) -> String {
@@ -92,7 +92,7 @@ fn report_groups_merges_by_tier() {
 #[test]
 fn report_signing_keys_section_is_present() {
     let md = run_report(&[]);
-    assert!(md.contains("ed25519:abcd1234"), "{md}");
+    assert!(md.contains("ml-dsa-87:abcd1234"), "{md}");
 }
 
 #[test]
