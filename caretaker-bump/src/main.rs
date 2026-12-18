@@ -132,6 +132,10 @@ enum Cmd {
         /// never run on the workstation by default.
         #[arg(long)]
         image_build_command: Option<String>,
+
+        /// Do not publish crate targets: record the deferral in the release commit and still tag.
+        #[arg(long)]
+        no_publish: bool,
     },
 
     /// Tag an existing commit without rewriting files.
@@ -275,6 +279,7 @@ fn main() -> Result<()> {
             allow_unverified_registry,
             image_layout,
             image_build_command,
+            no_publish,
         } => {
             if no_evidence {
                 anyhow::bail!(
@@ -326,7 +331,10 @@ fn main() -> Result<()> {
                     build_command: image_build_command.as_deref(),
                     slot_dir: None,
                 },
-                crates: CrateReleaseOptions::default(),
+                crates: CrateReleaseOptions {
+                    no_publish,
+                    ..Default::default()
+                },
             })?;
             println!(
                 "bumped {} {} → {} (tag {})",
@@ -340,6 +348,9 @@ fn main() -> Result<()> {
             }
             for krate in &outcome.crates {
                 println!("crate:           {krate}");
+            }
+            if let Some(note) = &outcome.crate_deferral {
+                println!("{note}");
             }
             if let Some(note) = &outcome.changelog {
                 println!("{note}");

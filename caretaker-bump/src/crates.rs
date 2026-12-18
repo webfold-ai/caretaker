@@ -19,6 +19,13 @@
 //! 4. **The digest is the packaged artefact's.** cargo writes
 //!    `<target-dir>/package/<name>-<version>.crate`; its sha256 is the same checksum the registry
 //!    index records, so the receipt identifies the published bytes.
+//! 5. **The tag is never hostage to the registry.** When no credential provider is configured
+//!    (or the caller passed `--no-publish`) the publish is *deferred*: the release commit records
+//!    `crate publish deferred: no credential provider` and the tag is still made. The ladder's
+//!    deliverable is the tag; publishing is a later rung.
+//! 6. **Each target is published at its own version.** A workspace may hold several versions
+//!    (e.g. `apeiron` 0.4.2 beside `apeiron-derive` 0.1.0), so the version comes from the member
+//!    manifest (`cargo metadata --no-deps`), never from the workspace manifest alone.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -80,13 +87,66 @@ impl fmt::Display for CrateReceipt {
     }
 }
 
+/// One workspace package as `cargo metadata --no-deps` reports it: the member manifest and the
+/// version it resolves to (its own, or `[workspace.package]` when inherited).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspacePackage {
+    pub name: String,
+    pub version: SemVer,
+    pub manifest_path: PathBuf,
+}
+
+/// Why a crate target was not published. The tag is still made; the reason is recorded in the
+/// release commit body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CratePublishDeferral {
+    /// No cargo credential provider is configured for the registry (the token path does not exist).
+    NoCredentialProvider { registry: String },
+    /// The caller passed `--no-publish`.
+    NotRequested,
+}
+
+impl CratePublishDeferral {
+    /// The exact line recorded in the release commit body.
+    pub fn render(&self) -> String {
+        match self {
+            Self::NoCredentialProvider { .. } => "crate publish deferred: no credential provider".to_owned(),
+            Self::NotRequested => "crate publish deferred: --no-publish".to_owned(),
+        }
+    }
+}
+
+/// What the crate step did: the receipts it published and the targets it deferred.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CrateReleaseOutcome {
+    pub receipts: Vec<CrateReceipt>,
+    pub deferred: Vec<CratePublishDeferral>,
+}
+
+impl CrateReleaseOutcome {
+    /// The commit-body note for the deferrals, one distinct line each (`None` when none).
+    pub fn note(&self) -> Option<String> {
+        let mut lines: Vec<String> = Vec::new();
+        for deferral in &self.deferred {
+            let line = deferral.render();
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+}
+
 /// Everything one crate publish needs. `index_url` and `credential_provider` are configuration
 /// values (never the token): the index address and the name of the provider cargo will run.
 pub struct CratePublishRequest<'a> {
     pub registry_name: &'a str,
     pub crate_name: &'a str,
     pub version: SemVer,
+    /// The member manifest cargo packages (`cargo publish --manifest-path`).
     pub manifest_path: &'a Path,
+    /// The workspace root manifest; a member that inherits its version resolves it here.
+    pub workspace_manifest: &'a Path,
     /// The checkout the manifest lives in; the dirty check runs here.
     pub repo_root: &'a Path,
     pub index_url: &'a str,
@@ -116,6 +176,8 @@ pub struct CrateReleaseOptions<'a> {
     pub cargo: Option<&'a Path>,
     /// Override the target directory the packaged `.crate` is read from (tests).
     pub target_dir: Option<&'a Path>,
+    /// Publish nothing: record the deferral and let the tag proceed.
+    pub no_publish: bool,
 }
 
 impl fmt::Debug for CrateReleaseOptions<'_> {
@@ -129,6 +191,7 @@ impl fmt::Debug for CrateReleaseOptions<'_> {
             )
             .field("cargo", &self.cargo)
             .field("target_dir", &self.target_dir)
+            .field("no_publish", &self.no_publish)
             .finish()
     }
 }
@@ -186,6 +249,12 @@ pub enum CrateReleaseError {
     ManifestVersionMissing { path: PathBuf },
     #[error("the manifest at {path} could not be read: {detail}")]
     ManifestUnreadable { path: PathBuf, detail: String },
+    #[error("could not read workspace metadata for {manifest}: {detail}")]
+    WorkspaceMetadataFailed { manifest: PathBuf, detail: String },
+    #[error("crate target `{name}` is not a package of the workspace at {manifest}")]
+    MemberNotFound { name: String, manifest: PathBuf },
+    #[error("the workspace metadata for {manifest} carries no packages array")]
+    WorkspaceMetadataMalformed { manifest: PathBuf },
     #[error(
         "the checkout at {repo} has an uncommitted change this release did not make: {path}; \
          the `--allow-dirty` allowance covers only the staged release manifest {manifest} and its \
@@ -241,16 +310,7 @@ pub fn has_crate_targets(targets: &[ReleaseTarget]) -> bool {
 /// the bump rewrites), then `[package]`. Read at publish time so the receipt names the version the
 /// manifest actually carries, never `plan.next` alone.
 pub fn manifest_version(path: &Path) -> Result<SemVer, CrateReleaseError> {
-    let text = std::fs::read_to_string(path).map_err(|e| CrateReleaseError::ManifestUnreadable {
-        path: path.to_path_buf(),
-        detail: e.to_string(),
-    })?;
-    let doc: toml::Value =
-        text.parse()
-            .map_err(|e: toml::de::Error| CrateReleaseError::ManifestUnreadable {
-                path: path.to_path_buf(),
-                detail: e.to_string(),
-            })?;
+    let doc = read_manifest(path)?;
     let raw = doc
         .get("workspace")
         .and_then(|w| w.get("package"))
@@ -262,10 +322,129 @@ pub fn manifest_version(path: &Path) -> Result<SemVer, CrateReleaseError> {
             path: path.to_path_buf(),
         });
     };
+    parse_manifest_version(raw, path)
+}
+
+/// The version a MEMBER manifest resolves to: its own `[package] version`, or the workspace's when
+/// it inherits it (`version.workspace = true`, or no literal at all).
+pub fn member_manifest_version(
+    member_manifest: &Path,
+    workspace_manifest: &Path,
+) -> Result<SemVer, CrateReleaseError> {
+    let member = read_manifest(member_manifest)?;
+    if let Some(raw) = member
+        .get("package")
+        .and_then(|p| p.get("version"))
+        .and_then(toml::Value::as_str)
+    {
+        return parse_manifest_version(raw, member_manifest);
+    }
+    let workspace = read_manifest(workspace_manifest)?;
+    let raw = workspace
+        .get("workspace")
+        .and_then(|w| w.get("package"))
+        .and_then(|p| p.get("version"))
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| CrateReleaseError::ManifestVersionMissing {
+            path: workspace_manifest.to_path_buf(),
+        })?;
+    parse_manifest_version(raw, workspace_manifest)
+}
+
+fn read_manifest(path: &Path) -> Result<toml::Value, CrateReleaseError> {
+    let text = std::fs::read_to_string(path).map_err(|e| CrateReleaseError::ManifestUnreadable {
+        path: path.to_path_buf(),
+        detail: e.to_string(),
+    })?;
+    text.parse()
+        .map_err(|e: toml::de::Error| CrateReleaseError::ManifestUnreadable {
+            path: path.to_path_buf(),
+            detail: e.to_string(),
+        })
+}
+
+fn parse_manifest_version(raw: &str, path: &Path) -> Result<SemVer, CrateReleaseError> {
     SemVer::parse(raw).map_err(|e| CrateReleaseError::ManifestUnreadable {
         path: path.to_path_buf(),
         detail: format!("version {raw:?} is not semver: {e}"),
     })
+}
+
+/// Every package of the workspace at `workspace_manifest`, read with
+/// `cargo metadata --no-deps` (cargo's own resolution of members, inherited fields and globs).
+#[tracing::instrument(err, skip(cargo))]
+pub fn workspace_packages(
+    workspace_manifest: &Path,
+    cargo: &Path,
+) -> Result<Vec<WorkspacePackage>, CrateReleaseError> {
+    let output = Command::new(cargo)
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--manifest-path",
+        ])
+        .arg(workspace_manifest)
+        .output()
+        .map_err(|e| CrateReleaseError::WorkspaceMetadataFailed {
+            manifest: workspace_manifest.to_path_buf(),
+            detail: format!("could not run cargo: {e}"),
+        })?;
+    if !output.status.success() {
+        return Err(CrateReleaseError::WorkspaceMetadataFailed {
+            manifest: workspace_manifest.to_path_buf(),
+            detail: caretaker_domain::redact::redact_text(String::from_utf8_lossy(&output.stderr).trim()),
+        });
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| CrateReleaseError::WorkspaceMetadataFailed {
+            manifest: workspace_manifest.to_path_buf(),
+            detail: format!("metadata is not JSON: {e}"),
+        })?;
+    parse_workspace_packages(&json, workspace_manifest)
+}
+
+fn parse_workspace_packages(
+    json: &serde_json::Value,
+    workspace_manifest: &Path,
+) -> Result<Vec<WorkspacePackage>, CrateReleaseError> {
+    let packages = json
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| CrateReleaseError::WorkspaceMetadataMalformed {
+            manifest: workspace_manifest.to_path_buf(),
+        })?;
+    let mut out = Vec::with_capacity(packages.len());
+    for package in packages {
+        let name = package
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| CrateReleaseError::WorkspaceMetadataMalformed {
+                manifest: workspace_manifest.to_path_buf(),
+            })?;
+        let raw_version = package
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| CrateReleaseError::WorkspaceMetadataMalformed {
+                manifest: workspace_manifest.to_path_buf(),
+            })?;
+        let manifest_path = package
+            .get("manifest_path")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| CrateReleaseError::WorkspaceMetadataMalformed {
+                manifest: workspace_manifest.to_path_buf(),
+            })?;
+        out.push(WorkspacePackage {
+            name: name.to_owned(),
+            version: SemVer::parse(raw_version).map_err(|e| CrateReleaseError::ManifestUnreadable {
+                path: PathBuf::from(manifest_path),
+                detail: format!("version {raw_version:?} is not semver: {e}"),
+            })?,
+            manifest_path: PathBuf::from(manifest_path),
+        });
+    }
+    Ok(out)
 }
 
 /// Whether cargo may package a working tree that differs from HEAD.
@@ -411,21 +590,27 @@ pub fn refuse_already_published(
     Ok(())
 }
 
-/// Publish every crate target, in configuration order (a dependency before its consumer).
+/// Publish every crate target that can be published, in configuration order (a dependency before
+/// its consumer).
 ///
-/// The credential provider and the registry index are resolved for *every* target before the
-/// first publish, so a missing configuration refuses fail-closed before anything is built.
+/// A target is published only when a cargo credential provider is configured for its registry and
+/// the caller did not pass `--no-publish`. Otherwise it is deferred: the outcome names the reason
+/// (recorded in the release commit body) and the tag proceeds. When targets are published, the
+/// credential provider and the registry index are resolved for every one of them before the first
+/// publish, so a missing index refuses fail-closed before anything is built.
+///
+/// Each target is published at the version of its MEMBER manifest, read through
+/// `cargo metadata --no-deps`, never at the workspace's version.
 #[tracing::instrument(err, skip(targets, options))]
 pub fn release_crates(
     targets: &[ReleaseTarget],
-    version: SemVer,
     repo_root: &Path,
-    manifest_path: &Path,
+    workspace_manifest: &Path,
     options: &CrateReleaseOptions<'_>,
-) -> Result<Vec<CrateReceipt>, CrateReleaseError> {
+) -> Result<CrateReleaseOutcome, CrateReleaseError> {
     let targets = crate_targets(targets);
     if targets.is_empty() {
-        return Ok(Vec::new());
+        return Ok(CrateReleaseOutcome::default());
     }
 
     struct Resolved<'a> {
@@ -436,6 +621,7 @@ pub fn release_crates(
     }
 
     let mut resolved = Vec::with_capacity(targets.len());
+    let mut deferred = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for target in targets {
         let registry_name =
@@ -448,15 +634,22 @@ pub fn release_crates(
         if !seen.insert(target.repository.clone()) {
             continue;
         }
+        if options.no_publish {
+            deferred.push(CratePublishDeferral::NotRequested);
+            continue;
+        }
         let provider_env = credential_provider_env(&registry_name);
         let credential_provider = match options.credential_provider {
             Some(value) => non_empty(Some(value)),
             None => env_non_empty(&provider_env),
-        }
-        .ok_or_else(|| CrateReleaseError::MissingCredentialProvider {
-            registry: registry_name.clone(),
-            env: provider_env,
-        })?;
+        };
+        let Some(credential_provider) = credential_provider else {
+            // The tag is the ladder's deliverable; the publish is a later rung.
+            deferred.push(CratePublishDeferral::NoCredentialProvider {
+                registry: registry_name,
+            });
+            continue;
+        };
         let index_name = index_env(&registry_name);
         let index_url = match options.index_url {
             Some(value) => non_empty(Some(value)),
@@ -474,29 +667,45 @@ pub fn release_crates(
         });
     }
 
+    let mut outcome = CrateReleaseOutcome {
+        receipts: Vec::new(),
+        deferred,
+    };
+    if resolved.is_empty() {
+        return Ok(outcome);
+    }
+
     let target_dir = resolve_target_dir(repo_root, options);
     let cargo = options
         .cargo
         .map_or_else(|| PathBuf::from("cargo"), Path::to_path_buf);
+    let packages = workspace_packages(workspace_manifest, &cargo)?;
     let default_publisher = CargoRegistryPublisher;
     let publisher: &dyn CratePublisher = options.publisher.unwrap_or(&default_publisher);
 
-    let mut receipts = Vec::with_capacity(resolved.len());
     for item in resolved {
+        let package = packages
+            .iter()
+            .find(|package| package.name == item.target.repository)
+            .ok_or_else(|| CrateReleaseError::MemberNotFound {
+                name: item.target.repository.clone(),
+                manifest: workspace_manifest.to_path_buf(),
+            })?;
         let request = CratePublishRequest {
             registry_name: &item.registry_name,
             crate_name: &item.target.repository,
-            version,
-            manifest_path,
+            version: package.version,
+            manifest_path: &package.manifest_path,
+            workspace_manifest,
             repo_root,
             index_url: &item.index_url,
             credential_provider: &item.credential_provider,
             target_dir: &target_dir,
             cargo: &cargo,
         };
-        receipts.push(publisher.publish(&request)?);
+        outcome.receipts.push(publisher.publish(&request)?);
     }
-    Ok(receipts)
+    Ok(outcome)
 }
 
 /// The real publisher: `cargo publish` for one crate, then the packaged artefact's digest.
@@ -514,7 +723,7 @@ impl CratePublisher for CargoRegistryPublisher {
         // The uploaded version is the manifest's, not the caller's claim: cargo packages what is
         // on disk. Refuse before running cargo when they disagree - the receipt would otherwise
         // name a version that was never uploaded.
-        let manifest_version = manifest_version(request.manifest_path)?;
+        let manifest_version = member_manifest_version(request.manifest_path, request.workspace_manifest)?;
         if manifest_version != request.version {
             return Err(CrateReleaseError::ManifestVersionMismatch {
                 path: request.manifest_path.to_path_buf(),
@@ -523,9 +732,9 @@ impl CratePublisher for CargoRegistryPublisher {
             });
         }
         let version = manifest_version.to_string();
-        // The staged manifest is uncommitted, so cargo's package dirty check would refuse it.
-        // The allowance is narrow: only the release manifest (and its expected companions).
-        let allowance = dirty_allowance(request.repo_root, request.manifest_path)?;
+        // The staged workspace manifest is uncommitted, so cargo's package dirty check would refuse
+        // it. The allowance is narrow: only that manifest (and its expected companions).
+        let allowance = dirty_allowance(request.repo_root, request.workspace_manifest)?;
         let output = Command::new(request.cargo)
             .args(publish_args(request, allowance))
             // The registry address is deployment configuration. The credential provider is the
@@ -637,7 +846,46 @@ mod tests {
             credential_provider: Some("cargo:token-from-stdin"),
             cargo: None,
             target_dir: None,
+            no_publish: false,
         }
+    }
+
+    /// A workspace at the root version `workspace_version`; each member is
+    /// `(name, Some(version))` for a literal version or `(name, None)` to inherit it.
+    fn workspace(workspace_version: &str, members: &[(&str, Option<&str>)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let names: Vec<String> = members.iter().map(|(name, _)| format!("\"{name}\"")).collect();
+        std::fs::write(
+            p.join("Cargo.toml"),
+            format!(
+                "[workspace]\nmembers = [{}]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"{workspace_version}\"\nedition = \"2021\"\n",
+                names.join(", ")
+            ),
+        )
+        .unwrap();
+        for (name, version) in members {
+            let dir = p.join(name);
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+            let version_line = match version {
+                Some(version) => format!("version = \"{version}\"\n"),
+                None => "version.workspace = true\nedition.workspace = true\n".to_owned(),
+            };
+            std::fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\n{version_line}"),
+            )
+            .unwrap();
+        }
+        d
+    }
+
+    fn crate_targets(names: &[&str]) -> Vec<ReleaseTarget> {
+        names
+            .iter()
+            .map(|name| ReleaseTarget::private("freighter", PrivateRegistryApi::Cargo, *name))
+            .collect()
     }
 
     #[test]
@@ -659,27 +907,15 @@ mod tests {
 
     #[test]
     fn the_publish_order_is_the_configuration_order() {
-        let targets = vec![
-            ReleaseTarget::private("freighter", PrivateRegistryApi::Cargo, "wirefold_derive"),
-            ReleaseTarget::private("freighter", PrivateRegistryApi::Cargo, "wirefold"),
-        ];
+        let d = workspace("0.4.1", &[("wirefold_derive", None), ("wirefold", None)]);
+        let p = d.path();
+        let targets = crate_targets(&["wirefold_derive", "wirefold"]);
         let publisher = RecordingPublisher {
             calls: Mutex::new(Vec::new()),
             fail: false,
         };
-        let receipts = release_crates(
-            &targets,
-            SemVer {
-                major: 0,
-                minor: 4,
-                patch: 1,
-            },
-            Path::new("/repo"),
-            Path::new("/repo/Cargo.toml"),
-            &options(&publisher),
-        )
-        .unwrap();
-        assert_eq!(receipts.len(), 2);
+        let outcome = release_crates(&targets, p, &p.join("Cargo.toml"), &options(&publisher)).unwrap();
+        assert_eq!(outcome.receipts.len(), 2);
         let calls = publisher.calls.lock().unwrap().clone();
         assert_eq!(
             calls[0],
@@ -691,9 +927,38 @@ mod tests {
         );
     }
 
+    /// Each target is published at ITS member version, not the workspace version: `a` inherits
+    /// 0.4.2, `b` is 0.1.0, and the workspace manifest says neither for `b`.
     #[test]
-    fn a_missing_credential_provider_is_refused_before_any_publish() {
-        let targets = vec![crate_target()];
+    fn a_two_version_workspace_publishes_each_target_at_its_member_version() {
+        let d = workspace("0.4.2", &[("a", None), ("b", Some("0.1.0"))]);
+        let p = d.path();
+        let targets = crate_targets(&["a", "b"]);
+        let publisher = RecordingPublisher {
+            calls: Mutex::new(Vec::new()),
+            fail: false,
+        };
+
+        let outcome = release_crates(&targets, p, &p.join("Cargo.toml"), &options(&publisher)).unwrap();
+
+        assert_eq!(outcome.receipts.len(), 2);
+        let calls = publisher.calls.lock().unwrap().clone();
+        assert_eq!(
+            calls[0],
+            "a@0.4.2 via CARGO_REGISTRIES_FREIGHTER_CREDENTIAL_PROVIDER"
+        );
+        assert_eq!(
+            calls[1],
+            "b@0.1.0 via CARGO_REGISTRIES_FREIGHTER_CREDENTIAL_PROVIDER"
+        );
+        assert_eq!(outcome.receipts[1].version, "0.1.0");
+    }
+
+    #[test]
+    fn a_missing_credential_provider_defers_the_publish() {
+        let d = workspace("0.4.2", &[("a", None)]);
+        let p = d.path();
+        let targets = crate_targets(&["a"]);
         let publisher = RecordingPublisher {
             calls: Mutex::new(Vec::new()),
             fail: false,
@@ -704,29 +969,65 @@ mod tests {
             credential_provider: Some(""),
             cargo: None,
             target_dir: None,
+            no_publish: false,
         };
-        let err = release_crates(
-            &targets,
-            SemVer {
-                major: 0,
-                minor: 4,
-                patch: 1,
-            },
-            Path::new("/repo"),
-            Path::new("/repo/Cargo.toml"),
-            &opts,
-        )
-        .unwrap_err();
-        assert!(
-            matches!(err, CrateReleaseError::MissingCredentialProvider { .. }),
-            "{err}"
+
+        let outcome = release_crates(&targets, p, &p.join("Cargo.toml"), &opts).unwrap();
+
+        assert!(outcome.receipts.is_empty());
+        assert_eq!(
+            outcome.note().as_deref(),
+            Some("crate publish deferred: no credential provider")
         );
         assert!(publisher.calls.lock().unwrap().is_empty());
     }
 
     #[test]
+    fn no_publish_defers_even_with_a_provider() {
+        let d = workspace("0.4.2", &[("a", None)]);
+        let p = d.path();
+        let targets = crate_targets(&["a"]);
+        let publisher = RecordingPublisher {
+            calls: Mutex::new(Vec::new()),
+            fail: false,
+        };
+        let opts = CrateReleaseOptions {
+            no_publish: true,
+            ..options(&publisher)
+        };
+
+        let outcome = release_crates(&targets, p, &p.join("Cargo.toml"), &opts).unwrap();
+
+        assert!(outcome.receipts.is_empty());
+        assert_eq!(
+            outcome.note().as_deref(),
+            Some("crate publish deferred: --no-publish")
+        );
+        assert!(publisher.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_present_credential_provider_publishes() {
+        let d = workspace("0.4.2", &[("a", None)]);
+        let p = d.path();
+        let targets = crate_targets(&["a"]);
+        let publisher = RecordingPublisher {
+            calls: Mutex::new(Vec::new()),
+            fail: false,
+        };
+
+        let outcome = release_crates(&targets, p, &p.join("Cargo.toml"), &options(&publisher)).unwrap();
+
+        assert_eq!(outcome.receipts.len(), 1);
+        assert!(outcome.note().is_none());
+        assert_eq!(publisher.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_missing_index_is_refused_before_any_publish() {
-        let targets = vec![crate_target()];
+        let d = workspace("1.0.0", &[("wirefold", None)]);
+        let p = d.path();
+        let targets = crate_targets(&["wirefold"]);
         let publisher = RecordingPublisher {
             calls: Mutex::new(Vec::new()),
             fail: false,
@@ -737,42 +1038,36 @@ mod tests {
             credential_provider: Some("cargo:token-from-stdin"),
             cargo: None,
             target_dir: None,
+            no_publish: false,
         };
-        let err = release_crates(
-            &targets,
-            SemVer {
-                major: 1,
-                minor: 0,
-                patch: 0,
-            },
-            Path::new("/repo"),
-            Path::new("/repo/Cargo.toml"),
-            &opts,
-        )
-        .unwrap_err();
+        let err = release_crates(&targets, p, &p.join("Cargo.toml"), &opts).unwrap_err();
         assert!(matches!(err, CrateReleaseError::MissingIndex { .. }), "{err}");
         assert!(publisher.calls.lock().unwrap().is_empty());
     }
 
     #[test]
+    fn a_target_that_is_not_a_workspace_member_is_a_typed_error() {
+        let d = workspace("1.0.0", &[("a", None)]);
+        let p = d.path();
+        let targets = crate_targets(&["absent"]);
+        let publisher = RecordingPublisher {
+            calls: Mutex::new(Vec::new()),
+            fail: false,
+        };
+        let err = release_crates(&targets, p, &p.join("Cargo.toml"), &options(&publisher)).unwrap_err();
+        assert!(matches!(err, CrateReleaseError::MemberNotFound { .. }), "{err}");
+    }
+
+    #[test]
     fn a_failed_publish_is_a_typed_error() {
-        let targets = vec![crate_target()];
+        let d = workspace("0.1.0", &[("wirefold", None)]);
+        let p = d.path();
+        let targets = crate_targets(&["wirefold"]);
         let publisher = RecordingPublisher {
             calls: Mutex::new(Vec::new()),
             fail: true,
         };
-        let err = release_crates(
-            &targets,
-            SemVer {
-                major: 1,
-                minor: 0,
-                patch: 0,
-            },
-            Path::new("/repo"),
-            Path::new("/repo/Cargo.toml"),
-            &options(&publisher),
-        )
-        .unwrap_err();
+        let err = release_crates(&targets, p, &p.join("Cargo.toml"), &options(&publisher)).unwrap_err();
         assert!(matches!(err, CrateReleaseError::PublishFailed { .. }), "{err}");
     }
 
@@ -828,19 +1123,15 @@ mod tests {
             calls: Mutex::new(Vec::new()),
             fail: false,
         };
-        let receipts = release_crates(
+        let outcome = release_crates(
             &targets,
-            SemVer {
-                major: 1,
-                minor: 0,
-                patch: 0,
-            },
             Path::new("/repo"),
             Path::new("/repo/Cargo.toml"),
             &options(&publisher),
         )
         .unwrap();
-        assert!(receipts.is_empty());
+        assert!(outcome.receipts.is_empty());
+        assert!(outcome.note().is_none());
         assert!(publisher.calls.lock().unwrap().is_empty());
     }
 
@@ -903,6 +1194,7 @@ mod tests {
             crate_name: "td",
             version,
             manifest_path: manifest,
+            workspace_manifest: manifest,
             repo_root,
             index_url: "sparse+https://registry.invalid/index/",
             credential_provider: "cargo:token-from-stdin",
