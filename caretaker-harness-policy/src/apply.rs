@@ -355,6 +355,7 @@ pub fn apply(
                 RecordVerdict::UnknownKey { .. } => "unknown-signing-key",
                 RecordVerdict::BadSignature { .. } => "bad-signature",
                 RecordVerdict::AlgorithmNotAllowed { .. } => "algorithm-not-allowed",
+                RecordVerdict::KeyIdMismatch { .. } => "key-id-mismatch",
                 RecordVerdict::Verified { .. } => unreachable!("handled above"),
             };
             let detail = format!("line {}: {verdict}", line.line_no);
@@ -578,6 +579,15 @@ pub fn load(
             return Err(refused(
                 "algorithm-not-allowed",
                 format!("line {}: algorithm {algorithm} is not allowed", link.line_no),
+            ))
+        }
+        RecordVerdict::KeyIdMismatch { claimed, actual } => {
+            return Err(refused(
+                "key-id-mismatch",
+                format!(
+                    "line {}: the record's key id {claimed} is not the key's {actual}",
+                    link.line_no
+                ),
             ))
         }
     };

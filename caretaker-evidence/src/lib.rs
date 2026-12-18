@@ -253,6 +253,16 @@ pub fn key_id_algorithm(key_id: &str) -> &str {
     key_id.split_once(':').map(|(a, _)| a).unwrap_or(key_id)
 }
 
+/// The bytes a signature covers: the algorithm id, the signing key id and the event body as one
+/// canonical JSON object. The key id is inside the signature, not merely beside it, so a record
+/// cannot be renamed to another key's id and still verify under the original key.
+#[derive(serde::Serialize)]
+struct SignedMessage<'a> {
+    algorithm: &'a str,
+    signing_key_id: &'a str,
+    event: &'a EvidenceEvent,
+}
+
 /// ML-DSA-87 signer. The signing key lives in process memory for the
 /// lifetime of the daemon. The signing key id (the algorithm id and a
 /// digest of `public_key`) is logged at startup so an operator can
@@ -354,7 +364,7 @@ impl Signer {
     pub fn sign(&self, event: &EvidenceEvent) -> SignedEvidence {
         let mut signed = SignedEvidence::from(event.clone());
         signed.signing_key_id = self.signing_key_id.clone();
-        let canonical = match serde_json::to_vec(&signed.event_for_signing()) {
+        let canonical = match signed.message_for_signing() {
             Ok(c) => c,
             Err(e) => {
                 error!(error = %e, "evidence: canonical serialise failed");
@@ -391,7 +401,17 @@ impl Signer {
                 actual: public_key.len(),
             });
         }
-        let canonical = serde_json::to_vec(&signed.event_for_signing())
+        // The key id is inside the signed bytes AND checked against the key here: a record
+        // renamed to another key's id is refused before its signature is trusted.
+        let actual = key_id_for(public_key);
+        if actual != signed.signing_key_id {
+            return Err(EvidenceError::KeyIdMismatch {
+                claimed: signed.signing_key_id.clone(),
+                actual,
+            });
+        }
+        let canonical = signed
+            .message_for_signing()
             .map_err(|e| EvidenceError::Internal(format!("serialise: {e}")))?;
         let sig = hex_decode(&signed.signature)
             .ok_or_else(|| EvidenceError::Internal("signature hex".to_owned()))?;
@@ -427,6 +447,10 @@ pub enum EvidenceError {
     /// The public key is not the size ML-DSA-87 defines.
     #[error("ml-dsa-87 public key is {actual} bytes, expected {expected}")]
     BadPublicKeyLength { expected: usize, actual: usize },
+
+    /// The record's key id is not the id of the public key that would verify it.
+    #[error("key id {claimed} does not match the public key's id {actual}")]
+    KeyIdMismatch { claimed: String, actual: String },
 
     #[error("internal: {0}")]
     Internal(String),
@@ -491,10 +515,14 @@ fn safe_fallback() -> EvidenceEvent {
 }
 
 impl SignedEvidence {
-    /// Helper for signing: serialise without `signature` or
-    /// `signing_key_id` so those fields don't enter the canonical hash.
-    fn event_for_signing(&self) -> EvidenceEvent {
-        self.event.clone()
+    /// Helper for signing: the algorithm id, the key id and the event body, so all three are
+    /// inside the signature (the signature field itself is not).
+    fn message_for_signing(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(&SignedMessage {
+            algorithm: SIGNING_ALGORITHM,
+            signing_key_id: &self.signing_key_id,
+            event: &self.event,
+        })
     }
 }
 

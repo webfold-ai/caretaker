@@ -192,9 +192,10 @@ other length is refused. Publish it with `caretakerctl evidence pubkey --signing
 | `unsigned-record` | apply | no `signed` record covers the artefact's path, or the record's signature is blank | a `refused` record, a receipt |
 | `unknown-signing-key` | apply | the record was signed under a key `--keys-dir` does not hold | a `refused` record, a receipt |
 | `bad-signature` | apply | the record's signature does not verify under its key | a `refused` record, a receipt |
+| `key-id-mismatch` | apply, load | the record's `signing_key_id` is not the id of the public key that would verify it (or the anchor's file name is not its key's id) | a `refused` record, a receipt; load exits 2 |
 | `algorithm-not-allowed` | apply, load | the record names a signing algorithm other than `ml-dsa-87` (an Ed25519 record from before): no downgrade | a `refused` record, a receipt; load exits 2 |
 | `tampered-artefact` | apply | the bytes are not the bytes the `signed` record was about: the first differing byte is named against the signed copy | a `refused` record, a receipt |
-| `not-applied`, `unsigned-record`, `unknown-signing-key`, `bad-signature`, `algorithm-not-allowed`, `chain-broken`, `copy-missing`, `tampered-artefact`, `schema-invalid` | load | nothing is in force under the digest, or what is cannot be verified | exit 2; the sentence names the line, the key or the byte |
+| `not-applied`, `unsigned-record`, `unknown-signing-key`, `bad-signature`, `algorithm-not-allowed`, `key-id-mismatch`, `chain-broken`, `copy-missing`, `tampered-artefact`, `schema-invalid` | load | nothing is in force under the digest, or what is cannot be verified | exit 2; the sentence names the line, the key or the byte |
 
 A refusal is an outcome, not an error: the command prints the receipt, appends a **signed** `refused` record to
 the stream, and installs nothing. The negative controls are tests, one per row: in
@@ -288,6 +289,15 @@ core learned ULIDs, a prefixed ULID did not survive the seam: measured against i
 base32 id behind a prefix read above the threshold. The core is re-vendored here at telos `cc6867a94923`, whose
 `is_ulid` knows the typed ids, and `caretaker-redact`'s `typed_ids.rs` pins that a `chg_` and a `polrec_` evidence
 line survive while a commit token over the same ULID does not.)
+
+**What the signature covers.** The signed message is the canonical JSON of
+`{"algorithm":"ml-dsa-87","signing_key_id":"…","event":{…}}`: the algorithm id and the key id are inside the
+signature, not merely beside it. Every verifier checks that the key id is the id of the public key it holds
+(`ml-dsa-87:<blake3 prefix>`) before it trusts a signature, and refuses a mismatch by name
+(`key-id-mismatch`). ML-DSA-87 signing is hedged (FIPS 204 permits it): two signings of the same record differ.
+The record digest is SHA-256 of the whole signed line, the signature included, so re-signing a record changes
+its digest and therefore the chain link of every record after it: the chain commits to signatures, not only
+to the signed message.
 
 ## The digest chain
 

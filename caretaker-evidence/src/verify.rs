@@ -54,6 +54,13 @@ pub enum VerifyError {
     UnknownSigningKey { line_no: u64, key_id: String },
     /// The event names an algorithm this verifier does not accept (no downgrade).
     AlgorithmNotAllowed { line_no: u64, algorithm: String },
+    /// The record's key id is not the id of the public key that would verify it (or the trusted
+    /// key's file name is not the id of the key it holds).
+    KeyIdMismatch {
+        line_no: u64,
+        claimed: String,
+        actual: String,
+    },
     /// The event's signature did not verify against the matching key.
     BadSignature { line_no: u64, key_id: String },
     /// The event carries no key id or no signature: it was never signed.
@@ -75,6 +82,14 @@ impl std::fmt::Display for VerifyError {
                     "line {line_no}: algorithm {algorithm:?} is not allowed; only {SIGNING_ALGORITHM} records verify"
                 )
             }
+            VerifyError::KeyIdMismatch {
+                line_no,
+                claimed,
+                actual,
+            } => write!(
+                f,
+                "line {line_no}: key id {claimed:?} does not match the public key's id {actual:?}"
+            ),
             VerifyError::BadSignature { line_no, key_id } => {
                 write!(f, "line {line_no}: signature did not verify under key {key_id:?}")
             }
@@ -148,6 +163,9 @@ impl Verifier {
                 key_id: signed.signing_key_id.clone(),
             });
         };
+        // First the record against the key (size, id and signature), then the anchor's own
+        // label against the key it holds: a key trusted under a name that is not its id is
+        // refused even when the record itself is honest.
         Signer::verify(signed, &pk.raw).map_err(|e| match e {
             EvidenceError::SignatureMismatch => VerifyError::BadSignature {
                 line_no,
@@ -156,11 +174,25 @@ impl Verifier {
             EvidenceError::AlgorithmNotAllowed(algorithm) => {
                 VerifyError::AlgorithmNotAllowed { line_no, algorithm }
             }
+            EvidenceError::KeyIdMismatch { claimed, actual } => VerifyError::KeyIdMismatch {
+                line_no,
+                claimed,
+                actual,
+            },
             other => VerifyError::Parse {
                 line_no,
                 raw: format!("internal verify error: {other}"),
             },
-        })
+        })?;
+        let anchor_id = crate::key_id_for(&pk.raw);
+        if pk.key_id != anchor_id {
+            return Err(VerifyError::KeyIdMismatch {
+                line_no,
+                claimed: pk.key_id.clone(),
+                actual: anchor_id,
+            });
+        }
+        Ok(())
     }
 
     /// Verify a JSONL audit log on disk. Each line must be a
@@ -401,6 +433,43 @@ mod tests {
         let parsed = parse_pem(&pem).expect("must parse");
         assert_eq!(parsed, pk.raw);
         assert_eq!(parsed.len(), 2592, "ML-DSA-87's raw public key is 2592 bytes");
+    }
+
+    #[test]
+    fn a_swapped_key_id_is_refused_by_name_and_the_honest_record_is_accepted() {
+        let (signer, pk) = fresh_keypair();
+        let other = Signer::from_seed_hex(&format!("{}08", "11".repeat(31))).unwrap();
+        let honest = signer.sign(&event_for_test());
+        let verifier = Verifier::new(vec![pk]);
+        assert_eq!(verifier.verify_one(1, &honest), Ok(()));
+
+        // Rename the record to another key's id: the id is inside the signed bytes now.
+        let mut swapped = honest.clone();
+        swapped.signing_key_id = other.signing_key_id().to_owned();
+        let err = Signer::verify(&swapped, &signer.public_key()).unwrap_err();
+        assert!(matches!(err, EvidenceError::KeyIdMismatch { .. }), "{err}");
+        assert!(
+            err.to_string().contains("does not match the public key's id"),
+            "{err}"
+        );
+
+        // An anchor whose file name is not the id of the key it holds is refused too.
+        let wrong_anchor = Verifier::new(vec![PublicKey {
+            key_id: swapped.signing_key_id.clone(),
+            raw: signer.public_key(),
+        }]);
+        let err = wrong_anchor.verify_one(1, &swapped).unwrap_err();
+        assert!(matches!(err, VerifyError::KeyIdMismatch { .. }), "{err}");
+
+        // A matching key id with an altered body is still a bad signature, not a pass.
+        let mut altered = honest.clone();
+        if let EvidenceEvent::ReconcileTick(r) = &mut altered.event {
+            r.webhook_deliveries = 9999;
+        }
+        assert!(matches!(
+            verifier.verify_one(1, &altered),
+            Err(VerifyError::BadSignature { .. })
+        ));
     }
 
     #[test]
