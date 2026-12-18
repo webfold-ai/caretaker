@@ -99,8 +99,17 @@ fn walk(
             // The flat layers see `{"db_password": "hunter2"}` as a bare word —
             // the key that names it lives in the enclosing object, not in the
             // leaf. Redact on key evidence once the leaf itself came back clean.
-            if is_credential_key(&key.to_ascii_lowercase(), credential_context)
-                && is_real_secret_value(text)
+            // A lone credential word as a key - `token`, `secret`, `credential`
+            // - names nothing on its own here (a `token` field may be a count),
+            // but over a value that is an id on its own it is a labelled
+            // credential: the same precedence the flat layer's bare-colon rule
+            // gives `token:<id>`. The label wins over the id rules. The key goes
+            // in unmangled: that function splits the camelCase humps itself, and
+            // a lower-cased `accessToken` arrives as one segment (review R2-1).
+            let labelled_id =
+                crate::credential::is_id_shaped(text) && crate::credential::is_credential_key(key);
+            if is_real_secret_value(text)
+                && (is_credential_key(&key.to_ascii_lowercase(), credential_context) || labelled_id)
             {
                 *text = crate::PLACEHOLDER.to_string();
                 counts.record(Category::CredentialValue);
@@ -221,6 +230,64 @@ mod tests {
         let input = r#"{"file_path":"/home/user/Development/atlas/src/lib.rs"}"#;
         let out = redact_json(input);
         assert!(out.text.contains("/home/user/Development/atlas/src/lib.rs"));
+    }
+
+    #[test]
+    fn a_lone_credential_word_as_a_key_honours_an_id_shaped_value() {
+        // The walk reads a lone `token` or `secret` field as nothing on its own
+        // (it may be a count) - but over a value that is an id on its own the
+        // key is a label, the same precedence the flat layer gives `token:<id>`
+        // (review N2). A word under the same key is untouched, and so is an id
+        // under a key that is not a credential word.
+        let id = "local_organization_000000DSl7KYOs2ASeEz4Z9ws6YaG";
+        for key in ["token", "secret", "credential", "apikey"] {
+            let input = format!(r#"{{"{key}":"{id}"}}"#);
+            let out = redact_json(&input);
+            assert!(!out.text.contains(id), "{key}: {}", out.text);
+            assert_eq!(out.counts.get(Category::CredentialValue), 1, "{key}");
+        }
+        for input in [
+            r#"{"token":"hunter2xyz"}"#,
+            r#"{"token_count":"many"}"#,
+            r#"{"use_token":true}"#,
+            r#"{"ref":"local_organization_000000DSl7KYOs2ASeEz4Z9ws6YaG"}"#,
+            r#"{"key":"local_organization_000000DSl7KYOs2ASeEz4Z9ws6YaG"}"#,
+            r#"{"tokenId":"local_organization_000000DSl7KYOs2ASeEz4Z9ws6YaG"}"#,
+        ] {
+            let out = redact_json(input);
+            assert_eq!(
+                out.counts.total(),
+                0,
+                "over-redacted: {input}: {}",
+                out.text
+            );
+            assert_eq!(out.text, input);
+        }
+    }
+
+    #[test]
+    fn a_camel_case_credential_key_is_read_by_the_walk() {
+        // Review R2-1: the labelled-id clause lower-cased the key before a
+        // segmenter that splits the humps itself, so `accessToken` arrived as
+        // one segment. Unmangled, the humps split and the key is a credential
+        // word over an id-shaped value; `tokenId` is not.
+        let id = "local_organization_000000DSl7KYOs2ASeEz4Z9ws6YaG";
+        for key in [
+            "accessToken",
+            "sessionToken",
+            "refreshToken",
+            "authToken",
+            "AuthToken",
+        ] {
+            let input = format!(r#"{{"{key}":"{id}"}}"#);
+            let out = redact_json(&input);
+            assert!(!out.text.contains(id), "{key}: {}", out.text);
+            assert_eq!(out.counts.get(Category::CredentialValue), 1, "{key}");
+        }
+        for key in ["tokenId", "tokenCount", "invitedBy", "ref"] {
+            let input = format!(r#"{{"{key}":"{id}"}}"#);
+            assert_eq!(redact_json(&input).text, input, "{key}");
+        }
     }
 
     #[test]

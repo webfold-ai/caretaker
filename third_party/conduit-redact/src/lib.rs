@@ -279,11 +279,13 @@ pub fn vendor_rule_ids(input: &str) -> Vec<&'static str> {
 /// neither runs here. What must still not survive is an actual credential:
 /// a userinfo password (`postgres://app:hunter2@db/x`), a `password=` query
 /// parameter, or a provider token embedded in the URL the way git remotes
-/// embed one (`https://ghp_…@github.com/org/repo`).
+/// embed one (`https://ghp_…@github.com/org/repo`), or one of the fork's capability
+/// tokens (`…/invite/accept?inviteCode=local_invite_<29>`).
 pub(crate) fn redact_link(input: &str) -> Redacted {
     let mut regions = uri::detect_userinfo_passwords(input);
     regions.extend(dsn::detect_password_values(input));
     regions.extend(provider::detect(input));
+    regions.extend(credential::capability_tokens(input));
     finish(input, regions)
 }
 
@@ -295,6 +297,7 @@ fn redact_link_output(input: &str) -> Redacted {
     regions.extend(uri::detect_truncated_userinfo(input));
     regions.extend(dsn::detect_password_values(input));
     regions.extend(provider::detect(input));
+    regions.extend(credential::capability_tokens(input));
     regions.extend(terredactal::detect(input));
     finish(input, regions)
 }

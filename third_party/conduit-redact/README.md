@@ -49,6 +49,30 @@ rather than decorative.
 That property is also what makes redaction **idempotent**: the placeholder is
 itself recognised as a placeholder, so a second pass is a no-op.
 
+Identifiers are held out too, and an identifier inside a compound one still
+is. A KSUID or ULID whose timestamp is plausible, bare or behind a prefix its
+issuer mints (the LangWatch fork's id constructors - `resources.ts` and the
+`generate("…")` call sites its source carries, `authzcmd` among them - and
+caretaker's `typed_id!`), is not a secret; the fork's environment segment is a
+shape (`local_`, `e2e_`, any `[a-z][a-z0-9]{0,15}_`), because the fork has no
+environment enum. Two of the fork's names are not ids but **capability tokens**
+and are the token class instead: `ait`, the connected agent's session token, and
+`invite`, the invite code in the accept link - `[env_](ait|invite)_<29>` is
+replaced whole on every seam and in a link's query, whatever its entropy. The
+entropy layer reads one segment of a compound at a time - `:` `.` `,` `;` `|`
+`/` and the JSON punctuation cut it - so `<org-id>:billing-source`,
+`custom_role_changed:<event>:<org>:<holder>` and `/orgs/<id>/billing` keep every
+id and every separator, while a credential segment among them (`token_<opaque>`,
+a provider token, an opaque key) is still replaced and only it. The resource
+allowlist is what stops a credential from buying the exemption (`token_<suffix>`
+is a word; `token_project_<suffix>` is shape-valid as an id and the credential
+layer still redacts its value), and a label beats an id: a value of an id's
+shape behind a credential word is a labelled credential on every seam, in the
+flat forms (`token:<id>`, `token: <id>`, `token=<id>`) and under a JSON key
+the walk otherwise reads as nothing (`{"token":"<id>"}`). `tests/compound_ids.rs`
+carries the staging shapes, the fork's own `local_` ids at 0 of 200 changed per
+resource, and the labelled-id rows.
+
 ## The clock, and the wasm32 binding
 
 One rule in the crate reads a clock: the ULID window, which accepts a caretaker
