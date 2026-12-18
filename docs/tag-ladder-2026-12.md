@@ -2,7 +2,7 @@
 
 The rule in [git-pins.md](git-pins.md) - a repository that releases is consumed by `tag = "vX.Y.Z"`,
 never by a `rev` - was applied to the fleet's crates bottom-up in December 2026 (Orca item 426).
-Twenty-nine releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 + 1 rows), with the two consumer
+Thirty releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 + 1 + 1 rows), with the two consumer
 re-pins round 6 made beside its second release. Rounds 1-6 were each cut with
 `caretakers-bump`: `plan` recorded, `apply --no-sign` (the owner's ruling: unsigned annotated tags
 until a signing key exists; the evidence key is generated per bump and not kept, so each receipt
@@ -153,6 +153,28 @@ v0.4.0).
 | repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
 |---|---|---|---|---|---|---|
 | apeiron | 0.4.0 | **0.4.1** | v0.4.1 (a770b4b6 -> f9969a86651ea7736aedfde571efe8db704be898 = main f9969a86) | 1fcaf267 (v0.4.0 derefs 921ee002, unmoved; v0.3.0 derefs b1113637, unmoved) | f9969a86 `release(apeiron): bump 0.4.0 → 0.4.1 [caretakers-bump]` | `plan` read 0.4.0 -> 0.4.1 (patch, 1 commit: PR 86 1fcaf26), no force; the tag is annotated and unsigned per the ladder's owner ruling; full gate at 1fcaf267 1,528 / 6 / 123 over 133 binaries plus doc-tests 9 / 2 / 5, no new failure class; the three 631 device rows green on the build box's GPU |
+
+## Round 10
+
+telos, seated at main 2b416fc0 (PR 37 merged): 31 commits over v0.1.1. `plan` read 0.1.0 -> 0.2.0
+(minor, 31 commits) with no force. The manifest's current version is 0.1.0 even though v0.1.1 is the
+highest tag (v0.1.1 was cut at the same pre-import commit da069f1e without a manifest bump); the
+derived NEXT version is the expected v0.2.0. The tag is annotated and unsigned per the ladder's
+owner ruling. The release commit body carries both Operately ids and the Orca line by hand (the tool
+has no `--task-id` and reads no task-id environment variable). The full-tree gate ran at the release
+tree: `cargo build --locked --workspace` rc 0, `cargo test --locked --workspace --no-run` rc 0, each
+test binary on its own under a per-binary timeout: 1,975 passed / 4 ignored, plus the named failures
+(telos-hook's five table-drift rows, telos-harness lib's five, the box-run/R-H table rows). The
+bwrap sandbox rows are green in an ephemeral container with bubblewrap installed (pipeline_stages
+6/6, telos-runtime 107/107, telos-agent's sandbox row). The extra gates: wasm32 400/400 kept, 4/4
+redacted, 0 traps; the doc gate rc 0; policy_reader 13/13. `clippy -D warnings` and `rustfmt
+--check` are red at the base (main) itself - 26 clippy errors, all in telos-harness, and 923 rustfmt
+diffs - pre-existing and recorded, not introduced by the rung.
+
+| repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
+|---|---|---|---|---|---|---|
+| telos | v0.1.1 (manifest 0.1.0) | **0.2.0** | v0.2.0 (c564c73d -> 5a8cc01ad9c9155b6cf102c418375246a08024c4 = main 5a8cc01a) | 2b416fc0 (v0.1.0 and v0.1.1 deref da069f1e, unmoved) | 5a8cc01a `release(telos-core): bump 0.1.0 → 0.2.0 [caretakers-bump]` | agentvfs and 8 workspace members on the inherited version 0.1.0 -> 0.2.0; the tag is what the four consumers re-pin by |
+
 
 ## Refusals, verbatim
 
