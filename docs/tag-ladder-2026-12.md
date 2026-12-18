@@ -1,8 +1,8 @@
-# The 2026-12 tag ladder (rounds 1-9)
+# The 2026-12 tag ladder (rounds 1-10)
 
 The rule in [git-pins.md](git-pins.md) - a repository that releases is consumed by `tag = "vX.Y.Z"`,
 never by a `rev` - was applied to the fleet's crates bottom-up in December 2026 (Orca item 426).
-Twenty-nine releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 + 1 rows), with the two consumer
+Thirty releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 + 1 + 1 rows), with the two consumer
 re-pins round 6 made beside its second release. Rounds 1-6 were each cut with
 `caretakers-bump`: `plan` recorded, `apply --no-sign` (the owner's ruling: unsigned annotated tags
 until a signing key exists; the evidence key is generated per bump and not kept, so each receipt
@@ -20,6 +20,11 @@ Round 9 (apeiron's v0.4.1) needed no force either: PR 86's conventional `fix(gpu
 patch 0.4.0 -> 0.4.1 - the rung that carries the item 631 fix for the regression v0.4.0 itself carries (PR 80's
 one-pass quantize emitter lost its loop bounds). v0.4.0 is unmoved; the gate added the three 631 reproductions
 on the build box's GPU to the usual full-tree count.
+Round 10 (apeiron's v0.4.2) needed no force either: PR 89's conventional `fix(gpu):` subject planned the
+patch 0.4.1 -> 0.4.2 - the rung that carries the item 633 fix (the split-K flash's `red[0]` reuse race). It was the first
+rung whose repository declares crate release targets, so it waited at the registry guard until the tool made the crate
+publish conditional (caretaker PR #127, Orca item 647); the apply then took the guard's recorded allowance and the publish
+was deferred in the release body. v0.4.1 is unmoved; the gate added the four 633 device rows to the usual full-tree count.
 
 ## Rounds 1-3
 
@@ -154,6 +159,44 @@ v0.4.0).
 |---|---|---|---|---|---|---|
 | apeiron | 0.4.0 | **0.4.1** | v0.4.1 (a770b4b6 -> f9969a86651ea7736aedfde571efe8db704be898 = main f9969a86) | 1fcaf267 (v0.4.0 derefs 921ee002, unmoved; v0.3.0 derefs b1113637, unmoved) | f9969a86 `release(apeiron): bump 0.4.0 → 0.4.1 [caretakers-bump]` | `plan` read 0.4.0 -> 0.4.1 (patch, 1 commit: PR 86 1fcaf26), no force; the tag is annotated and unsigned per the ladder's owner ruling; full gate at 1fcaf267 1,528 / 6 / 123 over 133 binaries plus doc-tests 9 / 2 / 5, no new failure class; the three 631 device rows green on the build box's GPU |
 
+## Round 10
+
+apeiron, seated at main 2a6c4c17 (PR 89, the item 633 fix: `fix(gpu): flash_partial determinism - one workgroup
+barrier after each racy red[0] read`; and b4f8dba2, which declared the repository's two crate release targets): two
+commits over v0.4.1. `plan` read 0.4.1 -> 0.4.2 (patch, 2 commits) with no force, so the tool's own path cut it.
+The registry guard read `registry-unverified` for both targets - freighter's Cargo index is not configured on the
+build box, and the guard never passes an unreadable registry - and the tool of the time would also have published
+both crates before the tag, so the first attempt held at the guard (Orca item 645, the coordinator's ruling D) with
+the full-tree gate and the four 633 device rows finished and recorded. caretaker PR #127 (Orca item 647) then made
+the crate publish conditional on a credential provider and read per-target member versions, and the second attempt
+applied with the guard's own recorded allowance (`--allow-unverified-registry`, item 426's ruling), the publish
+deferred in the release body (`crate publish deferred: no credential provider`; the freighter publish is a later
+rung). The clone was fresh on the build box (`fetch --tags` first) and main and the tag were pushed in one session.
+The full-tree gate ran at the release commit 2a6c4c17 in an ephemeral 4-core container: `cargo build --locked
+--workspace --features gpu` rc 0, `cargo build --locked --workspace` rc 0, then `cargo test --locked --workspace
+--no-run` and each of the 134 test binaries on its own under a per-binary timeout, 1,528 passed / 6 failed / 123
+ignored, plus doc-tests 9 / 2 / 5 - the v0.4.1 gate's counts exactly, the 133 common rows identical and the one new
+row (PR 89's `gpu_flash_partial_repeat`) empty without `--features gpu`. The failures are the same eight environment
+classes as round 9 (four coopmat SPIR-V rows - the container has no `glslc` -, the 4-core affinity test, the
+`/tmp/apeiron` fixture the pack test assumes, and two doc-tests). Main did not move between the gate and the apply
+(re-read in the apply session), so no delta gate was needed. The four 633 rows ran at the same commit on the build
+box's RTX 3060 under the item lease, the serving crate pinned to the commit in a private clone: the same prompt twice
+on the real checkpoint is bit-identical - apeiron's `gpu_flash_partial_repeat` reads 0 of 144 differing buffer reads at
+both positions (94 at v0.4.1), 20,760 per-stage records are byte-identical and 0 of 248,320 boundary logits differ
+between two fresh processes, and the chain's `same_prompt_twice_is_bit_identical_on_the_real_checkpoint` passes; the
+identity table keeps the five quantize-emitting builders byte-identical to their ea6d077a forms (apeiron's own pin
+5/5 `same` at 903 / 1069 / 843 / 955 / 1125 words) and moves by exactly one row, `flash_partial_bytes` - 3136 words,
+FNV-1a b6ba13d5d54b32d0, against v0.4.1's 3132 words, 2fed19b05a8bbf0e: the one barrier's four words - while the
+serving crate's 44-row `basis_identity` table reads 33 of 44 `same` (34 at v0.4.1), the moved row
+`DIFF fork=12528 apeiron=12544`;
+`every_width_pins_the_sequential_greedy_tokens` is pinned at every width 2..=40 (width 4 included) with the fixture
+directory set, without which the test passes vacuously; and `vram_pool_device_chain_weighted_sum_and_eviction` reads
+worst |dev| 0.615 over row scale 35.46 (as at v0.4.1).
+
+| repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
+|---|---|---|---|---|---|---|
+| apeiron | 0.4.1 | **0.4.2** | v0.4.2 (20fb82d8 -> f7ae7eadf0662df4de944a1e79530d44fb028949 = main f7ae7ead) | 2a6c4c17 (v0.4.1 derefs f9969a86, unmoved; v0.4.0 derefs 921ee002, unmoved) | f7ae7ead `release(apeiron): bump 0.4.1 → 0.4.2 [caretakers-bump]` | `plan` read 0.4.1 -> 0.4.2 (patch, 2 commits: PR 89 2a6c4c1, the registry chore b4f8dba), no force; the tag is annotated and unsigned per the ladder's owner ruling; `registry-unverified allowed` and `crate publish deferred: no credential provider` recorded in the release body; full gate at 2a6c4c17 1,528 / 6 / 123 over 134 binaries plus doc-tests 9 / 2 / 5, no new failure class; the four 633 device rows green on the build box's GPU |
+
 ## Refusals, verbatim
 
 - Round 1, transport: `bump failed at step refresh Cargo.lock: rewrite error: cargo update: cargo update failed for transport 0.2.0` - the workspace members did not share one version; fixed in round 2 by one workspace version, then released.
@@ -166,6 +209,7 @@ v0.4.0).
 - Round 6, iotadb (the apply's flag, resolved in the same session): `error: unexpected argument '--no-sign' found` - `--no-sign` is the tool's top-level option and was given after the subcommand; nothing was applied, and `--package iotadb --no-sign apply` is the form.
 - Round 6, caretaker (the lock refresh, resolved in the same session): `error: specification `wirefold` is ambiguous` - four wirefold 0.1.0 revision sources in the lock; the changed manifests force wirefold's re-resolution, so `cargo update -p iotadb` alone was the refresh.
 - Round 6, the gate's user (an environment finding, recorded so no lane re-learns it): run as root, iotadb's two blob GC review rows report `this row needs a non-root user: the directory permission did not stop a write` and the codeindex tests' scratch root is left owned by root (`create scratch: Os { code: 13, kind: PermissionDenied, message: "Permission denied" }`); every round-6 gate ran as a non-root user, and both read as they do in CI (lib 1,491 / 0 / 9, codeindex 13 / 0).
+- Round 10, apeiron (the registry guard: the first attempt held, the tool was fixed, the second applied): `Error: registry-unverified: could not verify one or more configured registries (registry-unverified: private/apeiron-derive: registry adapter mismatch for freighter/cargo/apeiron-derive: private registry `freighter` has no Cargo index configured; set CARETAKERS_BUMP_REGISTRY_FREIGHTER_INDEX_URL; registry-unverified: private/apeiron: ... the same words for apeiron); pass --allow-unverified-registry <reason> to record an explicit allowance on apply`. The two crate targets apeiron declared after v0.4.1 made the guard read freighter, which is not configured on the build box, and the tool of the time would have published both crates before the tag - at the workspace version for both, wrong for apeiron-derive 0.1.0. Nothing was forced or hand-cut: the rung waited (ruling D) with its gate and device rows recorded, caretaker PR #127 (Orca item 647) made the publish conditional on a credential provider and per-target, and the apply then took the guard's own recorded allowance (`--allow-unverified-registry`, the reason in the release body) with the publish deferred in the body. The freighter publish is a later rung (item 534, on the owner's registry credential, item 629).
 
 ## What the ladder left, and why
 
