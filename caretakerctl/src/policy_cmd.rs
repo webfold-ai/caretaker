@@ -291,8 +291,8 @@ fn harness(cmd: HarnessPolicyCmd) -> Result<()> {
                         "key id: {} (public key on stdout; transit {}/{} has no exportable private half)",
                         key.signing_key_id, key.address, key.key_name
                     );
+                    print!("{}", String::from_utf8_lossy(&pem));
                 }
-                print!("{}", String::from_utf8_lossy(&pem));
                 return Ok(());
             }
             let Some(private_key_file) = private_key_file else {

@@ -184,8 +184,9 @@ signed. A key of another type is refused by name at startup (`mldsa-65` is not `
 The address comes from the spec (`transit:<address>/...`) or `OPENBAO_ADDR` (`transit:<key-name>`).
 The token comes from `OPENBAO_TOKEN_FILE` - an owner-only file, mode 0400/0600, checked before it is read,
 the same rule as a seed - or from `OPENBAO_TOKEN`. It is never printed, logged or carried in an error.
-There is **no fallback to a seed**: a call that cannot reach OpenBao leaves the record unsigned, and an
-unsigned record is refused.
+There is **no fallback to a seed**: a call that cannot reach OpenBao is a typed error, and the command
+writes a `refused` receipt (`signing-failed`, the error class in its record step - never a token or a URL)
+instead of a `Signed` one. Nothing unsigned is appended to the stream.
 
 The seed-file backend stays for tests and air-gapped hosts: `policy sign` and `policy apply` with
 `--signing-key-file` read the 64-hex-character seed, mode 0400 or 0600, refused by name otherwise. There is
@@ -209,8 +210,9 @@ read; only the token and the public anchor are placed.
 ```sh
 # 1. the OpenBao policy and a token scoped to this one key (OpenBao's admin token is the owner's)
 bao policy write harness-policy-signer - <<'HCL'
-path "transit/sign/harness-policy"          { capabilities = ["update"] }
-path "transit/keys/harness-policy"          { capabilities = ["create", "read", "update"] }
+path "transit/sign/harness-policy"              { capabilities = ["update"] }
+path "transit/keys/harness-policy"              { capabilities = ["create", "read", "update"] }
+path "transit/keys/harness-policy/config"       { capabilities = ["update"] }
 path "transit/export/public-key/harness-policy" { capabilities = ["read"] }
 HCL
 bao token create -policy=harness-policy-signer -ttl=0 -format=json \

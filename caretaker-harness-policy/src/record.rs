@@ -145,7 +145,7 @@ pub fn sign_line(
     signer: &dyn RecordSigner,
     event: &EvidenceEvent,
 ) -> Result<(SignedEvidence, String), EngineError> {
-    let signed = signer.sign(event);
+    let signed = signer.sign(event)?;
     let line = serde_json::to_string(&signed)?;
     Ok((signed, line))
 }

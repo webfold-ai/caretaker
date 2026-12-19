@@ -52,7 +52,7 @@ pub use apply::{apply, load, show, sign, LoadedPolicy, ShowReport};
 pub use check::{CheckReport, Finding};
 pub use forge::{forge_for, GhApi, PullRequestRef, PullRequests, ReviewRef};
 pub use openbao::{OpenBaoTransit, TransitEndpoint, TransitKey};
-pub use signing::RecordSigner;
+pub use signing::{RecordSigner, SignError};
 pub use store::PolicyPaths;
 pub use verify::{ChainLink, ChainReport, RecordVerdict, Tamper};
 
@@ -81,6 +81,9 @@ pub enum EngineError {
 
     #[error("evidence: {0}")]
     Evidence(#[from] caretaker_evidence::EvidenceError),
+
+    #[error("signing: {0}")]
+    Signing(#[from] signing::SignError),
 
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),

@@ -36,7 +36,7 @@ use crate::forge::PullRequests;
 
 use crate::check;
 use crate::record::{self, ChainHeads, RecordSpec};
-use crate::signing::RecordSigner;
+use crate::signing::{RecordSigner, SignError};
 use crate::store::{self, PolicyPaths, StreamLine};
 use crate::verify::{self, ChainReport, RecordVerdict, Tamper};
 use crate::{review, EngineError, TrustedKeys};
@@ -115,7 +115,13 @@ impl<'a> Path<'a> {
             diff_digest: self.diff_digest.as_ref(),
             heads: &heads,
         });
-        let (signed, line) = record::sign_line(signer, &event)?;
+        let (signed, line) = match record::sign_line(signer, &event) {
+            Ok(signed) => signed,
+            // A backend that cannot sign is a refusal, never a `Signed` receipt: no record is
+            // appended (it would be unsigned), and the receipt names the error class only.
+            Err(EngineError::Signing(error)) => return self.signing_refused(&heads, &error),
+            Err(other) => return Err(other),
+        };
         store::append_line(&self.paths.evidence_file(), &line)?;
         let record_digest = record::line_digest(&line);
         self.step(
@@ -145,6 +151,43 @@ impl<'a> Path<'a> {
             record_digest: Some(record_digest),
             previous_policy_digest: heads.last_applied_policy,
             previous_record_digest: heads.last_record,
+            recorded_at: Utc::now(),
+            steps: std::mem::take(&mut self.steps),
+        };
+        store::write_receipt(self.paths, &receipt)?;
+        Ok(receipt)
+    }
+
+    /// The refusal a failed signing backend leaves: a receipt whose outcome is `Refused`, whose
+    /// reason is `signing-failed`, whose detail is the error's class (never a token or a URL), and
+    /// no record at all - an unsigned line in the stream would be worse than none.
+    fn signing_refused(
+        &mut self,
+        heads: &ChainHeads,
+        error: &SignError,
+    ) -> Result<PolicyReceipt, EngineError> {
+        let detail = format!(
+            "the signing backend could not sign ({}); no record was written",
+            error.class()
+        );
+        self.step("record", StepStatus::Refused, None, detail.clone());
+        let receipt = PolicyReceipt {
+            schema_version: 1,
+            receipt_id: self.receipt_id.clone(),
+            outcome: ReceiptOutcome::Refused,
+            reason: "signing-failed".to_owned(),
+            command: self.command.to_owned(),
+            repository: self.repository.to_owned(),
+            policy_path: self.paths.policy_label(),
+            policy_digest: self.digest.clone(),
+            diff_digest: self.diff_digest.clone(),
+            review: self.review.clone(),
+            actor: self.actor.clone(),
+            signing_key_id: None,
+            record: None,
+            record_digest: None,
+            previous_policy_digest: heads.last_applied_policy.clone(),
+            previous_record_digest: heads.last_record.clone(),
             recorded_at: Utc::now(),
             steps: std::mem::take(&mut self.steps),
         };

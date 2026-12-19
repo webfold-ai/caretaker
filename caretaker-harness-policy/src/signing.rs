@@ -9,14 +9,56 @@
 //!
 //! Both produce a [`SignedEvidence`] whose `signing_key_id` is [`caretaker_evidence::key_id_for`] of
 //! the public key, and whose signature is hex over [`SignedEvidence::message_for_signing`]. The
-//! verifier never learns which backend signed.
+//! verifier never learns which backend signed. A backend that cannot sign returns [`SignError`]:
+//! there is no empty-signature success and no fallback from one backend to the other.
 
 use caretaker_evidence::{EvidenceEvent, SignedEvidence, Signer};
 
+use crate::openbao::OpenBaoError;
+
+/// Why a signing backend could not produce a signature. The variant is the class a receipt names;
+/// no variant carries a token, and only the OpenBao error carries an address (in its log, not in the
+/// receipt's reason).
+#[derive(Debug, thiserror::Error)]
+pub enum SignError {
+    #[error("OpenBao transit could not sign: {0}")]
+    OpenBao(#[from] OpenBaoError),
+
+    #[error("the event could not be canonicalised for signing: {0}")]
+    Canonical(#[from] serde_json::Error),
+
+    #[error("the signing backend produced no signature")]
+    Empty,
+}
+
+impl SignError {
+    /// The stable class a `refused` receipt names: no token, no URL, no key material.
+    pub fn class(&self) -> String {
+        match self {
+            SignError::OpenBao(OpenBaoError::NoToken) => "openbao-no-token".to_owned(),
+            SignError::OpenBao(OpenBaoError::TokenFile { .. }) => "openbao-token-file".to_owned(),
+            SignError::OpenBao(OpenBaoError::Http { status, .. }) => {
+                format!("openbao-http-{status}")
+            }
+            SignError::OpenBao(OpenBaoError::Transport { .. }) => "openbao-transport".to_owned(),
+            SignError::OpenBao(OpenBaoError::Malformed { .. }) => "openbao-malformed".to_owned(),
+            SignError::OpenBao(OpenBaoError::KeyType { .. }) => "openbao-key-type".to_owned(),
+            SignError::OpenBao(OpenBaoError::PublicKeyLength { .. }) => {
+                "openbao-public-key-length".to_owned()
+            }
+            SignError::OpenBao(OpenBaoError::InvalidSpec(_)) => "openbao-invalid-spec".to_owned(),
+            SignError::OpenBao(OpenBaoError::NoAddress) => "openbao-no-address".to_owned(),
+            SignError::Canonical(_) => "canonical".to_owned(),
+            SignError::Empty => "empty-signature".to_owned(),
+        }
+    }
+}
+
 /// What the policy engine needs from a signing backend.
 pub trait RecordSigner {
-    /// Sign an event, returning the envelope the evidence stream carries.
-    fn sign(&self, event: &EvidenceEvent) -> SignedEvidence;
+    /// Sign an event, returning the envelope the evidence stream carries, or the typed reason it
+    /// could not be signed. Never an envelope with an empty signature.
+    fn sign(&self, event: &EvidenceEvent) -> Result<SignedEvidence, SignError>;
 
     /// The key id the record names (`ml-dsa-87:<digest of the public key>`).
     fn signing_key_id(&self) -> &str;
@@ -26,8 +68,12 @@ pub trait RecordSigner {
 }
 
 impl RecordSigner for Signer {
-    fn sign(&self, event: &EvidenceEvent) -> SignedEvidence {
-        Signer::sign(self, event)
+    fn sign(&self, event: &EvidenceEvent) -> Result<SignedEvidence, SignError> {
+        let signed = Signer::sign(self, event);
+        if signed.signature.is_empty() {
+            return Err(SignError::Empty);
+        }
+        Ok(signed)
     }
 
     fn signing_key_id(&self) -> &str {

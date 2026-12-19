@@ -19,17 +19,17 @@
 //! it is read) or `OPENBAO_TOKEN`, is held in a private field, and appears in no error, no `Debug`
 //! and no log. The private key never leaves OpenBao: the key is created `exportable=false`, so
 //! even a holder of the token cannot export it through this API. There is no fallback to a seed
-//! file: a call that cannot reach OpenBao leaves the record unsigned, and an unsigned record is
-//! refused by the verifier.
+//! file: a call that cannot reach OpenBao returns a typed [`SignError`], and the engine records a
+//! `signing-failed` refusal instead of a signed receipt.
 
 use std::fmt;
 
 use base64::Engine as _;
 use caretaker_evidence::{key_id_for, EvidenceEvent, SignedEvidence};
 use serde_json::{json, Value};
-use tracing::{error, instrument};
+use tracing::instrument;
 
-use crate::signing::RecordSigner;
+use crate::signing::{RecordSigner, SignError};
 
 /// ML-DSA-87's public key length (FIPS 204): the 2,592 bytes the anchor PEM carries.
 pub const ML_DSA_87_PUBLIC_KEY_BYTES: usize = 2592;
@@ -394,36 +394,26 @@ impl OpenBaoTransit {
 }
 
 impl RecordSigner for OpenBaoTransit {
-    /// Sign the canonical bytes through transit. Any failure leaves the signature empty: the record
-    /// is then refused by the verifier as unsigned. There is no fallback to a local seed.
-    #[instrument(skip_all, fields(key = %self.client.endpoint.key_name))]
-    fn sign(&self, event: &EvidenceEvent) -> SignedEvidence {
+    /// Sign the canonical bytes through transit. A failure is returned as [`SignError`], never as an
+    /// envelope with an empty signature, and there is no fallback to a local seed.
+    #[instrument(skip_all, err, fields(key = %self.client.endpoint.key_name))]
+    fn sign(&self, event: &EvidenceEvent) -> Result<SignedEvidence, SignError> {
         let mut signed = SignedEvidence::from(event.clone());
         signed.signing_key_id = self.signing_key_id.clone();
-        let message = match signed.message_for_signing() {
-            Ok(message) => message,
-            Err(e) => {
-                error!(error = %e, "openbao: the event did not serialise; the record stays unsigned");
-                return signed;
-            }
-        };
+        let message = signed.message_for_signing()?;
         let body = json!({
             "input": base64::engine::general_purpose::STANDARD.encode(&message),
             "prehashed": false,
         });
         let path = format!("transit/sign/{}", self.client.endpoint.key_name);
-        match self.client.post(&path, &body).and_then(|value| {
-            Self::signature_hex(
-                &value,
-                self.key_version,
-                &self.client.endpoint.key_name,
-                &self.client.endpoint.address,
-            )
-        }) {
-            Ok(signature) => signed.signature = signature,
-            Err(e) => error!(error = %e, "openbao: signing failed; the record stays unsigned (no fallback)"),
-        }
-        signed
+        let value = self.client.post(&path, &body)?;
+        signed.signature = Self::signature_hex(
+            &value,
+            self.key_version,
+            &self.client.endpoint.key_name,
+            &self.client.endpoint.address,
+        )?;
+        Ok(signed)
     }
 
     fn signing_key_id(&self) -> &str {
@@ -433,6 +423,18 @@ impl RecordSigner for OpenBaoTransit {
     fn public_key(&self) -> Vec<u8> {
         self.public_key.clone()
     }
+}
+
+/// The OpenBao policy a policy signer's token needs, as `docs/policy.md` shows it: update on
+/// `transit/sign/<key>`, create/read/update on the key (create once, read for the type, update for
+/// `config`), update on `transit/keys/<key>/config`, read on the public-key export. No other path.
+pub fn signer_policy_hcl(key_name: &str) -> String {
+    format!(
+        "path \"transit/sign/{key_name}\" {{ capabilities = [\"update\"] }}\n\
+         path \"transit/keys/{key_name}\" {{ capabilities = [\"create\", \"read\", \"update\"] }}\n\
+         path \"transit/keys/{key_name}/config\" {{ capabilities = [\"update\"] }}\n\
+         path \"transit/export/public-key/{key_name}\" {{ capabilities = [\"read\"] }}\n"
+    )
 }
 
 /// What `caretakerctl policy keygen --transit` leaves behind: the key id and the public half.

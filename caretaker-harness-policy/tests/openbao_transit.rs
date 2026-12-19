@@ -16,16 +16,17 @@
 mod fixture;
 
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use caretaker_domain::digest::Digest;
 use caretaker_domain::harness_policy::{PolicyActor, ReceiptOutcome};
 use caretaker_evidence::verify::{PublicKey, Verifier};
-use caretaker_evidence::EvidenceEvent;
+use caretaker_evidence::{key_id_for, EvidenceEvent, Signer};
 use caretaker_harness_policy::openbao::{self, OpenBaoTransit, TransitEndpoint};
 use caretaker_harness_policy::record::{self, ChainHeads, RecordSpec};
 use caretaker_harness_policy::verify::{self, RecordVerdict};
-use caretaker_harness_policy::RecordSigner;
+use caretaker_harness_policy::{RecordSigner, SignError};
 use fixture::Fixture;
 use serde_json::json;
 
@@ -113,6 +114,62 @@ fn create_other_key(address: &str, token: &str, key: &str, key_type: &str) {
     assert!(response.status().is_success(), "{key_type}: {response:?}");
 }
 
+/// A POST to the OpenBao API; `204 No Content` is `Value::Null`, anything else is parsed JSON.
+fn post(address: &str, token: &str, path: &str, body: serde_json::Value) -> serde_json::Value {
+    let response = reqwest::blocking::Client::new()
+        .post(format!("{address}/v1/{path}"))
+        .header("X-Vault-Token", token)
+        .json(&body)
+        .send()
+        .unwrap();
+    let status = response.status();
+    let text = response.text().unwrap_or_default();
+    assert!(status.is_success(), "POST {path}: {status} {text}");
+    if text.trim().is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_str(&text).unwrap()
+    }
+}
+
+fn get(address: &str, token: &str, path: &str) -> serde_json::Value {
+    let response = reqwest::blocking::Client::new()
+        .get(format!("{address}/v1/{path}"))
+        .header("X-Vault-Token", token)
+        .send()
+        .unwrap();
+    let status = response.status();
+    let text = response.text().unwrap_or_default();
+    assert!(status.is_success(), "GET {path}: {status} {text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+/// A policy from HCL under a fresh name, and a token carrying only it.
+fn scoped_token(address: &str, root: &str, policy: &str) -> String {
+    let name = unique("signer-policy");
+    post(
+        address,
+        root,
+        &format!("sys/policies/acl/{name}"),
+        json!({ "policy": policy }),
+    );
+    let answer = post(
+        address,
+        root,
+        "auth/token/create",
+        json!({ "policies": [name], "ttl": "15m", "no_parent": true }),
+    );
+    answer["auth"]["client_token"].as_str().unwrap().to_owned()
+}
+
+/// The documented policy with one path line removed: the token then lacks exactly that capability.
+fn policy_without(key: &str, needle: &str) -> String {
+    let policy = openbao::signer_policy_hcl(key);
+    let mut kept: Vec<&str> = policy.lines().filter(|line| !line.contains(needle)).collect();
+    kept.push("");
+    kept.join("\n")
+}
+
 /// Captures every tracing line the code under test writes, so the test can grep it.
 #[derive(Clone)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -145,10 +202,19 @@ fn a_record_signed_through_transit_verifies_with_the_existing_verifier() {
     let Some((address, token)) = dev("a_record_signed_through_transit_verifies") else {
         return;
     };
-    let endpoint = endpoint(&address, &unique("positive"));
+    let key = unique("positive");
+    let endpoint = endpoint(&address, &key);
     let created = openbao::create_transit_key(&endpoint, token.clone()).unwrap();
-    let signer = OpenBaoTransit::connect(endpoint, token).unwrap();
+    let signer = OpenBaoTransit::connect(endpoint, token.clone()).unwrap();
     assert_eq!(signer.signing_key_id(), created.signing_key_id);
+
+    // The key properties keygen promises, read back from OpenBao itself.
+    let info = get(&address, &token, &format!("transit/keys/{key}"));
+    let data = &info["data"];
+    assert_eq!(data["type"], "mldsa-87", "{data}");
+    assert_eq!(data["exportable"], false, "{data}");
+    assert_eq!(data["allow_plaintext_backup"], false, "{data}");
+    assert_eq!(data["deletion_allowed"], false, "{data}");
 
     let (signed, line) = record::sign_line(&signer, &sample_event()).unwrap();
     assert_eq!(signed.signing_key_id, signer.signing_key_id());
@@ -157,6 +223,24 @@ fn a_record_signed_through_transit_verifies_with_the_existing_verifier() {
     let report = trusted.verify_stream(std::io::Cursor::new(format!("{line}\n").as_bytes()));
     assert!(report.is_clean(), "{report}");
     assert_eq!(report.lines_verified, 1);
+}
+
+#[test]
+fn each_backend_reports_the_key_id_of_its_own_public_key() {
+    // The same public key cannot be put on both sides: OpenBao 2.7.3 has no transit key import route
+    // (measured 404). The id is one function, so the closest check is that each backend's id is
+    // `key_id_for` of the public key it reports - and both go through that same function.
+    let seed = Signer::from_seed_hex(&format!("{}09", "cd".repeat(31))).unwrap();
+    assert_eq!(seed.signing_key_id(), key_id_for(&seed.public_key()));
+
+    let Some((address, token)) = dev("each_backend_reports_the_key_id") else {
+        return;
+    };
+    let endpoint = endpoint(&address, &unique("key-id"));
+    openbao::create_transit_key(&endpoint, token.clone()).unwrap();
+    let transit = OpenBaoTransit::connect(endpoint, token).unwrap();
+    assert_eq!(transit.signing_key_id(), key_id_for(&transit.public_key()));
+    assert_eq!(transit.public_key().len(), openbao::ML_DSA_87_PUBLIC_KEY_BYTES);
 }
 
 #[test]
@@ -279,7 +363,8 @@ fn the_private_key_is_not_exportable_and_appears_in_no_log_line() {
         .with_ansi(false)
         .with_max_level(tracing::Level::TRACE)
         .finish();
-    let signer = OpenBaoTransit::connect(endpoint, token).unwrap();
+    let scoped = scoped_token(&address, &token, &openbao::signer_policy_hcl(&key));
+    let signer = OpenBaoTransit::connect(endpoint, scoped.clone()).unwrap();
     let debug = format!("{signer:?}");
     tracing::subscriber::with_default(subscriber, || {
         let _ = record::sign_line(&signer, &sample_event()).unwrap();
@@ -292,6 +377,10 @@ fn the_private_key_is_not_exportable_and_appears_in_no_log_line() {
             "no private key label: {haystack}"
         );
         assert!(!haystack.contains("BEGIN"), "no PEM block: {haystack}");
+        assert!(
+            !haystack.contains(&scoped),
+            "the token value never reaches a log or Debug: {haystack}"
+        );
     }
     assert!(debug.contains(&created.signing_key_id), "{debug}");
 }
@@ -320,6 +409,154 @@ fn the_engine_signs_and_applies_a_policy_record_through_transit() {
     let stream = std::fs::read(fx.evidence_file()).unwrap();
     let report = trusted.verify_stream(std::io::Cursor::new(stream));
     assert!(report.is_clean(), "{report}");
+}
+
+#[test]
+fn the_documented_signer_policy_runs_keygen_export_and_sign() {
+    let Some((address, root)) = dev("the_documented_signer_policy") else {
+        return;
+    };
+    let key = unique("documented-policy");
+    let endpoint = endpoint(&address, &key);
+    // The policy docs/policy.md ships, and nothing else: create/read/update the key (create once,
+    // update for config), update config, read the public half, update sign.
+    let scoped = scoped_token(&address, &root, &openbao::signer_policy_hcl(&key));
+    let created = openbao::create_transit_key(&endpoint, scoped.clone()).unwrap();
+    let signer = OpenBaoTransit::connect(endpoint.clone(), scoped).unwrap();
+    assert_eq!(signer.signing_key_id(), created.signing_key_id);
+    let (_, line) = record::sign_line(&signer, &sample_event()).unwrap();
+    let trusted = verifier_for(signer.signing_key_id(), &signer.public_key());
+    let report = trusted.verify_stream(std::io::Cursor::new(format!("{line}\n").as_bytes()));
+    assert!(report.is_clean(), "{report}");
+
+    // One path missing is refused by name at the call that needs it.
+    let no_config = scoped_token(&address, &root, &policy_without(&key, "/config"));
+    let error = openbao::create_transit_key(&endpoint, no_config).unwrap_err();
+    assert!(
+        matches!(error, openbao::OpenBaoError::Http { status: 403, .. }),
+        "{error}"
+    );
+
+    let no_sign = scoped_token(&address, &root, &policy_without(&key, "transit/sign/"));
+    let signer = OpenBaoTransit::connect(endpoint, no_sign).unwrap();
+    let error = record::sign_line(&signer, &sample_event()).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            caretaker_harness_policy::EngineError::Signing(SignError::OpenBao(openbao::OpenBaoError::Http {
+                status: 403,
+                ..
+            }))
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_failed_transit_sign_writes_a_refusal_receipt_not_a_signed_one() {
+    let Some((address, root)) = dev("a_failed_transit_sign_writes_a_refusal") else {
+        return;
+    };
+    let key = unique("denied-sign");
+    let endpoint = endpoint(&address, &key);
+    openbao::create_transit_key(&endpoint, root.clone()).unwrap();
+    let scoped = scoped_token(&address, &root, &policy_without(&key, "transit/sign/"));
+    let signer = OpenBaoTransit::connect(endpoint, scoped.clone()).unwrap();
+
+    let mut fx = Fixture::new();
+    fx.pr_merge(1);
+    let receipt = caretaker_harness_policy::sign(&fx.paths, &fx.actor, &signer, &fx.forge_head()).unwrap();
+    assert_eq!(receipt.outcome, ReceiptOutcome::Refused, "{receipt:?}");
+    assert_eq!(receipt.reason, "signing-failed");
+    assert!(receipt.refused());
+    assert!(receipt.record.is_none(), "no record is written: {receipt:?}");
+    assert!(receipt.signing_key_id.is_none(), "{receipt:?}");
+    let detail = receipt
+        .steps
+        .iter()
+        .find(|step| step.stage == "record")
+        .map(|step| step.detail.clone())
+        .unwrap();
+    assert!(detail.contains("openbao-http-403"), "{detail}");
+    let text = serde_json::to_string(&receipt).unwrap();
+    assert!(!text.contains(&address), "no OpenBao URL in the receipt: {text}");
+    assert!(!text.contains(&scoped), "no token in the receipt: {text}");
+    assert_eq!(
+        std::fs::read_to_string(fx.evidence_file()).unwrap_or_default(),
+        ""
+    );
+
+    // Apply refuses too, and records nothing, when it cannot sign its own refusal record.
+    let applied =
+        caretaker_harness_policy::apply(&fx.paths, &fx.actor, &signer, &fx.trusted, &fx.forge_head())
+            .unwrap();
+    assert_eq!(applied.outcome, ReceiptOutcome::Refused, "{applied:?}");
+    assert_eq!(applied.reason, "signing-failed");
+}
+
+/// The seed backend as an observable double: if the OpenBao path ever fell back to it, its count
+/// would move. It does not, and the OpenBao errors are typed.
+struct SeedDouble {
+    calls: Arc<AtomicUsize>,
+    inner: Signer,
+}
+
+impl SeedDouble {
+    fn new() -> Self {
+        Self {
+            calls: Arc::new(AtomicUsize::new(0)),
+            inner: Signer::from_seed_hex(&format!("{}0a", "ef".repeat(31))).unwrap(),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl RecordSigner for SeedDouble {
+    fn sign(&self, event: &EvidenceEvent) -> Result<caretaker_evidence::SignedEvidence, SignError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self.inner.sign(event))
+    }
+
+    fn signing_key_id(&self) -> &str {
+        self.inner.signing_key_id()
+    }
+
+    fn public_key(&self) -> Vec<u8> {
+        self.inner.public_key()
+    }
+}
+
+#[test]
+fn an_unreachable_or_token_less_openbao_is_typed_and_never_consults_the_seed_double() {
+    let seed = SeedDouble::new();
+    // The control: the double is observable when it is the signer.
+    record::sign_line(&seed, &sample_event()).unwrap();
+    assert_eq!(seed.calls(), 1);
+
+    let error = OpenBaoTransit::connect(
+        endpoint("https://bao.example:8200", &unique("no-token")),
+        String::new(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, openbao::OpenBaoError::NoToken), "{error}");
+
+    let error = OpenBaoTransit::connect(
+        endpoint("http://localhost:1", &unique("unreachable")),
+        "a-token".to_owned(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, openbao::OpenBaoError::Transport { .. }),
+        "{error}"
+    );
+    assert_eq!(
+        seed.calls(),
+        1,
+        "the seed double is not consulted by a failed OpenBao path"
+    );
 }
 
 /// A signed record with an empty signature is what a failed transit call must leave: prove the
