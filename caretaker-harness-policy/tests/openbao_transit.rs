@@ -34,7 +34,10 @@ fn dev(test: &str) -> Option<(String, String)> {
     let address = std::env::var(openbao::ADDR_ENV).ok().filter(|a| !a.is_empty());
     let token = std::env::var(openbao::TOKEN_ENV).ok().filter(|t| !t.is_empty());
     match (address, token) {
-        (Some(address), Some(token)) => Some((address, token)),
+        (Some(address), Some(token)) => {
+            ensure_transit(&address, &token);
+            Some((address, token))
+        }
         _ => {
             eprintln!(
                 "openbao_transit::{test}: skipped - set {} and {} to a `bao server -dev` (needs the OpenBao container)",
@@ -43,6 +46,20 @@ fn dev(test: &str) -> Option<(String, String)> {
             );
             None
         }
+    }
+}
+
+/// A fresh `bao server -dev` has no transit engine: mount it (a second mount is the same answer).
+fn ensure_transit(address: &str, token: &str) {
+    let response = reqwest::blocking::Client::new()
+        .post(format!("{address}/v1/sys/mounts/transit"))
+        .header("X-Vault-Token", token)
+        .json(&json!({ "type": "transit" }))
+        .send()
+        .unwrap();
+    if !response.status().is_success() {
+        let body = response.text().unwrap_or_default();
+        assert!(body.contains("already in use"), "mounting transit failed: {body}");
     }
 }
 
