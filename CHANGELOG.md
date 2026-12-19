@@ -1,4 +1,10 @@
 # Changelog
+## [0.6.0] - 2026-12-19
+
+### Features
+
+- **policy:** OpenBao transit signer for ML-DSA policy records; `caretakerctl policy keygen --transit` creates a non-exportable mldsa-87 key and prints its public anchor (Orca item 654) (`de25937`)
+
 ## [0.5.0] - 2026-12-16
 
 ### Features
