@@ -41,14 +41,18 @@ pub mod apply;
 pub mod check;
 pub mod forge;
 pub mod git;
+pub mod openbao;
 pub mod record;
 pub mod review;
+pub mod signing;
 pub mod store;
 pub mod verify;
 
 pub use apply::{apply, load, show, sign, LoadedPolicy, ShowReport};
 pub use check::{CheckReport, Finding};
 pub use forge::{forge_for, GhApi, PullRequestRef, PullRequests, ReviewRef};
+pub use openbao::{OpenBaoTransit, TransitEndpoint, TransitKey};
+pub use signing::RecordSigner;
 pub use store::PolicyPaths;
 pub use verify::{ChainLink, ChainReport, RecordVerdict, Tamper};
 

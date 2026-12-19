@@ -27,7 +27,7 @@ use caretaker_domain::harness_policy::{
     ReviewProof, StepStatus,
 };
 use caretaker_domain::identifier::PolicyReceiptId;
-use caretaker_evidence::{PolicyApplyEvent, SignedEvidence, Signer};
+use caretaker_evidence::{PolicyApplyEvent, SignedEvidence};
 use chrono::Utc;
 use serde::Serialize;
 use tracing::instrument;
@@ -36,6 +36,7 @@ use crate::forge::PullRequests;
 
 use crate::check;
 use crate::record::{self, ChainHeads, RecordSpec};
+use crate::signing::RecordSigner;
 use crate::store::{self, PolicyPaths, StreamLine};
 use crate::verify::{self, ChainReport, RecordVerdict, Tamper};
 use crate::{review, EngineError, TrustedKeys};
@@ -94,7 +95,7 @@ impl<'a> Path<'a> {
     /// Sign the record for how the command ended, append it to the stream, and write the receipt.
     fn finish(
         &mut self,
-        signer: &Signer,
+        signer: &dyn RecordSigner,
         outcome: &str,
         reason: &str,
         detail: &str,
@@ -164,7 +165,7 @@ fn receipt_outcome(outcome: &str) -> ReceiptOutcome {
 fn preamble(
     paths: &PolicyPaths,
     path: &mut Path<'_>,
-    signer: &Signer,
+    signer: &dyn RecordSigner,
     forge: &dyn PullRequests,
 ) -> Result<Result<Established, PolicyReceipt>, EngineError> {
     let bytes = store::read_artefact(paths)?;
@@ -282,7 +283,7 @@ fn preamble(
 pub fn sign(
     paths: &PolicyPaths,
     actor: &PolicyActor,
-    signer: &Signer,
+    signer: &dyn RecordSigner,
     forge: &dyn PullRequests,
 ) -> Result<PolicyReceipt, EngineError> {
     let repository = review::origin(&paths.repo)?.unwrap_or_else(|| DASH.to_owned());
@@ -328,7 +329,7 @@ fn last_signed<'a>(
 pub fn apply(
     paths: &PolicyPaths,
     actor: &PolicyActor,
-    signer: &Signer,
+    signer: &dyn RecordSigner,
     trusted: &TrustedKeys,
     forge: &dyn PullRequests,
 ) -> Result<PolicyReceipt, EngineError> {

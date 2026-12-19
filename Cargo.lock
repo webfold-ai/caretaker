@@ -1576,17 +1576,20 @@ dependencies = [
 name = "caretaker-harness-policy"
 version = "0.5.0"
 dependencies = [
+ "base64 0.22.1",
  "caretaker-domain",
  "caretaker-evidence",
  "chrono",
  "fancy-regex",
  "hex",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 1.0.69",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -6678,6 +6681,7 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "http",
