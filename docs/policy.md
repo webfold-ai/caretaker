@@ -85,8 +85,8 @@ A change to the policy is a pull request to this file. Nothing else changes it.
 
 ```sh
 caretakerctl policy check  --repo .                                   # the pull-request stage; exit 1 on a finding
-caretakerctl policy sign   --repo . --principal service:policy-evaluator --signing-key-file ~/.config/caretaker/policy-signing.key
-caretakerctl policy apply  --repo . --principal service:policy-evaluator --signing-key-file ~/.config/caretaker/policy-signing.key --keys-dir ~/.config/caretaker/keys
+caretakerctl policy sign   --repo . --principal service:policy-evaluator --signing-key transit:https://bao.example:8200/v1/transit/keys/harness-policy
+caretakerctl policy apply  --repo . --principal service:policy-evaluator --signing-key transit:https://bao.example:8200/v1/transit/keys/harness-policy --keys-dir ~/.config/caretaker/keys
 caretakerctl policy show   --repo . --receipt polrec_01J… --keys-dir ~/.config/caretaker/keys
 caretakerctl policy load   --repo . --digest sha256:… --keys-dir ~/.config/caretaker/keys
 ```
@@ -159,55 +159,87 @@ included).
 
 ### The signing key
 
-The scheme is **ML-DSA-87** (FIPS 204, the CNSA 2.0 signature profile), through aws-lc-rs, caretaker's one crypto
-backend. Ed25519 and RSA are not accepted for a new signing key (owner decisions e8287, e16755), and a record
-that names another algorithm is refused **by name** (`algorithm-not-allowed`): there is no silent downgrade, so
-an `ed25519:` record from before does not verify as ML-DSA.
+The scheme is **ML-DSA-87** (FIPS 204, the CNSA 2.0 signature profile). Ed25519 and RSA are not accepted
+for a new signing key (owner decisions e8287, e16755), and a record that names another algorithm is
+refused **by name** (`algorithm-not-allowed`): there is no silent downgrade, so an `ed25519:` record from
+before does not verify as ML-DSA.
 
-`caretakerctl policy keygen --private-key-file F [--public-key-file F.pub]` generates the key pair once, on a
-host the operator controls. The **private key** is the 32-byte FIPS 204 seed as 64 hex characters, written only
-to `F` with mode 0400 (owner only); it is never printed, never logged, and refused inside a git working tree or
-over an existing file. The **public key** is printed and written to `F.pub`.
+**Two backends, one record.** The signed message is unchanged (the algorithm, the signing key id and the
+event); only where the private key lives and how the signature is produced differs.
 
-`policy sign` and `policy apply` require `--signing-key-file` (or `CARETAKERS_BUMP_SIGNING_KEY_FILE`): the seed
-file, mode 0400 or 0600, refused by name otherwise. There is **no throwaway fallback**: a policy record is
-signed by a stable key or not at all (the bump lane's ephemeral default does not apply here). Pass `--keys-dir D`
-to `apply`, `show` and `load`: a record under a key the directory does not hold is `unknown-signing-key`.
+| backend | key lives | configured by | for |
+|---|---|---|---|
+| OpenBao transit | in OpenBao; the process holds a token | `--signing-key transit:<address>/v1/transit/keys/<key-name>` | production |
+| seed file | in the process, from a 32-byte seed | `--signing-key-file F` (or `CARETAKERS_BUMP_SIGNING_KEY_FILE`) | tests, air-gapped hosts |
 
-**The public key's format** (what the T7 anchor holds, root-owned): the raw ML-DSA-87 public key bytes the API
-exports, **2592 bytes**, in a PEM whose body is that raw key base64-encoded and whose label is
-`ML-DSA-87 PUBLIC KEY`. The file's stem is the key id, `ml-dsa-87:<first 8 bytes of BLAKE3(public key), hex>`: the
-algorithm id and a digest of the key, so an anchor can recompute it from the bytes it holds. A PEM body of any
-other length is refused. `caretakerctl evidence pubkey --signing-key-file F --keys-dir D` writes it as
-`D/<key id>.pem`, the form `evidence verify` and the anchor trust.
+**OpenBao transit is the production route** (the owner's ruling, 19 Dec, e17187): the policy signing key
+belongs in our OpenBao instance, not in a seed file on a host. The backend posts the canonical bytes -
+the same `{algorithm, signing_key_id, event}` JSON the seed signer signs - to `transit/sign/<key-name>`
+with `prehashed=false`, the pure ML-DSA form OpenBao supports, and hex-encodes the returned signature.
+The key id is computed once at startup from `transit/export/public-key/<key-name>` (the public half
+exports even when the key is not exportable), so the record's `signing_key_id` is
+`key_id_for(public_key)` exactly as before, and `Verifier` is untouched: it never learns which backend
+signed. A key of another type is refused by name at startup (`mldsa-65` is not `mldsa-87`).
+
+The address comes from the spec (`transit:<address>/...`) or `OPENBAO_ADDR` (`transit:<key-name>`).
+The token comes from `OPENBAO_TOKEN_FILE` - an owner-only file, mode 0400/0600, checked before it is read,
+the same rule as a seed - or from `OPENBAO_TOKEN`. It is never printed, logged or carried in an error.
+There is **no fallback to a seed**: a call that cannot reach OpenBao is a typed error, and the command
+writes a `refused` receipt (`signing-failed`, the error class in its record step - never a token or a URL)
+instead of a `Signed` one. Nothing unsigned is appended to the stream.
+
+The seed-file backend stays for tests and air-gapped hosts: `policy sign` and `policy apply` with
+`--signing-key-file` read the 64-hex-character seed, mode 0400 or 0600, refused by name otherwise. There is
+**no throwaway fallback** on either backend: a policy record is signed by a stable key or not at all (the
+bump lane's ephemeral default does not apply here). Pass `--keys-dir D` to `apply`, `show` and `load`: a
+record under a key the directory does not hold is `unknown-signing-key`.
+
+**The public key's format** (what the T7 anchor holds, root-owned): the raw ML-DSA-87 public key bytes the
+API exports, **2592 bytes**, in a PEM whose body is that raw key base64-encoded and whose label is
+`ML-DSA-87 PUBLIC KEY`. The file's stem is the key id, `ml-dsa-87:<first 8 bytes of BLAKE3(public key), hex>`:
+the algorithm id and a digest of the key, so an anchor can recompute it from the bytes it holds. A PEM body
+of any other length is refused. `caretakerctl evidence pubkey --signing-key-file F --keys-dir D` writes a
+seed's public half as `D/<key id>.pem`; `caretakerctl policy keygen --transit ... --public-key-file F`
+writes the transit key's, the form `evidence verify` and the anchor trust.
 
 #### The one-time owner commands
 
-Run once, by the owner, on a host he controls - **never on an agent-readable host**:
+Run once, by the owner. The private key is created in OpenBao and never exists on any host an agent can
+read; only the token and the public anchor are placed.
 
 ```sh
-# 1. the key pair (the seed is 0400, never printed, and refused inside a git working tree)
-install -d -m 0700 "$HOME/policy-keys"
-caretakerctl policy keygen --private-key-file "$HOME/policy-keys/harness-policy.seed" \
-    --public-key-file "$HOME/policy-keys/harness-policy.pub"
+# 1. the OpenBao policy and a token scoped to this one key (OpenBao's admin token is the owner's)
+bao policy write harness-policy-signer - <<'HCL'
+path "transit/sign/harness-policy"              { capabilities = ["update"] }
+path "transit/keys/harness-policy"              { capabilities = ["create", "read", "update"] }
+path "transit/keys/harness-policy/config"       { capabilities = ["update"] }
+path "transit/export/public-key/harness-policy" { capabilities = ["read"] }
+HCL
+bao token create -policy=harness-policy-signer -ttl=0 -format=json \
+  | jq -r .auth.client_token > "$HOME/policy-keys/harness-policy.token"
+chmod 400 "$HOME/policy-keys/harness-policy.token"
 
-# 2. the public half as the anchor's <key id>.pem (this writes $HOME/policy-keys/anchor/<key id>.pem)
-caretakerctl evidence pubkey --signing-key-file "$HOME/policy-keys/harness-policy.seed" \
-    --keys-dir "$HOME/policy-keys/anchor"
+# 2. the transit key (or `bao write -f transit/keys/harness-policy type=mldsa-87 ...`):
+#    non-exportable, no plaintext backup, no deletion. It prints the key id and the PUBLIC key.
+export OPENBAO_ADDR=https://bao.example:8200 OPENBAO_TOKEN_FILE="$HOME/policy-keys/harness-policy.token"
+caretakerctl policy keygen --transit "$OPENBAO_ADDR/v1/transit/keys/harness-policy" \
+    --public-key-file "$HOME/policy-keys/harness-policy.pub"
 
 # 3. on the host the hook runs on, as root: the anchor directory and the PUBLIC key, root-owned 0644
 install -d -o root -g root -m 0755 /etc/telos-policy/keys
-install -o root -g root -m 0644 "$HOME/policy-keys/anchor/"*.pem /etc/telos-policy/keys/
+install -o root -g root -m 0644 "$HOME/policy-keys/harness-policy.pub" \
+    "/etc/telos-policy/keys/<the key id keygen printed>.pem"
 ```
 
-The **private seed never leaves the owner's host**: it is not copied to the hook's host, not into the anchor, not
-into a repository, and not onto any host an agent can read. Only the public key is placed; the anchor is the one
-place the hook's reader takes a trusted key from, and no environment variable selects it.
+The equivalent key creation by hand is `bao write -f transit/keys/harness-policy type=mldsa-87
+exportable=false allow_plaintext_backup=false` followed by `bao write transit/keys/harness-policy/config
+deletion_allowed=false`; `keygen` does both. Wiring the staging OpenBao instance (its unseal and admin
+token are the owner's) and rotating to a second key version are separate tasks.
 
 **The retired Ed25519 path.** An anchor or record from before this change names `ed25519:`. It is refused **by
 name**, never checked as something else (`algorithm-not-allowed`, or `key-id-mismatch` when the anchor's file name
 is not its key's id). There is no downgrade and no automatic migration: remove the `ed25519:` key from the anchor,
-place the ML-DSA-87 key above, and re-sign and re-apply the policy with the new seed. There is no Ed25519 seed
+place the ML-DSA-87 key above, and re-sign and re-apply the policy with the new key (a seed file, or the transit key). There is no Ed25519 seed
 path any more: a signing seed is 32 bytes, and `caretakerctl evidence pubkey` - like `policy keygen` and every
 `Signer::from_seed_hex` - always derives an ML-DSA-87 key from it, whatever the hex happens to resemble. Its output
 is therefore the 2,592-byte ML-DSA-87 PEM the anchor accepts, never an Ed25519 key.

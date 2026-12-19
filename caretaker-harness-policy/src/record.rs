@@ -1,16 +1,17 @@
 //! The signed policy record: how it is built, signed and digested.
 //!
-//! A record is an [`EvidenceEvent::PolicyApply`] signed by [`Signer::sign`]: the same path every other
-//! evidence line takes, the redaction seam included. The line written to the stream is
+//! A record is an [`EvidenceEvent::PolicyApply`] signed by [`RecordSigner::sign`]: the same path every
+//! other evidence line takes, the redaction seam included. The line written to the stream is
 //! `serde_json::to_string(&SignedEvidence)`, byte for byte what `JsonlFileSink` writes, so
 //! `caretakerctl evidence verify` reads a policy stream too. The record digest is SHA-256 of that line.
 
 use caretaker_domain::digest::Digest;
 use caretaker_domain::harness_policy::{artefact_digest, PolicyActor, ReviewBasis, ReviewProof};
-use caretaker_evidence::{EvidenceEvent, PolicyApplyEvent, SignedEvidence, Signer};
+use caretaker_evidence::{EvidenceEvent, PolicyApplyEvent, SignedEvidence};
 use chrono::Utc;
 use tracing::instrument;
 
+use crate::signing::RecordSigner;
 use crate::{store::StreamLine, EngineError};
 
 /// The two digests a new record links to: the previous applied policy and the previous record line.
@@ -140,8 +141,11 @@ pub fn build_event(spec: &RecordSpec<'_>) -> EvidenceEvent {
 
 /// Sign through the evidence crate's signer (the redaction seam included) and render the stream line.
 #[instrument(skip_all, fields(kind = event.kind_label()))]
-pub fn sign_line(signer: &Signer, event: &EvidenceEvent) -> Result<(SignedEvidence, String), EngineError> {
-    let signed = signer.sign(event);
+pub fn sign_line(
+    signer: &dyn RecordSigner,
+    event: &EvidenceEvent,
+) -> Result<(SignedEvidence, String), EngineError> {
+    let signed = signer.sign(event)?;
     let line = serde_json::to_string(&signed)?;
     Ok((signed, line))
 }
@@ -154,6 +158,7 @@ pub fn line_digest(line: &str) -> Digest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use caretaker_evidence::Signer;
 
     fn signer() -> Signer {
         Signer::from_seed_hex(&format!("{}07", "11".repeat(31))).unwrap()

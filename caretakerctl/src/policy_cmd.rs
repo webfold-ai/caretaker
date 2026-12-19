@@ -14,8 +14,9 @@ use caretaker_domain::harness_policy::{PolicyActor, PolicyReceipt, HARNESS_POLIC
 use caretaker_domain::identifier::PolicyReceiptId;
 use caretaker_evidence::verify::Verifier;
 use caretaker_evidence::Signer;
+use caretaker_harness_policy::openbao::{self, TransitEndpoint};
 use caretaker_harness_policy::record::well_formed_digest;
-use caretaker_harness_policy::{self as engine, EngineError, PolicyPaths, REFUSED_EXIT};
+use caretaker_harness_policy::{self as engine, EngineError, PolicyPaths, RecordSigner, REFUSED_EXIT};
 use clap::{Args, Subcommand};
 
 /// The environment variable both bump CLIs read for the signing key file; the policy commands read it too.
@@ -43,8 +44,12 @@ pub struct SignerArgs {
     /// Who the record names: `service:<principal>` or `human_<handle>`. The signature is the proof; this is the name.
     #[arg(long, env = PRINCIPAL_ENV)]
     pub principal: Option<String>,
-    /// File holding the stable signing seed (64 hex characters, mode 0400 or 0600). A policy record is never
-    /// signed by a throwaway key.
+    /// The signing key in OpenBao transit (the production route): `transit:<address>/v1/transit/keys/<key-name>`,
+    /// or `transit:<key-name>` with OPENBAO_ADDR. The token comes from OPENBAO_TOKEN_FILE (0400) or OPENBAO_TOKEN.
+    #[arg(long, env = "CARETAKER_POLICY_SIGNING_KEY")]
+    pub signing_key: Option<String>,
+    /// File holding the stable signing seed (64 hex characters, mode 0400 or 0600): the air-gapped and test
+    /// backend. A policy record is never signed by a throwaway key.
     #[arg(long, env = SIGNING_KEY_ENV)]
     pub signing_key_file: Option<PathBuf>,
 }
@@ -100,16 +105,23 @@ pub enum HarnessPolicyCmd {
         #[command(flatten)]
         keys: KeysArgs,
     },
-    /// Generate the ML-DSA-87 signing key. The PRIVATE key (the 32-byte FIPS 204 seed) is written ONLY to
-    /// `--private-key-file`, mode 0400, owner only: never printed, never logged, never inside a repository.
-    /// The PUBLIC key (raw bytes, PEM) is printed and written for the anchor.
+    /// Generate the ML-DSA-87 signing key, in OpenBao transit (`--transit`, production) or as a seed file
+    /// (`--private-key-file`, air-gapped and tests). Transit keeps the private key inside OpenBao: only the
+    /// key id and the PUBLIC half are printed, for the anchor.
     Keygen {
-        /// Where the private seed goes. Refused if it exists, or if it is inside a git working tree.
+        /// Where the private seed goes (the seed backend). Refused if it exists, or if it is inside a git
+        /// working tree. Exactly one of this and `--transit` is required.
         #[arg(long)]
-        private_key_file: PathBuf,
-        /// Where the public key goes (default: `<private-key-file>.pub`).
+        private_key_file: Option<PathBuf>,
+        /// Where the public key goes (default: `<private-key-file>.pub`; with `--transit`, printed only
+        /// unless this is given).
         #[arg(long)]
         public_key_file: Option<PathBuf>,
+        /// Create the key in OpenBao transit: `transit:<address>/v1/transit/keys/<key-name>`, or
+        /// `transit:<key-name>` with OPENBAO_ADDR. The token comes from OPENBAO_TOKEN_FILE (0400) or
+        /// OPENBAO_TOKEN.
+        #[arg(long, value_name = "ADDRESS/KEY-NAME")]
+        transit: Option<String>,
     },
     /// The read API: the parsed document in force under a content digest, printed as JSON. What the deployed
     /// hook calls. Refuses (exit 2) a digest nothing is in force under, an unsigned or untrusted record, a
@@ -164,7 +176,7 @@ fn write_private_seed(path: &Path, seed_hex: &str) -> Result<()> {
 
 struct NamedSigner {
     actor: PolicyActor,
-    signer: Signer,
+    signer: Box<dyn RecordSigner>,
 }
 
 fn paths(artefact: ArtefactArgs) -> PolicyPaths {
@@ -182,11 +194,22 @@ fn load_signer(args: &SignerArgs) -> Result<NamedSigner> {
     let actor: PolicyActor = principal.parse().map_err(|_| {
         anyhow::anyhow!("--principal must be `service:<principal>` or `human_<handle>`, got {principal:?}")
     })?;
-    let Some(file) = &args.signing_key_file else {
-        bail!("--signing-key-file is required (or set {SIGNING_KEY_ENV}): a policy record is signed by a stable key, never a throwaway one");
+    let signer: Box<dyn RecordSigner> = match (&args.signing_key, &args.signing_key_file) {
+        (Some(spec), None) => Box::new(
+            openbao::OpenBaoTransit::connect_from_env(spec)
+                .map_err(|e| anyhow::anyhow!("--signing-key {spec}: {e}"))?,
+        ),
+        (None, Some(file)) => Box::new(
+            Signer::from_seed_file(file)
+                .map_err(|e| anyhow::anyhow!("--signing-key-file {}: {e}", file.display()))?,
+        ),
+        (Some(_), Some(_)) => bail!(
+            "--signing-key and --signing-key-file are exclusive: one key signs a record, and the transit key never has a seed beside it"
+        ),
+        (None, None) => bail!(
+            "--signing-key <transit:...> or --signing-key-file <path> is required: a policy record is signed by a stable key, never a throwaway one"
+        ),
     };
-    let signer = Signer::from_seed_file(file)
-        .map_err(|e| anyhow::anyhow!("--signing-key-file {}: {e}", file.display()))?;
     Ok(NamedSigner { actor, signer })
 }
 
@@ -241,7 +264,40 @@ fn harness(cmd: HarnessPolicyCmd) -> Result<()> {
         HarnessPolicyCmd::Keygen {
             private_key_file,
             public_key_file,
+            transit,
         } => {
+            if let Some(spec) = transit {
+                if private_key_file.is_some() {
+                    bail!(
+                        "--transit and --private-key-file are exclusive: in transit the private key stays inside OpenBao and no seed is written"
+                    );
+                }
+                // `--transit` takes the address form the docs show; the `transit:` prefix is the
+                // signer's own spelling and is accepted here too.
+                let spec = if spec.starts_with("transit:") {
+                    spec
+                } else {
+                    format!("transit:{spec}")
+                };
+                let endpoint = TransitEndpoint::parse(&spec, openbao::address_from_env().as_deref())?;
+                let token = openbao::token_from_env()?;
+                let key = openbao::create_transit_key(&endpoint, token)?;
+                let pem = key.public_key_pem();
+                if let Some(path) = public_key_file {
+                    std::fs::write(&path, &pem).with_context(|| format!("writing {}", path.display()))?;
+                    eprintln!("key id: {} (public key {})", key.signing_key_id, path.display());
+                } else {
+                    eprintln!(
+                        "key id: {} (public key on stdout; transit {}/{} has no exportable private half)",
+                        key.signing_key_id, key.address, key.key_name
+                    );
+                    print!("{}", String::from_utf8_lossy(&pem));
+                }
+                return Ok(());
+            }
+            let Some(private_key_file) = private_key_file else {
+                bail!("--private-key-file (the seed backend) or --transit (OpenBao) is required");
+            };
             let (signer, seed_hex) = Signer::generate_with_seed()?;
             write_private_seed(&private_key_file, &seed_hex)?;
             let public_path = public_key_file.unwrap_or_else(|| {
@@ -268,7 +324,12 @@ fn harness(cmd: HarnessPolicyCmd) -> Result<()> {
             let paths = paths(artefact);
             let named = load_signer(&signer)?;
             let forge = engine::forge_for(&paths.repo);
-            finish(engine::sign(&paths, &named.actor, &named.signer, forge.as_ref())?)
+            finish(engine::sign(
+                &paths,
+                &named.actor,
+                named.signer.as_ref(),
+                forge.as_ref(),
+            )?)
         }
         HarnessPolicyCmd::Apply {
             artefact,
@@ -282,7 +343,7 @@ fn harness(cmd: HarnessPolicyCmd) -> Result<()> {
             finish(engine::apply(
                 &paths,
                 &named.actor,
-                &named.signer,
+                named.signer.as_ref(),
                 &trusted,
                 forge.as_ref(),
             )?)
@@ -386,13 +447,23 @@ mod tests {
     fn a_missing_key_or_keys_dir_is_an_argument_error_before_anything_is_read() {
         let e = load_signer(&SignerArgs {
             principal: Some("service:policy-evaluator".to_owned()),
+            signing_key: None,
             signing_key_file: None,
         })
         .err()
         .unwrap();
-        assert!(e.to_string().contains("--signing-key-file"), "{e}");
+        assert!(e.to_string().contains("--signing-key"), "{e}");
+        let e = load_signer(&SignerArgs {
+            principal: Some("service:policy-evaluator".to_owned()),
+            signing_key: Some("transit:harness-policy".to_owned()),
+            signing_key_file: Some(PathBuf::from("x")),
+        })
+        .err()
+        .unwrap();
+        assert!(e.to_string().contains("exclusive"), "{e}");
         let e = load_signer(&SignerArgs {
             principal: None,
+            signing_key: None,
             signing_key_file: Some(PathBuf::from("x")),
         })
         .err()

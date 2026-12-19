@@ -515,9 +515,13 @@ fn safe_fallback() -> EvidenceEvent {
 }
 
 impl SignedEvidence {
-    /// Helper for signing: the algorithm id, the key id and the event body, so all three are
-    /// inside the signature (the signature field itself is not).
-    fn message_for_signing(&self) -> Result<Vec<u8>, serde_json::Error> {
+    /// The bytes a signature covers: the algorithm id, the key id and the event body, so all
+    /// three are inside the signature (the signature field itself is not).
+    ///
+    /// Public because a signer whose private key lives outside this process (the OpenBao transit
+    /// backend in `caretaker-harness-policy`) must send exactly these bytes to the signing service
+    /// and nothing it built itself: one canonical form, one signer, one verifier.
+    pub fn message_for_signing(&self) -> Result<Vec<u8>, serde_json::Error> {
         serde_json::to_vec(&SignedMessage {
             algorithm: SIGNING_ALGORITHM,
             signing_key_id: &self.signing_key_id,
