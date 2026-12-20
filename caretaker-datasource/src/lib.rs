@@ -36,7 +36,7 @@ pub use cratesio::CratesIoDatasource;
 pub use gitref::GitRefDatasource;
 pub use private::PrivateCargoDatasource;
 pub use rustsec::RustSecDatasource;
-pub use vex::{Purl, VexDocument, VexStatement, VexStatus, VexStore};
+pub use vex::{Purl, VexDocument, VexFeed, VexStatement, VexStatus, VexStore, VexTrust};
 
 #[derive(Debug, Error)]
 pub enum DatasourceError {

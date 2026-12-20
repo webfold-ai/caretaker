@@ -1,12 +1,14 @@
 //! The dependency-advisory gate: a VEX statement flips a verdict only for its exact product,
 //! red first and green only where the statement clears the advisory.
 
+use caretaker_datasource::vex::{VexDocument, VexStore, VexTrust};
 use caretaker_domain::{
     digest::Digest,
     evaluation::EvaluationSubject,
     evidence::{Evidence, EvidenceStatus},
     identifier::{GitSha, PatchId, RepositoryId},
 };
+use caretaker_verification::gates::advisory::{decide, AdvisoryFinding};
 use caretaker_verification::{ProfileCommand, VerificationProfile, Verifier};
 
 fn subject() -> EvaluationSubject {
@@ -95,6 +97,7 @@ async fn run(statements: &[(&str, &str, &str)], findings: &[Finding<'_>]) -> Vec
         commands: vec![ProfileCommand::DependencyAdvisories {
             advisories: Some(report.to_string_lossy().into_owned()),
             vexhub: Some(vexhub.to_string_lossy().into_owned()),
+            feeds: vec!["https://vex.example".to_owned()],
         }],
     };
     Verifier::default()
@@ -211,6 +214,7 @@ async fn a_missing_or_malformed_input_is_a_failure_not_a_pass() {
         commands: vec![ProfileCommand::DependencyAdvisories {
             advisories: Some(dir.path().join("absent.json").to_string_lossy().into_owned()),
             vexhub: Some(dir.path().join(".vex").to_string_lossy().into_owned()),
+            feeds: vec!["https://vex.example".to_owned()],
         }],
     };
     let rows = Verifier::default()
@@ -228,6 +232,7 @@ async fn a_missing_or_malformed_input_is_a_failure_not_a_pass() {
         commands: vec![ProfileCommand::DependencyAdvisories {
             advisories: Some(dir.path().join("bad.json").to_string_lossy().into_owned()),
             vexhub: Some(dir.path().join(".vex").to_string_lossy().into_owned()),
+            feeds: vec!["https://vex.example".to_owned()],
         }],
     };
     let rows = Verifier::default()
@@ -238,11 +243,16 @@ async fn a_missing_or_malformed_input_is_a_failure_not_a_pass() {
 }
 
 #[tokio::test]
-async fn no_advisories_is_vacuous() {
+async fn no_advisories_is_skipped_never_a_pass_by_absence() {
     let rows = run(&[], &[]).await;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].status, EvidenceStatus::Passed);
-    assert!(rows[0].summary.contains("VACUOUS"), "{}", rows[0].summary);
+    assert_eq!(rows[0].status, EvidenceStatus::Skipped);
+    assert!(!rows[0].status.counts_as_passed());
+    assert!(rows[0].summary.contains("SKIPPED"), "{}", rows[0].summary);
+
+    // A feed with statements but no advisory to judge is still a skip.
+    let rows = run(&[(CVE, PRODUCT, "not_affected")], &[]).await;
+    assert_eq!(rows[0].status, EvidenceStatus::Skipped);
 }
 
 #[tokio::test]
@@ -251,6 +261,11 @@ async fn a_malformed_vex_document_fails_the_gate() {
     let vexhub = dir.path().join(".vex");
     std::fs::create_dir_all(&vexhub).unwrap();
     std::fs::write(vexhub.join("broken.json"), "{ not vex }").unwrap();
+    std::fs::write(
+        vexhub.join("index.json"),
+        r#"{"documents":[{"file":"broken.json","source_url":"https://vex.example/broken.json"}]}"#,
+    )
+    .unwrap();
     let report = dir.path().join("advisories.json");
     std::fs::write(
         &report,
@@ -263,6 +278,7 @@ async fn a_malformed_vex_document_fails_the_gate() {
         commands: vec![ProfileCommand::DependencyAdvisories {
             advisories: Some(report.to_string_lossy().into_owned()),
             vexhub: Some(vexhub.to_string_lossy().into_owned()),
+            feeds: vec!["https://vex.example".to_owned()],
         }],
     };
     let rows = Verifier::default()
@@ -286,7 +302,15 @@ async fn the_execute_path_folds_the_rows() {
     std::fs::create_dir_all(&vexhub).unwrap();
     std::fs::write(
         vexhub.join("a.json"),
-        openvex("https://vex.example/a.json", &[(CVE, PRODUCT, "not_affected")]),
+        openvex(
+            "https://vex.example/statements/a",
+            &[(CVE, PRODUCT, "not_affected")],
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        vexhub.join("index.json"),
+        r#"{"documents":[{"file":"a.json","source_url":"https://vex.example/a.json"}]}"#,
     )
     .unwrap();
     let report = dir.path().join("advisories.json");
@@ -298,6 +322,7 @@ async fn the_execute_path_folds_the_rows() {
     let driver = DependencyAdvisoryDriver::new(
         Some(report.to_string_lossy().into_owned()),
         Some(vexhub.to_string_lossy().into_owned()),
+        vec!["https://vex.example".to_owned()],
     );
     let row = driver
         .execute(&subject(), &CargoRunner::new(Default::default()), dir.path())
@@ -307,11 +332,105 @@ async fn the_execute_path_folds_the_rows() {
     assert!(row.summary.contains("1 cleared, 0 standing"), "{}", row.summary);
 }
 
+#[tokio::test]
+async fn an_untrusted_origin_never_clears_an_advisory_at_decision_time() {
+    // Defence in depth: a store built by hand (bypassing the loader's trust check) still
+    // cannot clear an advisory - `decide` checks the statement's origin again.
+    let mut store = VexStore::new();
+    let raw = openvex(
+        "https://foreign.example/statements/1",
+        &[(CVE, PRODUCT, "not_affected")],
+    );
+    store.add_document(
+        &VexDocument::from_json(&raw, "https://foreign.example/doc.json", "2026-01-01T00:00:00Z").unwrap(),
+    );
+    let finding = AdvisoryFinding {
+        package: "demo-crate".to_owned(),
+        version: "1.2.3".to_owned(),
+        advisory: ADVISORY.to_owned(),
+        aliases: vec![CVE.to_owned()],
+        purl: None,
+        severity: None,
+        title: None,
+    };
+    let product = finding.product().unwrap();
+    let trust = VexTrust::new(&["https://vex.example"]).unwrap();
+    let verdict = decide(&finding, &product, &store, &trust);
+    assert_eq!(verdict.status, EvidenceStatus::Failed);
+    assert_eq!(verdict.trusted, Some(false));
+    assert!(
+        verdict.summary.contains("untrusted origin"),
+        "{}",
+        verdict.summary
+    );
+
+    // The same statement from a trusted origin does clear it.
+    let mut store = VexStore::new();
+    store.add_document(
+        &VexDocument::from_json(&raw, "https://vex.example/doc.json", "2026-01-01T00:00:00Z").unwrap(),
+    );
+    assert_eq!(
+        decide(&finding, &product, &store, &trust).status,
+        EvidenceStatus::Passed
+    );
+
+    // With no pinned origin nothing clears, even from the store's own origin.
+    let verdict = decide(&finding, &product, &store, &VexTrust::default());
+    assert_eq!(verdict.status, EvidenceStatus::Failed);
+}
+
+#[tokio::test]
+async fn no_feed_configured_with_advisories_never_clears_them() {
+    let dir = fixture();
+    let vexhub = dir.path().join(".vex");
+    std::fs::create_dir_all(&vexhub).unwrap();
+    std::fs::write(
+        vexhub.join("a.json"),
+        openvex(
+            "https://vex.example/statements/a",
+            &[(CVE, PRODUCT, "not_affected")],
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        vexhub.join("index.json"),
+        r#"{"documents":[{"file":"a.json","source_url":"https://vex.example/a.json"}]}"#,
+    )
+    .unwrap();
+    let report = dir.path().join("advisories.json");
+    std::fs::write(
+        &report,
+        r#"[{"package":"demo-crate","version":"1.2.3","advisory":"RUSTSEC-2026-0001","aliases":["CVE-2026-0001"]}]"#,
+    )
+    .unwrap();
+    let profile = VerificationProfile {
+        id: caretaker_domain::ProfileId::new("vex-no-feed".to_owned()),
+        description: "no feed origin".to_owned(),
+        commands: vec![ProfileCommand::DependencyAdvisories {
+            advisories: Some(report.to_string_lossy().into_owned()),
+            vexhub: Some(vexhub.to_string_lossy().into_owned()),
+            feeds: Vec::new(),
+        }],
+    };
+    let rows = Verifier::default()
+        .run_profile(&subject(), &profile, dir.path())
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, EvidenceStatus::Failed);
+    assert!(
+        rows[0].summary.contains("no VEX feed origin"),
+        "{}",
+        rows[0].summary
+    );
+}
+
 #[test]
 fn the_profile_command_round_trips_as_json() {
     let command = ProfileCommand::DependencyAdvisories {
         advisories: Some(".caretaker/advisories.json".to_owned()),
         vexhub: Some(".vex".to_owned()),
+        feeds: vec!["https://vex.example".to_owned()],
     };
     let json = serde_json::to_string(&command).unwrap();
     assert!(json.contains("dependency_advisories"), "{json}");

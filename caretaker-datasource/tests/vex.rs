@@ -3,14 +3,20 @@
 
 use std::path::Path;
 
-use caretaker_datasource::vex::{CrawlerConfig, Purl, VexDocument, VexResolution, VexStatus, VexStore};
+use caretaker_datasource::vex::{
+    CrawlerConfig, Purl, VexDocument, VexResolution, VexStatus, VexStore, VexTrust,
+};
 
 fn fixtures() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vex")
 }
 
+fn trust() -> VexTrust {
+    VexTrust::new(&["https://vex.example"]).unwrap()
+}
+
 fn store() -> VexStore {
-    VexStore::load_dir(&fixtures()).unwrap()
+    VexStore::load_dir(&fixtures(), &trust()).unwrap()
 }
 
 fn product(version: &str) -> Purl {
@@ -123,12 +129,45 @@ fn an_unknown_status_or_a_non_vex_document_is_refused() {
 
 #[test]
 fn a_missing_store_is_empty_and_a_broken_document_fails_the_load() {
-    let missing = VexStore::load_dir(Path::new("/nonexistent/vex")).unwrap();
+    let missing = VexStore::load_dir(Path::new("/nonexistent/vex"), &trust()).unwrap();
     assert!(missing.is_empty());
 
     let dir = tempfile::Builder::new().prefix("vex-").tempdir().unwrap();
     std::fs::write(dir.path().join("broken.json"), "{ not a vex document }").unwrap();
-    assert!(VexStore::load_dir(dir.path()).is_err());
+    std::fs::write(
+        dir.path().join("index.json"),
+        r#"{"documents":[{"file":"broken.json","source_url":"https://vex.example/broken.json"}]}"#,
+    )
+    .unwrap();
+    assert!(VexStore::load_dir(dir.path(), &trust()).is_err());
+}
+
+#[test]
+fn a_document_from_an_untrusted_origin_never_enters_the_store() {
+    let dir = tempfile::Builder::new().prefix("vex-").tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("foreign.json"),
+        r#"{"@id":"x","statements":[{"vulnerability":{"name":"CVE-2026-0001"},"products":[{"@id":"pkg:cargo/demo-crate@1.2.3"}],"status":"not_affected"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("index.json"),
+        r#"{"documents":[{"file":"foreign.json","source_url":"https://foreign.example/vex.json"}]}"#,
+    )
+    .unwrap();
+    let err = VexStore::load_dir(dir.path(), &trust()).unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("foreign.json"), "{message}");
+    assert!(message.contains("foreign.example"), "{message}");
+}
+
+#[test]
+fn an_empty_trust_anchor_trusts_nothing() {
+    let trust = VexTrust::default();
+    assert!(trust.is_empty());
+    let url = url::Url::parse("https://vex.example/a.json").unwrap();
+    assert!(!trust.allows(&url));
+    assert!(trust.check(&url).is_err());
 }
 
 #[test]

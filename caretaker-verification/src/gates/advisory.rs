@@ -1,29 +1,43 @@
-//! The dependency-advisory gate, cleared only by a VEX statement.
+//! The dependency-advisory gate, cleared only by a trusted VEX statement.
 //!
 //! An advisory says a dependency at a version may be vulnerable. A VEX statement is the
 //! supplier's (or a feed's) claim about *this* product: `not_affected`, `affected`, `fixed` or
 //! `under_investigation`. This gate reads an advisory report and a local VEX store and emits
 //! one [`Evidence`] row per advisory:
 //!
-//! - `not_affected` or `fixed` for the **exact** product PURL clears it: `Passed`.
+//! - `not_affected` or `fixed` for the **exact** product PURL, from a **trusted** origin,
+//!   clears it: `Passed`.
 //! - `affected` or `under_investigation` does not: `Failed`, with the status recorded.
+//! - a statement from an origin the configured allow-list does not name does not clear it:
+//!   `Failed`, with the statement recorded as untrusted.
 //! - no statement at all: `Failed` - the advisory stands. There is no waiver.
 //!
-//! The row carries the statement's feed (`source_url`), document id, status and digest in its
-//! labels, so a cleared advisory can be audited back to the document that cleared it. A VEX
-//! statement for another version of the same crate is not this crate's VEX: the whole product
-//! PURL must match.
+//! The trust anchor is the origin allow-list (`feeds` in the profile command). Nothing is
+//! verified cryptographically: no CSAF signature is checked, and OpenVEX has none. A statement
+//! is trusted because it came from a pinned origin over HTTPS.
+//!
+//! A gate with nothing to judge is `Skipped`, never `Passed`: an empty advisory report
+//! establishes nothing. With advisories and no configured feed origin every advisory is
+//! `Failed` (none can be cleared), never skipped into a pass.
+//!
+//! The row carries the statement's feed (`source_url`, scheme-less because the evidence seam
+//! redacts a full URL), document id, status, trust and digest in its labels, so a cleared
+//! advisory can be audited back to the document that cleared it. A VEX statement for another
+//! version of the same crate is not this crate's VEX: the whole product PURL must match.
 //!
 //! The advisory input is a JSON report (`{"advisories": [...]}`, or a bare array) with one
 //! object per finding: `package`, `version`, `advisory`, and optional `aliases`, `purl`,
-//! `severity`, `title`. The VEX store is a directory of OpenVEX/CSAF JSON documents.
+//! `severity`, `title`. A finding's `purl`, when present, is the product identity - it wins
+//! over `package`/`version`, because it is the more specific statement and the one a VEX
+//! document names; `package`/`version` are only used to build a `pkg:cargo/...` PURL when it
+//! is absent. The VEX store is a directory of OpenVEX/CSAF JSON documents.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use caretaker_cargo::runner::CargoRunner;
-use caretaker_datasource::vex::{Purl, VexResolution, VexStatement, VexStatus, VexStore};
+use caretaker_datasource::vex::{Purl, VexResolution, VexStatement, VexStatus, VexStore, VexTrust};
 use caretaker_domain::{
     digest::Digest,
     evaluation::EvaluationSubject,
@@ -67,7 +81,8 @@ pub struct AdvisoryFinding {
 }
 
 impl AdvisoryFinding {
-    /// The product identity this advisory is about.
+    /// The product identity this advisory is about. A stated PURL wins over the package/version
+    /// fields: it is the identity a VEX document names, and the more specific claim.
     ///
     /// # Errors
     /// A `purl` that does not parse.
@@ -119,6 +134,8 @@ pub struct VexVerdict {
     pub status: EvidenceStatus,
     pub summary: String,
     pub statement: Option<VexStatement>,
+    /// Whether the statement's origin was trusted, when there is a statement.
+    pub trusted: Option<bool>,
 }
 
 /// A feed or document id as an Evidence row can keep it. The evidence seam runs every string
@@ -129,9 +146,15 @@ fn recordable(id: &str) -> &str {
     id.strip_prefix("https://").unwrap_or(id)
 }
 
-/// Decide one advisory against the store. Pure: the oracle in the tests calls it directly.
+/// Is the statement's origin one the trust anchor names?
+fn statement_trusted(statement: &VexStatement, trust: &VexTrust) -> bool {
+    url::Url::parse(&statement.source_url).is_ok_and(|url| trust.allows(&url))
+}
+
+/// Decide one advisory against the store and the trust anchor. Pure: the oracle in the tests
+/// calls it directly.
 #[must_use]
-pub fn decide(finding: &AdvisoryFinding, product: &Purl, store: &VexStore) -> VexVerdict {
+pub fn decide(finding: &AdvisoryFinding, product: &Purl, store: &VexStore, trust: &VexTrust) -> VexVerdict {
     let resolution = store.resolve(product, &finding.vulnerability_ids());
     let where_ = format!(
         "{} {}@{}",
@@ -140,16 +163,34 @@ pub fn decide(finding: &AdvisoryFinding, product: &Purl, store: &VexStore) -> Ve
         product.version_or_empty()
     );
     match resolution {
-        VexResolution::Cleared(statement) => VexVerdict {
-            status: EvidenceStatus::Passed,
-            summary: format!(
-                "{where_}: cleared by VEX {} from {} ({})",
-                statement.status,
-                recordable(&statement.source_url),
-                statement.document_id
-            ),
-            statement: Some(statement.clone()),
-        },
+        VexResolution::Cleared(statement) => {
+            let trusted = statement_trusted(statement, trust);
+            if trusted {
+                VexVerdict {
+                    status: EvidenceStatus::Passed,
+                    summary: format!(
+                        "{where_}: cleared by VEX {} from {} ({})",
+                        statement.status,
+                        recordable(&statement.source_url),
+                        recordable(&statement.document_id)
+                    ),
+                    statement: Some(statement.clone()),
+                    trusted: Some(true),
+                }
+            } else {
+                VexVerdict {
+                    status: EvidenceStatus::Failed,
+                    summary: format!(
+                        "{where_}: VEX {} from untrusted origin {} ignored ({}); the advisory stands",
+                        statement.status,
+                        recordable(&statement.source_url),
+                        recordable(&statement.document_id)
+                    ),
+                    statement: Some(statement.clone()),
+                    trusted: Some(false),
+                }
+            }
+        }
         VexResolution::NotCleared(statement) => VexVerdict {
             status: EvidenceStatus::Failed,
             summary: format!(
@@ -157,12 +198,14 @@ pub fn decide(finding: &AdvisoryFinding, product: &Purl, store: &VexStore) -> Ve
                 statement.status,
                 recordable(&statement.document_id)
             ),
+            trusted: Some(statement_trusted(statement, trust)),
             statement: Some(statement.clone()),
         },
         VexResolution::None => VexVerdict {
             status: EvidenceStatus::Failed,
             summary: format!("{where_}: no VEX statement; the advisory stands"),
             statement: None,
+            trusted: None,
         },
     }
 }
@@ -205,6 +248,10 @@ pub fn advisory_evidence(
                 "vex_source".to_owned(),
                 recordable(&statement.source_url).to_owned(),
             );
+            ev.labels.insert(
+                "vex_trusted".to_owned(),
+                verdict.trusted.unwrap_or(false).to_string(),
+            );
             ev.artifacts.push(ArtifactRef {
                 kind: "vex-document".to_owned(),
                 digest: Digest::sha256_hex(&statement.document_digest),
@@ -219,17 +266,42 @@ pub fn advisory_evidence(
     ev
 }
 
+/// A row for a gate that did not judge anything: `Skipped`, with the reason. A skip is never a
+/// pass (`EvidenceStatus::counts_as_passed` is false for it).
+fn skipped(subject: &EvaluationSubject, reason: String, started_at: DateTime<Utc>) -> Evidence {
+    let mut ev = gate_evidence(
+        subject,
+        EvidenceKind::DependencyScan,
+        PRODUCER,
+        EvidenceStatus::Skipped,
+        format!("vex-advisory: SKIPPED - {reason}"),
+        started_at,
+    );
+    ev.conclusion = Some(Conclusion::Neutral);
+    ev
+}
+
 /// Fold per-advisory rows into the one row [`Driver::execute`] returns.
 fn fold_rows(subject: &EvaluationSubject, rows: &[Evidence], now: DateTime<Utc>) -> Evidence {
     let cleared = rows
         .iter()
         .filter(|row| row.status == EvidenceStatus::Passed)
         .count();
-    let standing = rows.len() - cleared;
-    let status = if standing == 0 {
+    let standing = rows
+        .iter()
+        .filter(|row| row.status == EvidenceStatus::Failed)
+        .count();
+    let status = if standing > 0 {
+        EvidenceStatus::Failed
+    } else if cleared > 0 {
         EvidenceStatus::Passed
     } else {
-        EvidenceStatus::Failed
+        EvidenceStatus::Skipped
+    };
+    let conclusion = match status {
+        EvidenceStatus::Passed => Conclusion::Success,
+        EvidenceStatus::Skipped => Conclusion::Neutral,
+        _ => Conclusion::Failure,
     };
     Evidence {
         id: EvidenceId::generate(),
@@ -242,11 +314,7 @@ fn fold_rows(subject: &EvaluationSubject, rows: &[Evidence], now: DateTime<Utc>)
         profile_id: ProfileId::new("caretaker-default".to_owned()),
         kind: EvidenceKind::DependencyScan,
         status,
-        conclusion: Some(if status == EvidenceStatus::Passed {
-            Conclusion::Success
-        } else {
-            Conclusion::Failure
-        }),
+        conclusion: Some(conclusion),
         started_at: now,
         completed_at: Some(Utc::now()),
         artifacts: Vec::new(),
@@ -265,12 +333,17 @@ fn fold_rows(subject: &EvaluationSubject, rows: &[Evidence], now: DateTime<Utc>)
 pub struct DependencyAdvisoryDriver {
     advisories: Option<String>,
     vexhub: Option<String>,
+    feeds: Vec<String>,
 }
 
 impl DependencyAdvisoryDriver {
     #[must_use]
-    pub fn new(advisories: Option<String>, vexhub: Option<String>) -> Self {
-        Self { advisories, vexhub }
+    pub fn new(advisories: Option<String>, vexhub: Option<String>, feeds: Vec<String>) -> Self {
+        Self {
+            advisories,
+            vexhub,
+            feeds,
+        }
     }
 
     fn path(&self, configured: &Option<String>, default: &str, workdir: &Path) -> PathBuf {
@@ -280,6 +353,11 @@ impl DependencyAdvisoryDriver {
         } else {
             workdir.join(path)
         }
+    }
+
+    fn trust(&self) -> Result<VexTrust, String> {
+        let origins: Vec<&str> = self.feeds.iter().map(String::as_str).collect();
+        VexTrust::new(&origins).map_err(|e| e.to_string())
     }
 }
 
@@ -336,7 +414,62 @@ impl Driver for DependencyAdvisoryDriver {
                 )])
             }
         };
-        let store = match VexStore::load_dir(&vexhub_path) {
+        let trust = match self.trust() {
+            Ok(trust) => trust,
+            Err(e) => {
+                return Ok(vec![failed(
+                    subject,
+                    EvidenceKind::DependencyScan,
+                    PRODUCER,
+                    format!("vex-advisory: the configured feed origins are invalid: {e}"),
+                    started,
+                )])
+            }
+        };
+        // Nothing to judge is a skip, never a pass by absence.
+        if report.advisories.is_empty() {
+            return Ok(vec![skipped(
+                subject,
+                format!(
+                    "no advisory findings to judge ({} configured feed origin(s)); no VEX statement was consulted",
+                    trust.origins().len()
+                ),
+                started,
+            )]);
+        }
+        // No pinned origin means no statement can be trusted. The advisories still stand - a
+        // skip here would hide a finding behind a configuration omission.
+        if trust.is_empty() {
+            return Ok(report
+                .advisories
+                .iter()
+                .map(|finding| match finding.product() {
+                    Ok(product) => {
+                        let verdict = VexVerdict {
+                            status: EvidenceStatus::Failed,
+                            summary: format!(
+                                "{} {}@{}: no VEX feed origin configured; no statement can clear the advisory; it stands",
+                                finding.advisory, product.name, product.version_or_empty()
+                            ),
+                            statement: None,
+                            trusted: None,
+                        };
+                        advisory_evidence(subject, finding, &product, &verdict, started)
+                    }
+                    Err(e) => failed(
+                        subject,
+                        EvidenceKind::DependencyScan,
+                        PRODUCER,
+                        format!(
+                            "vex-advisory: {} {}@{}: invalid product purl: {e}",
+                            finding.advisory, finding.package, finding.version
+                        ),
+                        started,
+                    ),
+                })
+                .collect());
+        }
+        let store = match VexStore::load_dir(&vexhub_path, &trust) {
             Ok(store) => store,
             Err(e) => {
                 return Ok(vec![failed(
@@ -344,36 +477,19 @@ impl Driver for DependencyAdvisoryDriver {
                     EvidenceKind::DependencyScan,
                     PRODUCER,
                     format!(
-                        "vex-advisory: cannot read the VEX store {}: {e}; an unreadable statement could have cleared an advisory",
+                        "vex-advisory: cannot load the VEX store {}: {e}; an unreadable or untrusted statement could have cleared an advisory",
                         vexhub_path.display()
                     ),
                     started,
                 )])
             }
         };
-        if report.advisories.is_empty() {
-            let mut vacuous = gate_evidence(
-                subject,
-                EvidenceKind::DependencyScan,
-                PRODUCER,
-                EvidenceStatus::Passed,
-                format!(
-                    "vex-advisory: VACUOUS - no advisory findings ({} VEX statement(s) read)",
-                    store.len()
-                ),
-                started,
-            );
-            vacuous
-                .labels
-                .insert("vex_statements".to_owned(), store.len().to_string());
-            return Ok(vec![vacuous]);
-        }
         Ok(report
             .advisories
             .iter()
             .map(|finding| match finding.product() {
                 Ok(product) => {
-                    let verdict = decide(finding, &product, &store);
+                    let verdict = decide(finding, &product, &store, &trust);
                     advisory_evidence(subject, finding, &product, &verdict, started)
                 }
                 Err(e) => failed(

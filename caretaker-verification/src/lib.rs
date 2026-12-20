@@ -322,6 +322,10 @@ pub enum ProfileCommand {
         advisories: Option<String>,
         #[serde(default)]
         vexhub: Option<String>,
+        /// The pinned feed origins (an origin allow-list). An empty list trusts no statement, so
+        /// no advisory can be cleared; a document or statement from any other origin is refused.
+        #[serde(default)]
+        feeds: Vec<String>,
     },
     /// A QA check (visual regression, accessibility, web security). Run by
     /// [`Verifier::run_qa`], which needs a [`qa::check::QaCheckContext`];
@@ -882,9 +886,15 @@ impl Verifier {
                     *target,
                     inventory.clone(),
                 )),
-                ProfileCommand::DependencyAdvisories { advisories, vexhub } => Box::new(
-                    gates::advisory::DependencyAdvisoryDriver::new(advisories.clone(), vexhub.clone()),
-                ),
+                ProfileCommand::DependencyAdvisories {
+                    advisories,
+                    vexhub,
+                    feeds,
+                } => Box::new(gates::advisory::DependencyAdvisoryDriver::new(
+                    advisories.clone(),
+                    vexhub.clone(),
+                    feeds.clone(),
+                )),
                 ProfileCommand::NoRegression { command } => {
                     Box::new(gates::regression::NoRegressionDriver::new(command.clone()))
                 }

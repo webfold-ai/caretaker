@@ -14,6 +14,13 @@
 //! document store ([`VexStore`]) is a local directory the caller names: no other path is
 //! touched.
 //!
+//! # What is not verified
+//!
+//! Nothing cryptographic. A CSAF VEX document may carry a signature and an OpenVEX one has
+//! none; this port checks neither. A statement is trusted because it was fetched over HTTPS
+//! from an origin pinned in [`VexTrust`], and for no other reason - so the allow-list is the
+//! whole trust model, at load and again at decision time.
+//!
 //! # Statement identity
 //!
 //! A statement applies to a product only when the whole product PURL matches - type,
@@ -30,6 +37,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use url::Url;
+
+use futures::StreamExt as _;
 
 /// A fetched VEX document is small; anything larger is refused rather than buffered.
 pub const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
@@ -53,6 +62,9 @@ pub enum VexError {
 
     #[error("feed origin not allowed: {0} (allowed: {1})")]
     OriginNotAllowed(String, String),
+
+    #[error("document {document} is from an untrusted origin: {reason}")]
+    UntrustedDocument { document: String, reason: String },
 
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
@@ -650,14 +662,17 @@ impl VexStore {
         Self::default()
     }
 
-    /// Read every `*.json` document under `dir` (sorted by path, so the store is deterministic).
-    /// A directory that does not exist is an empty store: no VEX source means no clearing
-    /// statement, and the advisory stands. A document that cannot be parsed is an error - a
-    /// silently dropped statement would be a silent policy change.
+    /// Read every `*.json` document under `dir` (sorted by path, so the store is deterministic)
+    /// whose recorded origin is trusted. A directory that does not exist is an empty store: no
+    /// VEX source means no clearing statement, and the advisory stands. A document that cannot
+    /// be parsed, or whose `index.json` source URL is not an origin pinned in `trust`, is an
+    /// error naming the document - a silently dropped or silently trusted statement would be a
+    /// silent policy change.
     ///
     /// # Errors
-    /// An unreadable file, or a document that is not valid OpenVEX/CSAF.
-    pub fn load_dir(dir: &Path) -> VexResult<Self> {
+    /// An unreadable file, a document that is not valid OpenVEX/CSAF, or a document from an
+    /// origin the trust anchor does not name.
+    pub fn load_dir(dir: &Path, trust: &VexTrust) -> VexResult<Self> {
         let mut store = Self::new();
         if !dir.exists() {
             return Ok(store);
@@ -689,6 +704,16 @@ impl VexStore {
                     LOCAL_RETRIEVED_AT.to_owned(),
                 ),
             };
+            // The trust anchor is applied at load: a document from an origin the allow-list
+            // does not name never enters the store.
+            let url = Url::parse(&source).map_err(|e| VexError::UntrustedDocument {
+                document: name.clone(),
+                reason: format!("{source}: {e}"),
+            })?;
+            trust.check(&url).map_err(|e| VexError::UntrustedDocument {
+                document: name.clone(),
+                reason: e.to_string(),
+            })?;
             let document = VexDocument::from_json(&raw, &source, &retrieved_at)?;
             store.add_document(&document);
         }
@@ -758,21 +783,25 @@ fn origin_of(url: &Url) -> String {
     url.origin().ascii_serialization()
 }
 
-/// A read-only VEX feed client: HTTPS only, and only to the origins pinned at construction.
-#[derive(Debug, Clone)]
-pub struct VexFeed {
-    client: reqwest::Client,
-    allowed: Vec<String>,
+/// The pinned origin allow-list: the one trust anchor of the VEX path.
+///
+/// Nothing in a VEX document is verified cryptographically (see the module docs). A statement
+/// is trusted because it came from an origin pinned here over HTTPS. The same anchor is
+/// applied when a store is loaded and again when a statement is decided, so neither a
+/// tampered store nor a document that slipped past the loader can clear an advisory on its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VexTrust {
+    origins: Vec<String>,
 }
 
-impl VexFeed {
-    /// Build a feed client from a pinned allow-list of origins (`https://host[:port]`). A list
-    /// entry may carry a path; only its origin is kept.
+impl VexTrust {
+    /// Build the allow-list from origins (`https://host[:port]`). A list entry may carry a
+    /// path; only its origin is kept.
     ///
     /// # Errors
-    /// An entry that is not a URL or not HTTPS, or the HTTP client cannot be built.
+    /// An entry that is not a URL or not HTTPS.
     pub fn new(origins: &[&str]) -> VexResult<Self> {
-        let mut allowed = Vec::new();
+        let mut trusted = Vec::new();
         for origin in origins {
             let url = Url::parse(origin)
                 .map_err(|e| VexError::OriginNotAllowed((*origin).to_owned(), e.to_string()))?;
@@ -782,27 +811,34 @@ impl VexFeed {
                     "an allowed origin must be https".to_owned(),
                 ));
             }
-            allowed.push(origin_of(&url));
+            trusted.push(origin_of(&url));
         }
-        let client = reqwest::Client::builder()
-            .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(FETCH_TIMEOUT)
-            .build()?;
-        Ok(Self { client, allowed })
+        Ok(Self { origins: trusted })
     }
 
     /// The pinned origins, normalised.
     #[must_use]
-    pub fn allowed_origins(&self) -> &[String] {
-        &self.allowed
+    pub fn origins(&self) -> &[String] {
+        &self.origins
     }
 
-    /// Check a URL against the allow-list before any request is made.
+    /// Is nothing pinned? An empty anchor trusts no document at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.origins.is_empty()
+    }
+
+    /// Would a document fetched from `url` be trusted?
+    #[must_use]
+    pub fn allows(&self, url: &Url) -> bool {
+        self.check(url).is_ok()
+    }
+
+    /// Check a URL against the allow-list.
     ///
     /// # Errors
     /// Not HTTPS, carries credentials, or its origin is not pinned.
-    pub fn origin_allowed(&self, url: &Url) -> VexResult<()> {
+    pub fn check(&self, url: &Url) -> VexResult<()> {
         if url.scheme() != "https" {
             return Err(VexError::OriginNotAllowed(
                 url.to_string(),
@@ -816,21 +852,66 @@ impl VexFeed {
             ));
         }
         let origin = origin_of(url);
-        if self.allowed.contains(&origin) {
+        if self.origins.contains(&origin) {
             Ok(())
         } else {
-            Err(VexError::OriginNotAllowed(origin, self.allowed.join(", ")))
+            Err(VexError::OriginNotAllowed(origin, self.origins.join(", ")))
         }
+    }
+}
+
+/// A read-only VEX feed client: HTTPS only, and only to the origins pinned at construction.
+#[derive(Debug, Clone)]
+pub struct VexFeed {
+    client: reqwest::Client,
+    trust: VexTrust,
+}
+
+impl VexFeed {
+    /// Build a feed client from a pinned allow-list of origins.
+    ///
+    /// # Errors
+    /// An entry that is not a URL or not HTTPS, or the HTTP client cannot be built.
+    pub fn new(origins: &[&str]) -> VexResult<Self> {
+        let trust = VexTrust::new(origins)?;
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
+            // A redirect would leave the allow-list.
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(FETCH_TIMEOUT)
+            .build()?;
+        Ok(Self { client, trust })
+    }
+
+    /// The pinned origins, normalised.
+    #[must_use]
+    pub fn allowed_origins(&self) -> &[String] {
+        self.trust.origins()
+    }
+
+    /// The trust anchor this feed enforces.
+    #[must_use]
+    pub fn trust(&self) -> &VexTrust {
+        &self.trust
+    }
+
+    /// Check a URL against the allow-list before any request is made.
+    ///
+    /// # Errors
+    /// As [`VexTrust::check`].
+    pub fn origin_allowed(&self, url: &Url) -> VexResult<()> {
+        self.trust.check(url)
     }
 
     /// Fetch one document body. Refuses an unpinned origin before the request; never follows a
-    /// redirect (a redirect would leave the allow-list).
+    /// redirect. The body is streamed and stopped at [`MAX_DOCUMENT_BYTES`], and an announced
+    /// length over the limit is refused before any body is buffered.
     ///
     /// # Errors
     /// The origin is not allowed, the request fails, the response is not 2xx, is too large, or
     /// is not UTF-8.
     pub async fn fetch(&self, url: &Url) -> VexResult<String> {
-        self.origin_allowed(url)?;
+        self.trust.check(url)?;
         let response = self.client.get(url.clone()).send().await?;
         if !response.status().is_success() {
             return Err(VexError::Document(format!(
@@ -838,14 +919,25 @@ impl VexFeed {
                 response.status()
             )));
         }
-        let bytes = response.bytes().await?;
-        if bytes.len() > MAX_DOCUMENT_BYTES {
-            return Err(VexError::Document(format!(
-                "{url} returned {} bytes; the limit is {MAX_DOCUMENT_BYTES}",
-                bytes.len()
-            )));
+        if let Some(length) = response.content_length() {
+            if length > MAX_DOCUMENT_BYTES as u64 {
+                return Err(VexError::Document(format!(
+                    "{url} announces {length} bytes; the limit is {MAX_DOCUMENT_BYTES}"
+                )));
+            }
         }
-        String::from_utf8(bytes.to_vec()).map_err(|e| VexError::Document(format!("{url}: not UTF-8: {e}")))
+        let mut body = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if body.len() + chunk.len() > MAX_DOCUMENT_BYTES {
+                return Err(VexError::Document(format!(
+                    "{url} exceeds the {MAX_DOCUMENT_BYTES}-byte limit; the read stopped"
+                )));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        String::from_utf8(body).map_err(|e| VexError::Document(format!("{url}: not UTF-8: {e}")))
     }
 
     /// Fetch and parse one VEX document.
