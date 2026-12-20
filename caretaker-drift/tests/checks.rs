@@ -83,11 +83,15 @@ fn drift001_does_not_scan_build_output() {
 #[test]
 fn drift002_readme_title_is_not_the_repository_name() {
     let (dir, mut cfg) = clean("talon");
-    write(dir.path(), "README.md", "# sangsec\n\nWhat it is.\n");
+    write(dir.path(), "README.md", "# wrong-title\n\nWhat it is.\n");
     cfg.repo_name = "talon".into();
     let findings = audit(dir.path(), &cfg).unwrap();
     assert_eq!(codes(&findings), vec!["DRIFT002"]);
-    assert!(findings[0].detail.contains("sangsec"), "{:?}", findings[0].detail);
+    assert!(
+        findings[0].detail.contains("wrong-title"),
+        "{:?}",
+        findings[0].detail
+    );
 }
 
 #[test]
@@ -104,12 +108,12 @@ fn drift003_badge_points_at_another_org() {
     write(
         dir.path(),
         "README.md",
-        "# talon\n\n[![CI](https://github.com/Ptyktos/sangsec/actions/workflows/ci.yml/badge.svg)](x)\n",
+        "# talon\n\n[![CI](https://github.com/Ptyktos/talon/actions/workflows/ci.yml/badge.svg)](x)\n",
     );
     let findings = audit(dir.path(), &cfg).unwrap();
     assert_eq!(codes(&findings), vec!["DRIFT003"]);
     assert!(
-        findings[0].detail.contains("Ptyktos/sangsec"),
+        findings[0].detail.contains("Ptyktos/talon"),
         "{:?}",
         findings[0].detail
     );

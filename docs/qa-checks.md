@@ -6,7 +6,7 @@ web-security** scans. It runs or ingests a producer's report, gates the change
 by policy, records the result, publishes it as a required forge check and keeps
 baseline decisions with humans.
 
-It does **not** link `webfold-qa`, `webfold` or `sangsec`. It reads their
+It does **not** link `webfold-qa`, `webfold` or `talon`. It reads their
 versioned JSON, which keeps the build light and keeps `webfold-qa`'s transitive
 GPL-3.0 dependency out of caretaker. Architecture and principals:
 `docs/architecture.md`.
@@ -31,8 +31,8 @@ unsupported schema) is `errored`; it never passes.
 | Format | Producer output | Notes |
 |---|---|---|
 | `webfold_qa` | `webfold-qa visual run` `report.json` (`"version": 1`) plus optional `manifest.json` | webfold-qa's `failed` is a changed screenshot. `a11y.violations` with `WCAG-<sc>[-suffix]` rule ids become accessibility findings (level from a WCAG 2.2 table, unknown SC treated as level A); `SEC-*` become security findings (Critical -> high, Warning -> medium, Info -> info); other rule ids are skipped with a warning. The report has no producer version; supply `producer_version` in the check config. |
-| `sangsec_json` | `sangsec-scan --web --format json` (`"schema": "sangsec.web.report/1"`) | Findings the producer already suppressed with its own baseline are not evaluated here; a warning records the count. |
-| `sarif` | any SARIF 2.1.0 file, e.g. `sangsec-scan --web --format sarif` | Severity from `properties.severity`, else `level` (error -> high, warning -> medium, note -> low). Results with producer-side `suppressions` are skipped. |
+| `talon_json` | `talon-scan --web --format json` (`"schema": "talon.web.report/1"`) | Findings the producer already suppressed with its own baseline are not evaluated here; a warning records the count. |
+| `sarif` | any SARIF 2.1.0 file, e.g. `talon-scan --web --format sarif` | Severity from `properties.severity`, else `level` (error -> high, warning -> medium, note -> low). Results with producer-side `suppressions` are skipped. |
 | `webfold_a11y_lines` | webfold `A11yFinding::summary_line` lines: `sc|rule|level|severity|confidence|selector|message` | webfold's A11yFinding has no JSON form yet (webfold-ai/webfold#35). |
 | `caretaker_qa` | the native envelope below | For CI wrappers. |
 | `auto` (default) | detected from the JSON | |
@@ -70,7 +70,7 @@ severity is an error rather than a default.
 Visual `status`: `passed | changed | new | accepted | error`. A11y `level`:
 `A | AA | AAA`; `severity`: `minor | moderate | serious | critical`; `confidence`:
 `deterministic | advisory`. Security `severity`: `info | low | medium | high | critical`
-(omitted = unrated; unrated findings always gate, as in sangsec). Target key =
+(omitted = unrated; unrated findings always gate, as in talon). Target key =
 name + viewport + theme + locale (the same key `webfold-qa` stores baselines under).
 
 ## Run modes
@@ -96,8 +96,8 @@ producer_version = "0.4.1"
 
 [[check]]
 kind = "web_security_scan"
-mode = "ingest"                       # CI already ran sangsec-scan --web
-report = "sangsec.sarif"
+mode = "ingest"                       # CI already ran talon-scan --web
+report = "talon.sarif"
 format = "sarif"
 ```
 
@@ -222,8 +222,8 @@ purged. SQL lives only in `migrations/` and `caretaker-evidence`.
   every SQL statement against a real PostgreSQL 16 (`scripts/check-qa-migration.sh`);
   the webfold-qa adapter against real captured `webfold-qa` output
   (`caretaker-verification/tests/fixtures/webfold-qa`).
-* Not verified: the `sangsec-scan` JSON/SARIF adapters were written from the
-  producer's source (`src/web/report.rs`, webfold-ai/sangsec PR #12) and hand-built
+* Not verified: the `talon-scan` JSON/SARIF adapters were written from the
+  producer's source (`src/web/report.rs`, webfold-ai/talon PR #12) and hand-built
   documents, not a live run; webfold's finding format is the `summary_line`
   text, not JSON. No SQL driver is linked (the in-memory store implements the
   same semantics); the dashboard/ctl modules were compiled and tested in an

@@ -178,7 +178,7 @@ passing as a rank-0 gate). Phase 1 wiring emits the JSONL.
     { "crate": "apeiron", "license": "GPL-3.0-or-later",
       "reason": "transitive dep of hashtrinity; not redistributed" },
     { "crate": "indymilter", "license": "GPL-3.0-or-later",
-      "reason": "transitive dep of sangsec; not redistributed" }
+      "reason": "transitive dep of talon; not redistributed" }
   ]
 }
 ```

@@ -28,7 +28,7 @@ pub mod model;
 pub mod proof;
 pub mod queue;
 pub mod routing;
-pub mod sangsec;
+pub mod talon;
 pub mod store;
 
 pub use caretaker_domain::review::ReviewRun as ReviewResult;
