@@ -1,0 +1,5 @@
+# The packages whose `.vex/` directories are crawled, and the feed origins the crawl may read.
+purls:
+  - pkg:cargo/demo-crate@1.2.3
+feeds:
+  - https://vex.example

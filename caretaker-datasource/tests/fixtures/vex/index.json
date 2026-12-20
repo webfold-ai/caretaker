@@ -1,0 +1,19 @@
+{
+  "documents": [
+    {
+      "file": "csaf-fixed.json",
+      "source_url": "https://vex.example/demo-crate-fixed.csaf.json",
+      "retrieved_at": "2026-01-01T00:00:00Z"
+    },
+    {
+      "file": "openvex-mismatched-product.json",
+      "source_url": "https://vex.example/demo-crate-old-version.openvex.json",
+      "retrieved_at": "2026-01-01T00:00:00Z"
+    },
+    {
+      "file": "openvex-not-affected.json",
+      "source_url": "https://vex.example/demo-crate-not-affected.openvex.json",
+      "retrieved_at": "2026-01-01T00:00:00Z"
+    }
+  ]
+}

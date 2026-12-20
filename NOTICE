@@ -136,3 +136,9 @@ one-line description. Upstream pins: kube-bench acf34ecbf184fdb9e68be176d9e2e443
 linux-bench dd376accf0c1516f4365506b5d680c8f26c04e9b (cfg/Ubuntu_24.04), docker-bench c463c39d1c80f3a801073a9187967dbf46588d47
 (cfg/cis-1.6.0). https://github.com/aquasecurity/kube-bench https://github.com/aquasecurity/linux-bench
 https://github.com/aquasecurity/docker-bench
+
+aquasecurity/vexhub-crawler (Apache-2.0, Aqua Security): the VEX mechanism at caretaker-datasource/src/vex.rs
+is reimplemented in Rust from the documented design - package PURLs, the `.vex/` documents a package publishes
+(OpenVEX, CSAF VEX), validation that the product PURL equals the registered PURL, a store keyed by PURL, and
+read-only outbound fetching. No upstream code is included. Upstream pin: 12dbf9a0ad3531a107bf06f618e2308f34b0a5e8
+(main, read 2026-12-20). https://github.com/aquasecurity/vexhub-crawler
