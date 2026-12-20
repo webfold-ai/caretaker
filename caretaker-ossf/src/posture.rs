@@ -43,6 +43,8 @@ use thiserror::Error;
 pub const INACTIVE_MEMBER_DAYS: i64 = 90;
 /// Most members examined.
 pub const MAX_MEMBERS: usize = 500;
+/// Most member pages followed (100 per page).
+pub const MAX_MEMBER_PAGES: usize = 10;
 /// Most repositories examined.
 pub const MAX_REPOSITORIES: usize = 500;
 /// Largest accepted API body.
@@ -216,6 +218,10 @@ pub struct PostureSnapshot {
     pub token_scopes: Option<Vec<String>>,
     /// Members, bounded.
     pub members: Vec<MemberActivity>,
+    /// True when more member pages remained than were followed: the member
+    /// list is incomplete, so an inactivity check cannot pass on it.
+    #[serde(default)]
+    pub members_truncated: bool,
     /// Repositories, bounded.
     pub repositories: Vec<RepoSecurity>,
 }
@@ -394,7 +400,7 @@ fn inactive_members(s: &PostureSnapshot) -> PostureRow {
             None => unknown.push(m.login.clone()),
         }
     }
-    let truncated = s.members.len() > MAX_MEMBERS;
+    let truncated = s.members_truncated || s.members.len() > MAX_MEMBERS;
     let evidence = json!({
         "members_examined": examined,
         "inactive": inactive,
@@ -524,6 +530,8 @@ pub struct PostureReply {
     pub body: Value,
     /// `x-oauth-scopes`, split, when present.
     pub scopes: Option<Vec<String>>,
+    /// The `rel="next"` path from the `Link` header, when there is another page.
+    pub next: Option<String>,
 }
 
 /// The read-only forge surface `read_snapshot` needs.
@@ -587,30 +595,55 @@ pub async fn read_snapshot(
         .get("two_factor_requirement_enabled")
         .and_then(Value::as_bool);
 
-    let members_reply = http.get(&format!("/orgs/{org}/members?per_page=100")).await?;
+    // Follow the Link header until a page has no next link, the member cap is
+    // reached, or the page cap is reached. A remaining page is recorded as
+    // truncated - never silently dropped, because a pass on an incomplete
+    // member list would be a false all-clear.
+    let member_prefix = format!("/orgs/{org}/members");
     let mut members: Vec<MemberActivity> = Vec::new();
-    let member_list = members_reply.body.as_array().map(|a| a.as_slice()).unwrap_or(&[]);
-    for m in member_list.iter().take(MAX_MEMBERS) {
-        let Some(login) = m.get("login").and_then(Value::as_str) else {
-            continue;
-        };
-        if !valid_login(login) {
-            continue;
+    let mut members_truncated = false;
+    let mut path = format!("{member_prefix}?per_page=100");
+    let mut pages = 0usize;
+    loop {
+        let reply = http.get(&path).await?;
+        pages += 1;
+        let member_list = reply.body.as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+        for m in member_list {
+            if members.len() >= MAX_MEMBERS {
+                break;
+            }
+            let Some(login) = m.get("login").and_then(Value::as_str) else {
+                continue;
+            };
+            if !valid_login(login) {
+                continue;
+            }
+            let events = http
+                .get(&format!("/users/{login}/events/public?per_page=1"))
+                .await?;
+            let last_active = events
+                .body
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|e| e.get("created_at"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            members.push(MemberActivity {
+                login: login.to_string(),
+                last_active,
+            });
         }
-        let events = http
-            .get(&format!("/users/{login}/events/public?per_page=1"))
-            .await?;
-        let last_active = events
-            .body
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(|e| e.get("created_at"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        members.push(MemberActivity {
-            login: login.to_string(),
-            last_active,
-        });
+        let Some(next) = reply.next else { break };
+        if !next.starts_with(&member_prefix) {
+            return Err(PostureError::Invalid(
+                "the member page link does not point at this organization's members".to_string(),
+            ));
+        }
+        if members.len() >= MAX_MEMBERS || pages >= MAX_MEMBER_PAGES {
+            members_truncated = true;
+            break;
+        }
+        path = next;
     }
 
     let mut repos: Vec<RepoSecurity> = Vec::new();
@@ -633,6 +666,7 @@ pub async fn read_snapshot(
         mfa_required,
         token_scopes: org_reply.scopes,
         members,
+        members_truncated,
         repositories: repos,
     })
 }
@@ -683,6 +717,34 @@ pub fn parse_scopes(header: &str) -> Vec<String> {
         .collect()
 }
 
+/// The `rel="next"` path from a `Link` header, if any.
+///
+/// Only the path and query are kept (`/orgs/acme/members?per_page=100&page=2`):
+/// the caller has already fixed the host, so a link can never redirect the
+/// read to another origin.
+pub fn parse_next_link(header: &str) -> Option<String> {
+    for part in header.split(',') {
+        let mut pieces = part.split(';');
+        let target = pieces.next()?.trim();
+        let is_next = pieces.any(|p| {
+            let p = p.trim().replace(' ', "");
+            p == "rel=\"next\""
+        });
+        if !is_next {
+            continue;
+        }
+        let url = target.trim().trim_start_matches('<').trim_end_matches('>');
+        let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+        if let Some(i) = rest.find('/') {
+            let path = &rest[i..];
+            if path.starts_with('/') {
+                return Some(path.to_string());
+            }
+        }
+    }
+    None
+}
+
 #[async_trait]
 impl PostureHttp for ReqwestHttp {
     async fn get(&self, path: &str) -> Result<PostureReply, PostureError> {
@@ -705,12 +767,17 @@ impl PostureHttp for ReqwestHttp {
             .get("x-oauth-scopes")
             .and_then(|v| v.to_str().ok())
             .map(parse_scopes);
+        let next = resp
+            .headers()
+            .get("link")
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_next_link);
         let text = resp.text().await?;
         if text.len() > MAX_BODY_BYTES {
             return Err(PostureError::TooLarge(MAX_BODY_BYTES));
         }
         let body: Value = serde_json::from_str(&text)?;
-        Ok(PostureReply { body, scopes })
+        Ok(PostureReply { body, scopes, next })
     }
 }
 

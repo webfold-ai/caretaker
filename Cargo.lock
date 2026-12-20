@@ -1649,6 +1649,7 @@ dependencies = [
 name = "caretaker-ossf"
 version = "0.6.0"
 dependencies = [
+ "async-trait",
  "caretaker-domain",
  "caretaker-evidence",
  "caretaker-forge",

@@ -6,8 +6,8 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use caretaker_ossf::posture::{
-    evaluate, parse_scopes, read_snapshot, valid_repository, PostureError, PostureHttp, PostureReply,
-    PostureRow, PostureSnapshot, PostureStatus, CHECK_IDS, MAX_BODY_BYTES,
+    evaluate, parse_next_link, parse_scopes, read_snapshot, valid_repository, PostureError, PostureHttp,
+    PostureReply, PostureRow, PostureSnapshot, PostureStatus, CHECK_IDS, MAX_BODY_BYTES, MAX_MEMBER_PAGES,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -77,6 +77,7 @@ fn missing_evidence_is_unknown_never_passed() {
             login: "alice".to_string(),
             last_active: None,
         }],
+        members_truncated: false,
         repositories: vec![caretaker_ossf::posture::RepoSecurity {
             repository: "acme/svc".to_string(),
             secret_scanning: None,
@@ -101,6 +102,7 @@ fn no_repositories_or_members_is_unknown() {
         mfa_required: Some(true),
         token_scopes: Some(vec!["read:org".to_string()]),
         members: Vec::new(),
+        members_truncated: false,
         repositories: Vec::new(),
     };
     let rows = evaluate(&snapshot);
@@ -126,7 +128,11 @@ impl PostureHttp for Fake {
 }
 
 fn reply(body: Value) -> PostureReply {
-    PostureReply { body, scopes: None }
+    PostureReply {
+        body,
+        scopes: None,
+        next: None,
+    }
 }
 
 #[tokio::test]
@@ -137,6 +143,7 @@ async fn read_snapshot_reads_only_gets_and_builds_the_facts() {
         PostureReply {
             body: json!({"login": "acme", "two_factor_requirement_enabled": true}),
             scopes: Some(vec!["read:org".to_string()]),
+            next: None,
         },
     );
     replies.insert(
@@ -206,6 +213,110 @@ fn a_bad_repository_or_org_is_refused_before_any_read() {
     assert!(fake.seen.lock().unwrap().is_empty());
     assert!(!valid_repository("acme"));
     assert!(valid_repository("acme/svc-name"));
+}
+
+#[tokio::test]
+async fn member_pages_are_followed() {
+    let mut replies = BTreeMap::new();
+    replies.insert(
+        "/orgs/acme".to_string(),
+        reply(json!({"two_factor_requirement_enabled": true})),
+    );
+    replies.insert(
+        "/orgs/acme/members?per_page=100".to_string(),
+        PostureReply {
+            body: json!([{"login": "alice"}]),
+            scopes: None,
+            next: Some("/orgs/acme/members?per_page=100&page=2".to_string()),
+        },
+    );
+    replies.insert(
+        "/orgs/acme/members?per_page=100&page=2".to_string(),
+        PostureReply {
+            body: json!([{"login": "bob"}]),
+            scopes: None,
+            next: None,
+        },
+    );
+    replies.insert(
+        "/users/alice/events/public?per_page=1".to_string(),
+        reply(json!([{"created_at": "2026-12-19T00:00:00Z"}])),
+    );
+    replies.insert(
+        "/users/bob/events/public?per_page=1".to_string(),
+        reply(json!([{"created_at": "2026-12-18T00:00:00Z"}])),
+    );
+    let fake = Fake {
+        replies,
+        seen: Mutex::new(Vec::new()),
+    };
+    let snapshot = read_snapshot(&fake, "acme", &[], "2026-12-20T00:00:00Z")
+        .await
+        .unwrap();
+    let logins: Vec<&str> = snapshot.members.iter().map(|m| m.login.as_str()).collect();
+    assert_eq!(logins, vec!["alice", "bob"], "the second page is read");
+    assert!(!snapshot.members_truncated);
+    let seen = fake.seen.lock().unwrap().clone();
+    assert!(seen.iter().any(|p| p.contains("page=2")), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_more_than_cap_member_read_is_truncated_and_never_passes() {
+    // Every page says there is another: the page cap is hit.
+    let mut replies = BTreeMap::new();
+    replies.insert(
+        "/orgs/acme".to_string(),
+        reply(json!({"two_factor_requirement_enabled": true})),
+    );
+    for page in 1..=MAX_MEMBER_PAGES + 1 {
+        let path = if page == 1 {
+            "/orgs/acme/members?per_page=100".to_string()
+        } else {
+            format!("/orgs/acme/members?per_page=100&page={page}")
+        };
+        replies.insert(
+            path,
+            PostureReply {
+                body: json!([{"login": format!("user{page}")}]),
+                scopes: None,
+                next: Some(format!("/orgs/acme/members?per_page=100&page={}", page + 1)),
+            },
+        );
+    }
+    for page in 1..=MAX_MEMBER_PAGES {
+        replies.insert(
+            format!("/users/user{page}/events/public?per_page=1"),
+            reply(json!([{"created_at": "2026-12-19T00:00:00Z"}])),
+        );
+    }
+    let fake = Fake {
+        replies,
+        seen: Mutex::new(Vec::new()),
+    };
+    let snapshot = read_snapshot(&fake, "acme", &[], "2026-12-20T00:00:00Z")
+        .await
+        .unwrap();
+    assert!(
+        snapshot.members_truncated,
+        "a remaining page is recorded, not dropped"
+    );
+    let rows = evaluate(&snapshot);
+    assert_eq!(
+        row(&rows, "scm-inactive-members").status,
+        PostureStatus::Unknown,
+        "an incomplete member read must never pass"
+    );
+}
+
+#[test]
+fn next_links_are_parsed_to_paths_only() {
+    let header = "<https://api.github.com/orgs/acme/members?per_page=100&page=2>; rel=\"next\", <https://api.github.com/orgs/acme/members?per_page=100&page=9>; rel=\"last\"";
+    assert_eq!(
+        parse_next_link(header).as_deref(),
+        Some("/orgs/acme/members?per_page=100&page=2")
+    );
+    assert_eq!(parse_next_link("<https://api.github.com/x>; rel=\"prev\""), None);
+    assert_eq!(parse_next_link(""), None);
 }
 
 #[test]
