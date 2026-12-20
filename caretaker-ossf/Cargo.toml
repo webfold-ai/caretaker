@@ -12,6 +12,7 @@ caretaker-domain = { path = "../caretaker-domain" }
 caretaker-forge = { path = "../caretaker-forge" }
 caretaker-evidence = { path = "../caretaker-evidence" }
 
+async-trait = { workspace = true }
 chrono = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }

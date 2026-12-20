@@ -30,6 +30,7 @@ pub mod error;
 pub mod evidence;
 pub mod plan;
 pub mod policy;
+pub mod posture;
 pub mod report;
 mod template_table;
 
