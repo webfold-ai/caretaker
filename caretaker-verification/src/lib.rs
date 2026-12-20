@@ -312,6 +312,17 @@ pub enum ProfileCommand {
         #[serde(default)]
         inventory: Option<String>,
     },
+    /// Gate: an advisory finding on a dependency is cleared only by a VEX statement from the
+    /// local VEX store (`vexhub`, default `.vex/`) whose product PURL matches the dependency at
+    /// the exact version and whose status is `not_affected` or `fixed`. `affected`,
+    /// `under_investigation` or no statement leaves the advisory standing. `advisories` is the
+    /// JSON report (default `.caretaker/advisories.json`). See [`gates::advisory`].
+    DependencyAdvisories {
+        #[serde(default)]
+        advisories: Option<String>,
+        #[serde(default)]
+        vexhub: Option<String>,
+    },
     /// A QA check (visual regression, accessibility, web security). Run by
     /// [`Verifier::run_qa`], which needs a [`qa::check::QaCheckContext`];
     /// `run_profile` reports it as an infrastructure error rather than
@@ -871,6 +882,9 @@ impl Verifier {
                     *target,
                     inventory.clone(),
                 )),
+                ProfileCommand::DependencyAdvisories { advisories, vexhub } => Box::new(
+                    gates::advisory::DependencyAdvisoryDriver::new(advisories.clone(), vexhub.clone()),
+                ),
                 ProfileCommand::NoRegression { command } => {
                     Box::new(gates::regression::NoRegressionDriver::new(command.clone()))
                 }
