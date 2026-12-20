@@ -1,0 +1,44 @@
+{
+  "bad": {
+    "org": "webfold-ai",
+    "retrieved_at": "2026-12-20T00:00:00Z",
+    "mfa_required": false,
+    "token_scopes": [
+      "read:org"
+    ],
+    "members": [
+      {
+        "login": "alice",
+        "last_active": "2026-12-19T00:00:00Z"
+      }
+    ],
+    "repositories": [
+      {
+        "repository": "webfold-ai/caretaker",
+        "secret_scanning": true,
+        "push_protection": true
+      }
+    ]
+  },
+  "good": {
+    "org": "webfold-ai",
+    "retrieved_at": "2026-12-20T00:00:00Z",
+    "mfa_required": true,
+    "token_scopes": [
+      "read:org"
+    ],
+    "members": [
+      {
+        "login": "alice",
+        "last_active": "2026-12-19T00:00:00Z"
+      }
+    ],
+    "repositories": [
+      {
+        "repository": "webfold-ai/caretaker",
+        "secret_scanning": true,
+        "push_protection": true
+      }
+    ]
+  }
+}
