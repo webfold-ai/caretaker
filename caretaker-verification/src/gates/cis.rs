@@ -583,14 +583,24 @@ fn path_positions(program: &str, args: &[String]) -> Vec<usize> {
     }
 }
 
+/// The grep pattern position: an absolute-looking regex there is not a path to root.
+fn pattern_position(program: &str, args: &[String]) -> Option<usize> {
+    if program == "grep" {
+        args.iter().position(|a| !a.starts_with('-'))
+    } else {
+        None
+    }
+}
+
 /// Root the path arguments of one stage and refuse an absolute path anywhere else.
 fn root_stage_args(root: &Path, program: &str, args: &[String]) -> Result<Vec<String>, String> {
     let positions = path_positions(program, args);
+    let pattern = pattern_position(program, args);
     let mut out = Vec::with_capacity(args.len());
     for (i, arg) in args.iter().enumerate() {
         if positions.contains(&i) {
             out.push(rooted(root, arg)?.to_string_lossy().into_owned());
-        } else if arg.starts_with('/') {
+        } else if arg.starts_with('/') && Some(i) != pattern {
             return Err(format!(
                 "argument {arg:?} is an absolute path in a position the runner does not root; \
                  refusing to read outside the host root"
@@ -973,7 +983,7 @@ async fn evaluate(check: &Check, target: CisTarget, host: &CisHost) -> ControlOu
                     }
                 }
             };
-            let reason = if out.code == Some(0) {
+            let reason = if matches!(verdict, Verdict::Pass | Verdict::Info) || out.code == Some(0) {
                 None
             } else {
                 Some(format!(
@@ -1330,6 +1340,21 @@ mod tests {
             PathBuf::from("/srv/host/etc/shadow")
         );
         assert!(rooted(root, "/../../etc/shadow").is_err());
+    }
+
+    #[test]
+    fn a_grep_pattern_that_looks_like_a_path_is_not_rooted() {
+        let args = vec!["/var/lib/docker".to_owned()];
+        assert_eq!(
+            root_stage_args(Path::new("/srv/host"), "grep", &args).unwrap(),
+            args
+        );
+        // A file argument after the pattern is rooted.
+        let args = vec!["/var/lib/docker".to_owned(), "/proc/mounts".to_owned()];
+        assert_eq!(
+            root_stage_args(Path::new("/srv/host"), "grep", &args).unwrap(),
+            vec!["/var/lib/docker".to_owned(), "/srv/host/proc/mounts".to_owned()]
+        );
     }
 
     #[test]
