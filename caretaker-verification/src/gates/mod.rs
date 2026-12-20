@@ -12,6 +12,7 @@
 //! | `ReleaseConfig`, `DocClaim`, `InstalledBinary` | opt-in release gates, see [`release`] |
 //! | `PublishTarball` | a package tarball built for publish differs from its manifest (extra or missing member, hash, version, licence file) or holds an unsafe member, see [`tarball`] |
 //! | `ResearchClaims` | an opt-in gate: a published claim row lacks the fields WF-RD-001 requires, see [`research`] |
+//! | `CorpusforgeScan`, `CorpusforgeAibom` | corpusforge finds a secret/PII, or its AIBOM is not a JSON object, see [`corpusforge`] |
 //!
 //! Every gate that cannot establish its answer (no `origin`, no network, a timeout, a git error)
 //! yields [`EvidenceStatus::Failed`], never a pass and never an error the caller might ignore.
@@ -21,6 +22,7 @@
 //! There is no waiver flag, no allow-list and no `--skip`: that is the point.
 
 pub mod base_fresh;
+pub mod corpusforge;
 pub mod gate_set;
 pub mod pins_gate;
 pub mod regression;
