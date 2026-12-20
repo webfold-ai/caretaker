@@ -68,14 +68,13 @@ use crate::{Driver, VerificationError, VerificationResult};
 /// How long one audit stage may take before the control is skipped as unevaluable.
 const STAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The only programs an audit stage may run. Every one is a read.
-pub const READ_ONLY_PROGRAMS: &[&str] = &[
-    "cat", "cut", "docker", "find", "getent", "grep", "head", "hostname", "id", "ls", "readlink", "sort",
-    "ss", "stat", "sysctl", "tail", "tr", "uname", "uniq", "wc",
-];
+/// The only programs an audit stage may run. Every one is a read, and each has its argument
+/// shapes checked in [`screen_stage`]. This is deliberately the set the shipped tables use - a
+/// program nobody uses is a surface nobody needs.
+pub const READ_ONLY_PROGRAMS: &[&str] = &["cat", "docker", "getent", "grep", "stat"];
 
-/// The docker subcommands that only read.
-pub const READ_ONLY_DOCKER_SUBCOMMANDS: &[&str] = &["info", "inspect", "ps", "version"];
+/// The docker subcommands that only read. `ps` is not here: no shipped control uses it.
+pub const READ_ONLY_DOCKER_SUBCOMMANDS: &[&str] = &["info", "inspect", "version"];
 
 /// A benchmark family. `Kubernetes` is data only: there is no cluster to execute against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -389,63 +388,183 @@ pub fn screen_audit(control_id: &str, audit: &str) -> Result<Pipeline, CisError>
 
 fn screen_stage(program: &str, args: &[String]) -> Result<(), String> {
     match program {
-        "docker" => {
-            let sub = args
-                .iter()
-                .find(|a| !a.starts_with('-'))
-                .ok_or_else(|| "docker without a subcommand".to_owned())?;
-            if !READ_ONLY_DOCKER_SUBCOMMANDS.contains(&sub.as_str()) {
+        "cat" => screen_cat(args),
+        "grep" => screen_grep(args),
+        "stat" => screen_stat(args),
+        "getent" => screen_getent(args),
+        "docker" => screen_docker(args),
+        other => Err(format!("program {other:?} has no argument-shape screen")),
+    }
+}
+
+/// `cat`: path operands only, no flags.
+fn screen_cat(args: &[String]) -> Result<(), String> {
+    if args.is_empty() {
+        return Err("cat with no path".to_owned());
+    }
+    for a in args {
+        if a.starts_with('-') {
+            return Err(format!("`cat {a}` is a flag; cat takes paths only"));
+        }
+    }
+    Ok(())
+}
+
+/// `grep`: a small flag set, one pattern (positional or `-e`), then file operands.
+fn screen_grep(args: &[String]) -> Result<(), String> {
+    const FLAGS: &[&str] = &["-E", "-F", "-i", "-q", "-v", "-c", "-n", "-s"];
+    let mut have_pattern = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "-e" {
+            if args.get(i + 1).is_none() {
+                return Err("grep -e with no pattern".to_owned());
+            }
+            have_pattern = true;
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') && a.len() > 1 {
+            if !FLAGS.contains(&a.as_str()) {
                 return Err(format!(
-                    "`docker {sub}` is not read-only; allowed: {}",
-                    READ_ONLY_DOCKER_SUBCOMMANDS.join(", ")
+                    "`grep {a}` is not allowed; allowed flags: {}",
+                    FLAGS.join(", ")
                 ));
             }
-            if args
-                .iter()
-                .any(|a| a == "-H" || a == "--host" || a.starts_with("--host="))
-            {
-                return Err(
-                    "docker may not be pointed at another host; the inventory owns the socket".to_owned(),
-                );
+            i += 1;
+            continue;
+        }
+        if !have_pattern {
+            have_pattern = true;
+        }
+        i += 1;
+    }
+    if !have_pattern {
+        return Err("grep with no pattern".to_owned());
+    }
+    Ok(())
+}
+
+/// `stat`: `-c FORMAT` (or `--format=FORMAT`), `-L`, then path operands.
+fn screen_stat(args: &[String]) -> Result<(), String> {
+    let mut i = 0;
+    let mut paths = 0usize;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "-c" || a == "--format" || a == "--printf" {
+            if args.get(i + 1).is_none() {
+                return Err(format!("stat {a} with no format"));
+            }
+            i += 2;
+            continue;
+        }
+        if a == "-L" || a.starts_with("--format=") || a.starts_with("--printf=") {
+            i += 1;
+            continue;
+        }
+        if a.starts_with('-') {
+            return Err(format!(
+                "`stat {a}` is not allowed; use -c FORMAT, -L or --format=FORMAT"
+            ));
+        }
+        paths += 1;
+        i += 1;
+    }
+    if paths == 0 {
+        return Err("stat with no path".to_owned());
+    }
+    Ok(())
+}
+
+/// `getent`: a NSS database name, then optional keys - nothing that could be a path or a flag.
+fn screen_getent(args: &[String]) -> Result<(), String> {
+    const DATABASES: &[&str] = &[
+        "group",
+        "hosts",
+        "networks",
+        "passwd",
+        "protocols",
+        "services",
+        "shadow",
+    ];
+    let Some(database) = args.first() else {
+        return Err("getent with no database".to_owned());
+    };
+    if !DATABASES.contains(&database.as_str()) {
+        return Err(format!(
+            "`getent {database}` is not an allowed database; allowed: {}",
+            DATABASES.join(", ")
+        ));
+    }
+    for a in &args[1..] {
+        if a.starts_with('-') || a.contains('/') {
+            return Err(format!("`getent {a}` is not a plain key"));
+        }
+    }
+    Ok(())
+}
+
+/// `docker`: no global flags (so no `-H` to another host), and a read-only subcommand with
+/// named flags only.
+fn screen_docker(args: &[String]) -> Result<(), String> {
+    let Some(sub) = args.first() else {
+        return Err("docker without a subcommand".to_owned());
+    };
+    if sub.starts_with('-') {
+        return Err(format!(
+            "`docker {sub}` is a global flag; none are allowed (the inventory owns the socket)"
+        ));
+    }
+    if !READ_ONLY_DOCKER_SUBCOMMANDS.contains(&sub.as_str()) {
+        return Err(format!(
+            "`docker {sub}` is not read-only; allowed: {}",
+            READ_ONLY_DOCKER_SUBCOMMANDS.join(", ")
+        ));
+    }
+    let rest = &args[1..];
+    match sub.as_str() {
+        "info" | "version" => {
+            if !rest.is_empty() {
+                return Err(format!("`docker {sub}` takes no arguments here"));
             }
         }
-        "sysctl" => {
-            for a in args {
-                if a == "-w"
-                    || a == "--write"
-                    || a == "-p"
-                    || a == "--load"
-                    || a == "--system"
-                    || a.starts_with("--write=")
-                {
-                    return Err(format!("`sysctl {a}` writes; only reads are allowed"));
+        "inspect" => {
+            const FLAGS: &[&str] = &["-f", "--format", "-s", "--size", "--type"];
+            const TYPES: &[&str] = &["container", "image", "network", "node", "service", "volume"];
+            let mut operands = 0usize;
+            let mut i = 0;
+            while i < rest.len() {
+                let a = &rest[i];
+                if a == "-f" || a == "--format" || a == "--type" {
+                    let Some(value) = rest.get(i + 1) else {
+                        return Err(format!("docker inspect {a} with no value"));
+                    };
+                    if a == "--type" && !TYPES.contains(&value.as_str()) {
+                        return Err(format!(
+                            "docker inspect --type {value:?} is not one of {}",
+                            TYPES.join(", ")
+                        ));
+                    }
+                    i += 2;
+                    continue;
                 }
-            }
-        }
-        "find" => {
-            for a in args {
-                if a == "-delete"
-                    || a == "-exec"
-                    || a == "-execdir"
-                    || a == "-ok"
-                    || a == "-okdir"
-                    || a == "-fprint"
-                    || a == "-fprint0"
-                    || a == "-fprintf"
-                    || a == "-fls"
-                {
+                if a == "-s" || a == "--size" {
+                    i += 1;
+                    continue;
+                }
+                if a.starts_with('-') {
                     return Err(format!(
-                        "`find {a}` acts on the filesystem; only reads are allowed"
+                        "`docker inspect {a}` is not allowed; allowed flags: {}",
+                        FLAGS.join(", ")
                     ));
                 }
+                operands += 1;
+                i += 1;
             }
-        }
-        "sort"
-            if args
-                .iter()
-                .any(|a| a == "-o" || a == "--output" || a.starts_with("--output=")) =>
-        {
-            return Err("`sort -o` writes; only reads are allowed".to_owned());
+            if operands == 0 {
+                return Err("docker inspect with no target".to_owned());
+            }
         }
         _ => {}
     }
@@ -544,55 +663,111 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// Resolve an absolute path argument under the host root, refusing an escape.
+/// Resolve a path argument under the host root and refuse an escape, whether the argument is
+/// absolute, relative (`..`) or a symlink out of the root. The returned path is the lexical
+/// path under the root; the check canonicalises the deepest existing ancestor.
 fn rooted(root: &Path, arg: &str) -> Result<PathBuf, String> {
-    if !arg.starts_with('/') {
-        return Ok(PathBuf::from(arg));
-    }
     let root = normalize(root);
-    let joined = normalize(&root.join(arg.trim_start_matches('/')));
+    let relative = arg.trim_start_matches('/');
+    let joined = if Path::new(arg).is_absolute() {
+        normalize(&root.join(relative))
+    } else {
+        normalize(&root.join(arg))
+    };
     if !joined.starts_with(&root) {
         return Err(format!("path {arg:?} escapes the host root {}", root.display()));
+    }
+    // Lexical normalisation cannot see a symlink, so walk to the deepest existing ancestor and
+    // canonicalise it: a link inside the root that points outside is an escape too.
+    let canonical_root = std::fs::canonicalize(&root)
+        .map_err(|e| format!("cannot resolve host root {}: {e}", root.display()))?;
+    let mut probe = joined.as_path();
+    loop {
+        match std::fs::canonicalize(probe) {
+            Ok(real) => {
+                if !real.starts_with(&canonical_root) {
+                    return Err(format!(
+                        "path {arg:?} resolves to {} outside the host root {}",
+                        real.display(),
+                        canonical_root.display()
+                    ));
+                }
+                break;
+            }
+            Err(_) => match probe.parent() {
+                Some(parent) if parent.starts_with(&root) => probe = parent,
+                _ => break,
+            },
+        }
     }
     Ok(joined)
 }
 
-/// Which argument positions name filesystem paths for `program`.
+/// Which argument positions name filesystem paths for `program`. Option values (a `stat`
+/// format, a `grep -e` pattern) are never paths.
 fn path_positions(program: &str, args: &[String]) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut i = 0;
     match program {
-        "cat" | "stat" | "ls" | "readlink" | "head" | "tail" | "wc" => args
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| !a.starts_with('-'))
-            .map(|(i, _)| i)
-            .collect(),
-        "find" => args
-            .iter()
-            .position(|a| !a.starts_with('-'))
-            .into_iter()
-            .collect(),
-        // grep's first non-option argument is the pattern; the rest are files.
-        "grep" => {
-            let first = args.iter().position(|a| !a.starts_with('-'));
-            match first {
-                Some(i) => ((i + 1)..args.len()).collect(),
-                None => Vec::new(),
+        "cat" => {
+            while i < args.len() {
+                if !args[i].starts_with('-') {
+                    out.push(i);
+                }
+                i += 1;
             }
         }
-        _ => Vec::new(),
+        "stat" => {
+            while i < args.len() {
+                let a = &args[i];
+                if a == "-c" || a == "--format" || a == "--printf" {
+                    i += 2;
+                } else if a.starts_with('-') {
+                    i += 1;
+                } else {
+                    out.push(i);
+                    i += 1;
+                }
+            }
+        }
+        // grep: the pattern (positional or after -e) is not a path; the rest are files.
+        "grep" => {
+            let mut have_pattern = false;
+            while i < args.len() {
+                let a = &args[i];
+                if a == "-e" {
+                    have_pattern = true;
+                    i += 2;
+                    continue;
+                }
+                if a.starts_with('-') && a.len() > 1 {
+                    i += 1;
+                    continue;
+                }
+                if have_pattern {
+                    out.push(i);
+                } else {
+                    have_pattern = true;
+                }
+                i += 1;
+            }
+        }
+        _ => {}
     }
+    out
 }
 
-/// The grep pattern position: an absolute-looking regex there is not a path to root.
+/// The grep pattern position when it is positional: an absolute-looking regex there is not a
+/// path to root.
 fn pattern_position(program: &str, args: &[String]) -> Option<usize> {
-    if program == "grep" {
+    if program == "grep" && !args.iter().any(|a| a == "-e") {
         args.iter().position(|a| !a.starts_with('-'))
     } else {
         None
     }
 }
 
-/// Root the path arguments of one stage and refuse an absolute path anywhere else.
+/// Root every path argument of one stage and refuse an absolute-looking string anywhere else.
 fn root_stage_args(root: &Path, program: &str, args: &[String]) -> Result<Vec<String>, String> {
     let positions = path_positions(program, args);
     let pattern = pattern_position(program, args);
@@ -1133,6 +1308,7 @@ pub async fn run_controls(
     now: DateTime<Utc>,
 ) -> Result<Vec<Evidence>, CisError> {
     screen_controls(controls)?;
+    preflight(controls, host)?;
     let mut rows = Vec::new();
     for group in &controls.groups {
         for check in &group.checks {
@@ -1148,6 +1324,26 @@ pub async fn run_controls(
         }
     }
     Ok(rows)
+}
+
+/// Resolve every audit's path arguments against the host before anything runs, so a control that
+/// would read `../secret` or a symlink out of the root is refused with its id instead of being
+/// executed or silently skipped.
+fn preflight(controls: &ControlsFile, host: &CisHost) -> Result<(), CisError> {
+    for check in controls.checks() {
+        let Some(audit) = check.audit.as_deref().filter(|a| !a.trim().is_empty()) else {
+            continue;
+        };
+        let pipeline = screen_audit(&check.id, audit)?;
+        for stage in &pipeline {
+            let program = stage.first().map(String::as_str).unwrap_or_default();
+            root_stage_args(&host.root, program, &stage[1..]).map_err(|reason| CisError::Refused {
+                control: check.id.clone(),
+                reason,
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// Fold per-control rows into the single row the [`Driver`] contract asks for.
@@ -1333,27 +1529,99 @@ mod tests {
     }
 
     #[test]
+    fn argument_shapes_are_allowlisted() {
+        for audit in [
+            "hostname pwned",
+            "ss -K dst 1.2.3.4",
+            "sysctl kernel.kptr_restrict=0",
+            "sort --compress-program=/bin/sh",
+            "sort -T relative",
+            "docker inspect -H tcp://x web",
+            "getent group /etc/passwd",
+        ] {
+            assert!(screen_audit("1.2.3", audit).is_err(), "{audit} should be refused");
+        }
+        for audit in [
+            "cat /etc/passwd | grep root",
+            "stat -c %a /etc/shadow",
+            "getent group docker",
+            "docker inspect --type container web",
+            "docker info",
+            "docker version",
+        ] {
+            assert!(screen_audit("1.2.4", audit).is_ok(), "{audit} should be allowed");
+        }
+    }
+
+    fn scratch() -> tempfile::TempDir {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.caretaker/test-scratch");
+        std::fs::create_dir_all(&root).unwrap();
+        tempfile::Builder::new()
+            .prefix("cis-unit-")
+            .tempdir_in(root)
+            .unwrap()
+    }
+
+    #[test]
     fn path_rooting_refuses_escape() {
-        let root = Path::new("/srv/host");
+        let dir = scratch();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/shadow"), "x").unwrap();
         assert_eq!(
             rooted(root, "/etc/shadow").unwrap(),
-            PathBuf::from("/srv/host/etc/shadow")
+            normalize(root).join("etc/shadow")
         );
         assert!(rooted(root, "/../../etc/shadow").is_err());
+        assert!(rooted(root, "../secret").is_err());
+    }
+
+    #[test]
+    fn a_symlink_out_of_the_root_is_refused() {
+        let dir = scratch();
+        let root = dir.path();
+        let outside = scratch();
+        std::fs::write(outside.path().join("secret"), "s").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+        for arg in ["link/secret", "/link/secret"] {
+            let err = rooted(root, arg).unwrap_err();
+            assert!(err.contains("outside the host root"), "{arg}: {err}");
+        }
+    }
+
+    #[test]
+    fn option_values_are_not_paths() {
+        let dir = scratch();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/shadow"), "x").unwrap();
+        let args = vec!["-c".to_owned(), "%a".to_owned(), "/etc/shadow".to_owned()];
+        assert_eq!(
+            root_stage_args(root, "stat", &args).unwrap(),
+            vec![
+                "-c".to_owned(),
+                "%a".to_owned(),
+                normalize(root).join("etc/shadow").to_string_lossy().into_owned()
+            ]
+        );
     }
 
     #[test]
     fn a_grep_pattern_that_looks_like_a_path_is_not_rooted() {
+        let dir = scratch();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("proc")).unwrap();
+        std::fs::write(root.join("proc/mounts"), "").unwrap();
         let args = vec!["/var/lib/docker".to_owned()];
-        assert_eq!(
-            root_stage_args(Path::new("/srv/host"), "grep", &args).unwrap(),
-            args
-        );
+        assert_eq!(root_stage_args(root, "grep", &args).unwrap(), args);
         // A file argument after the pattern is rooted.
         let args = vec!["/var/lib/docker".to_owned(), "/proc/mounts".to_owned()];
         assert_eq!(
-            root_stage_args(Path::new("/srv/host"), "grep", &args).unwrap(),
-            vec!["/var/lib/docker".to_owned(), "/srv/host/proc/mounts".to_owned()]
+            root_stage_args(root, "grep", &args).unwrap(),
+            vec![
+                "/var/lib/docker".to_owned(),
+                normalize(root).join("proc/mounts").to_string_lossy().into_owned()
+            ]
         );
     }
 

@@ -136,7 +136,12 @@ async fn red_then_green_isolates_the_violation() {
     // Green: the same fixture, corrected.
     chmod(&root.join("etc/crontab"), 0o600);
     let green = run_linux(root).await;
-    assert_eq!(row(&green, "2.4.1.2").status, EvidenceStatus::Passed);
+    assert_eq!(
+        row(&green, "2.4.1.2").status,
+        EvidenceStatus::Passed,
+        "{}",
+        row(&green, "2.4.1.2").summary
+    );
 
     // Every other control's verdict and summary are unchanged between the two runs.
     let (red, green) = (rows(&red), rows(&green));
@@ -341,4 +346,55 @@ fn the_profile_command_round_trips_as_json() {
     assert_eq!(serde_json::from_str::<ProfileCommand>(&json).unwrap(), command);
     assert!(json.contains("cis_bench"));
     assert!(json.contains("docker"));
+}
+
+fn one_control(id: &str, audit: &str) -> String {
+    format!(
+        r#"
+controls: {{ version: test, id: cis-escape, text: test, type: master }}
+groups:
+  - id: "1"
+    text: test
+    checks:
+      - id: "{id}"
+        text: "reads a path"
+        audit: "{audit}"
+        tests: {{ test_items: [ {{ path: '^(.*)$', set: true }} ] }}
+        scored: true
+"#
+    )
+}
+
+#[tokio::test]
+async fn a_relative_path_escape_is_refused() {
+    let dir = fixture();
+    let root = dir.path().join("host");
+    std::fs::create_dir_all(&root).unwrap();
+    write(dir.path(), "secret", "outside the host root\n");
+    assert!(dir.path().join("secret").is_file());
+    let controls = parse_controls(&one_control("9.1", "cat ../secret")).unwrap();
+    let err = run_controls(&subject(), &controls, CisTarget::Linux, &host(&root), now())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("9.1"), "names the control: {err}");
+    assert!(err.contains("escapes the host root"), "names the escape: {err}");
+}
+
+#[tokio::test]
+async fn a_symlink_out_of_the_host_root_is_refused() {
+    let dir = fixture();
+    let root = dir.path().join("host");
+    std::fs::create_dir_all(&root).unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    write(dir.path(), "outside/secret", "outside the host root\n");
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+    let controls = parse_controls(&one_control("9.2", "cat /link/secret")).unwrap();
+    let err = run_controls(&subject(), &controls, CisTarget::Linux, &host(&root), now())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("9.2"), "names the control: {err}");
+    assert!(err.contains("outside the host root"), "names the escape: {err}");
 }
