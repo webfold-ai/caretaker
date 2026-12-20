@@ -99,6 +99,11 @@ impl Driver for ScanDriver {
             self.paths.clone()
         };
         let mut lines = Vec::new();
+        // The exit code is the authority (corpusforge: 0 clean, 2 findings, else an error); the
+        // summary count is corroboration only, so an exit 2 with a "0 finding(s)" summary still
+        // fails, and an exit 0 whose summary reports findings is a contradiction and fails too.
+        let mut findings = 0usize;
+        let mut problems: Vec<String> = Vec::new();
         for path in &paths {
             let args = vec![
                 "scan".to_owned(),
@@ -115,33 +120,45 @@ impl Driver for ScanDriver {
                         "corpusforge scan",
                         e,
                         started,
-                    ))
+                    ));
                 }
-                Ok(out) => match out.code {
-                    // 0 = clean, 2 = findings; anything else is the tool failing, not a verdict.
-                    Some(0) | Some(2) => lines.push(format!("{path}: {}", out.message())),
-                    code => {
-                        return Ok(failed(
-                            subject,
-                            EvidenceKind::SecretScan,
-                            "corpusforge scan",
-                            format!(
-                                "`{program} scan {path}` exited with {code:?}: {}",
-                                out.message()
-                            ),
-                            started,
-                        ))
+                Ok(out) => {
+                    let summary = out.message();
+                    let n = parse_findings(&summary);
+                    match out.code {
+                        Some(0) => {
+                            if n > 0 {
+                                problems
+                                    .push(format!("{path}: exit 0 but the summary reports {n} finding(s)"));
+                            }
+                            findings += n;
+                        }
+                        Some(2) => {
+                            // Findings, whatever the summary parses to.
+                            findings += n.max(1);
+                            problems.push(format!("{path}: exit 2 (findings)"));
+                        }
+                        code => {
+                            return Ok(failed(
+                                subject,
+                                EvidenceKind::SecretScan,
+                                "corpusforge scan",
+                                format!("`{program} scan {path}` exited with {code:?}: {summary}"),
+                                started,
+                            ));
+                        }
                     }
-                },
+                    lines.push(format!("{path}: {summary}"));
+                }
             }
         }
-        let findings: usize = lines.iter().map(|l| parse_findings(l)).sum();
         let summary = format!(
-            "corpusforge scan: {} path(s), {findings} finding(s)\n{}",
+            "corpusforge scan: {} path(s), {findings} finding(s)\n{}\n{}",
             paths.len(),
-            lines.join("\n")
+            lines.join("\n"),
+            problems.join("\n")
         );
-        if findings > 0 {
+        if findings > 0 || !problems.is_empty() {
             Ok(failed(
                 subject,
                 EvidenceKind::SecretScan,
@@ -204,7 +221,13 @@ impl Driver for AibomDriver {
         }
         let args = vec!["aibom".to_owned(), "-o".to_owned(), out.display().to_string()];
         match run_captured(&program, &args, workdir, &[], AIBOM_TIMEOUT).await {
-            Err(e) => Ok(failed(subject, EvidenceKind::Sbom, "corpusforge aibom", e, started)),
+            Err(e) => Ok(failed(
+                subject,
+                EvidenceKind::Sbom,
+                "corpusforge aibom",
+                e,
+                started,
+            )),
             Ok(p) if !p.success() => Ok(failed(
                 subject,
                 EvidenceKind::Sbom,
@@ -311,6 +334,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exit_2_is_authoritative_even_when_the_summary_says_zero() {
+        let dir = testkit::scratch();
+        let p = dir.path().join("corpusforge");
+        executable(
+            &p,
+            "#!/bin/sh\necho 'corpusforge scan: 1 file(s), 0 finding(s) {}' >&2\nexit 2\n",
+        );
+        let ev = run(
+            &ScanDriver::new(vec![], Some(p.display().to_string())),
+            dir.path(),
+        )
+        .await;
+        assert_eq!(
+            ev.status,
+            EvidenceStatus::Failed,
+            "a non-zero exit must fail regardless of the parsed count: {}",
+            ev.summary
+        );
+        assert!(ev.summary.contains("exit 2"), "{}", ev.summary);
+    }
+
+    #[tokio::test]
     async fn findings_fail_the_gate() {
         let dir = testkit::scratch();
         let p = dir.path().join("corpusforge");
@@ -318,7 +363,11 @@ mod tests {
             &p,
             "#!/bin/sh\necho 'corpusforge scan: 1 file(s), 3 finding(s) {\"SECRET\": 3}' >&2\nexit 2\n",
         );
-        let ev = run(&ScanDriver::new(vec![], Some(p.display().to_string())), dir.path()).await;
+        let ev = run(
+            &ScanDriver::new(vec![], Some(p.display().to_string())),
+            dir.path(),
+        )
+        .await;
         assert_eq!(ev.status, EvidenceStatus::Failed);
         assert_eq!(parse_findings(&ev.summary), 3, "{}", ev.summary);
     }
