@@ -1,0 +1,49 @@
+# CIS-style Kubernetes control table, derived from aquasecurity/kube-bench (Apache-2.0) at
+# acf34ecbf184fdb9e68be176d9e2e4435bb44f1e, cfg/cis-1.23/master.yaml and node.yaml.
+#
+# DATA ONLY: there is no self-managed Kubernetes cluster in the estate, so every control here is
+# marked `type: skip`. The table exists to hold the kube-bench shape (control id, title,
+# predicate, expected value, severity, CIS version, upstream provenance) beside the Linux and
+# Docker tables that do execute. Running this table yields Skipped rows with the reason
+# recorded, never passes.
+#
+# What is carried: the upstream control ids and the check logic shape. What is NOT carried: the
+# CIS Benchmark prose and remediation text; each `text` below is our own one-line description.
+controls:
+  version: "CIS Kubernetes 1.23 (kube-bench@acf34ec) - data only"
+  id: cis-k8s
+  text: "CIS-style Kubernetes control-plane baseline, data only until a cluster exists"
+  type: master
+groups:
+  - id: "1.1"
+    text: "Control plane node configuration files"
+    checks:
+      - id: "1.1.1"
+        text: "The API server pod specification is not writable by others"
+        audit: "stat -c %a /etc/kubernetes/manifests/kube-apiserver.yaml"
+        tests:
+          test_items:
+            - path: '^(\d+)$'
+              compare: { op: bitmask, value: "644" }
+        scored: true
+        severity: high
+        type: skip
+        upstream: { repo: aquasecurity/kube-bench, commit: acf34ecbf184fdb9e68be176d9e2e4435bb44f1e, control: "1.1.1" }
+      - id: "1.1.2"
+        text: "The API server pod specification is owned by root"
+        scored: true
+        severity: high
+        type: skip
+        upstream: { repo: aquasecurity/kube-bench, commit: acf34ecbf184fdb9e68be176d9e2e4435bb44f1e, control: "1.1.2" }
+      - id: "1.1.11"
+        text: "The etcd data directory is private"
+        scored: true
+        severity: high
+        type: skip
+        upstream: { repo: aquasecurity/kube-bench, commit: acf34ecbf184fdb9e68be176d9e2e4435bb44f1e, control: "1.1.11" }
+      - id: "1.1.13"
+        text: "The admin kubeconfig is private"
+        scored: true
+        severity: high
+        type: skip
+        upstream: { repo: aquasecurity/kube-bench, commit: acf34ecbf184fdb9e68be176d9e2e4435bb44f1e, control: "1.1.13" }
