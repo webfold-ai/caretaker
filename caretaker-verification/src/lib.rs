@@ -283,6 +283,20 @@ pub enum ProfileCommand {
     /// Gate: this build box compiles through an sccache `RUSTC_WRAPPER` with a capped local disk
     /// cache (`caretaker-gate build-box`).
     BuildBox,
+    /// Gate: `corpusforge scan` over `paths` (default the checkout root) reports no secret or PII.
+    /// The program is `program`, else `CARETAKER_CORPUSFORGE`, else `corpusforge` on `PATH`; a
+    /// missing binary fails the gate. See [`gates::corpusforge`].
+    CorpusforgeScan {
+        #[serde(default)]
+        paths: Vec<String>,
+        #[serde(default)]
+        program: Option<String>,
+    },
+    /// Gate: `corpusforge aibom -o <file>` writes the AI bill of materials as a JSON object.
+    CorpusforgeAibom {
+        #[serde(default)]
+        program: Option<String>,
+    },
     /// A QA check (visual regression, accessibility, web security). Run by
     /// [`Verifier::run_qa`], which needs a [`qa::check::QaCheckContext`];
     /// `run_profile` reports it as an infrastructure error rather than
@@ -816,6 +830,12 @@ impl Verifier {
                     gates::gate_set::GateSet::BuildBox,
                     None,
                 )),
+                ProfileCommand::CorpusforgeScan { paths, program } => Box::new(
+                    gates::corpusforge::ScanDriver::new(paths.clone(), program.clone()),
+                ),
+                ProfileCommand::CorpusforgeAibom { program } => {
+                    Box::new(gates::corpusforge::AibomDriver::new(program.clone()))
+                }
                 ProfileCommand::NoRegression { command } => {
                     Box::new(gates::regression::NoRegressionDriver::new(command.clone()))
                 }
