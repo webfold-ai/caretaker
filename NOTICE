@@ -127,3 +127,12 @@ rust-lang/rustwide (MIT OR Apache-2.0); the licence texts and the adapted parts 
 webfold-ai/saga (Apache-2.0, The saga authors): saga/crates/saga-pipeline and saga/crates/fleet-lease are taken
 tree-only from saga v0.1.0 (1aeedd937952cfad775b1b47b02ba8678bbff723), with saga's LICENSE, NOTICE and
 ATTRIBUTION.md kept unchanged in saga/.
+
+aquasecurity/kube-bench, aquasecurity/linux-bench and aquasecurity/docker-bench (Apache-2.0, Aqua Security):
+the CIS-style control tables under caretaker-verification/controls/ carry the upstream control ids and check logic,
+re-expressed as read-only predicates by caretaker's own runner (caretaker-verification/src/gates/cis.rs). The CIS
+Benchmark prose and remediation text are copyright CIS and are NOT included; each control's text is caretaker's own
+one-line description. Upstream pins: kube-bench acf34ecbf184fdb9e68be176d9e2e4435bb44f1e (cfg/cis-1.23),
+linux-bench dd376accf0c1516f4365506b5d680c8f26c04e9b (cfg/Ubuntu_24.04), docker-bench c463c39d1c80f3a801073a9187967dbf46588d47
+(cfg/cis-1.6.0). https://github.com/aquasecurity/kube-bench https://github.com/aquasecurity/linux-bench
+https://github.com/aquasecurity/docker-bench

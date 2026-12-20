@@ -1,0 +1,132 @@
+# CIS-style Docker control table, derived from aquasecurity/docker-bench (Apache-2.0) at
+# c463c39d1c80f3a801073a9187967dbf46588d47, cfg/cis-1.6.0/definitions.yaml.
+#
+# What is carried: the upstream control ids and the check logic (what is read, what value is
+# expected, the severity and the scored/manual/skip marking), re-expressed as read-only
+# predicates. What is NOT carried: the CIS Benchmark prose and its remediation text. Every
+# `text` below is our own one-line description. The CIS Benchmark itself is copyright CIS and
+# is not vendored.
+#
+# Controls whose audit needs `docker` are skipped, with the reason recorded, when the docker
+# socket named by the inventory is absent - never passed.
+controls:
+  version: "CIS Docker 1.6.0 (docker-bench@c463c39)"
+  id: cis-docker
+  text: "CIS-style Docker daemon baseline, re-expressed as read-only predicates"
+  type: master
+groups:
+  - id: "1.1"
+    text: "Host configuration"
+    checks:
+      - id: "1.1.1"
+        text: "The container storage directory sits on its own mount"
+        audit: "cat /proc/mounts | grep '/var/lib/docker'"
+        tests:
+          test_items:
+            - path: '^(\S+)'
+              set: true
+        scored: true
+        severity: medium
+        upstream: { repo: aquasecurity/docker-bench, commit: c463c39d1c80f3a801073a9187967dbf46588d47, control: "1.1.1" }
+      - id: "1.1.2"
+        text: "The docker group exists for daemon access control"
+        audit: "getent group docker"
+        tests:
+          test_items:
+            - path: '^(docker):'
+              set: true
+        scored: true
+        severity: medium
+        upstream: { repo: aquasecurity/docker-bench, commit: c463c39d1c80f3a801073a9187967dbf46588d47, control: "1.1.2" }
+
+  - id: "2"
+    text: "Daemon configuration"
+    checks:
+      - id: "2.15"
+        text: "Live restore is enabled so containers survive a daemon restart"
+        audit: "docker info | grep -E 'Live Restore Enabled'"
+        tests:
+          test_items:
+            - path: 'Live Restore Enabled:\s*(\w+)'
+              compare: { op: eq, value: "true" }
+        scored: true
+        severity: medium
+        upstream: { repo: aquasecurity/docker-bench, commit: c463c39d1c80f3a801073a9187967dbf46588d47, control: "2.15" }
+      - id: "2.16"
+        text: "The userland proxy is disabled"
+        audit: "cat /etc/docker/daemon.json | grep 'userland-proxy'"
+        tests:
+          test_items:
+            - path: '"userland-proxy"\s*:\s*(\w+)'
+              compare: { op: eq, value: "false" }
+        scored: true
+        severity: medium
+        upstream: { repo: aquasecurity/docker-bench, commit: c463c39d1c80f3a801073a9187967dbf46588d47, control: "2.16" }
+      - id: "2.17"
+        text: "A daemon-wide seccomp profile is chosen deliberately"
+        type: manual
+        scored: false
+        upstream: { repo: aquasecurity/docker-bench, commit: c463c39d1c80f3a801073a9187967dbf46588d47, control: "2.17" }
+      - id: "2.18"
+        text: "Experimental daemon features are off in production"
+        audit: "docker version | grep -E 'Experimental'"
+        tests:
+          test_items:
+            - path: 'Experimental:\s*(\w+)'
+              compare: { op: eq, value: "false" }
+        scored: true
+        severity: medium
+        upstream: { repo: aquasecurity/docker-bench, commit: c463c39d1c80f3a801073a9187967dbf46588d47, control: "2.18" }
+
+  - id: "3"
+    text: "Daemon files and sockets"
+    checks:
+      - id: "3.6"
+        text: "The docker configuration directory is not writable by others"
+        audit: "stat -c %a /etc/docker"
+        tests:
+          test_items:
+            - path: '^(\d+)$'
+              compare: { op: bitmask, value: "755" }
+        scored: true
+        severity: high
+        upstream: { repo: aquasecurity/docker-bench, commit: c463c39d1c80f3a801073a9187967dbf46588d47, control: "3.6" }
+      - id: "3.16"
+        text: "The docker socket is readable only by root and the docker group"
+        audit: "stat -c %a /var/run/docker.sock"
+        tests:
+          test_items:
+            - path: '^(\d+)$'
+              compare: { op: bitmask, value: "660" }
+        scored: true
+        severity: high
+        upstream: { repo: aquasecurity/docker-bench, commit: c463c39d1c80f3a801073a9187967dbf46588d47, control: "3.16" }
+      - id: "3.18"
+        text: "The daemon configuration file is private"
+        audit: "stat -c %a /etc/docker/daemon.json"
+        tests:
+          test_items:
+            - path: '^(\d+)$'
+              compare: { op: bitmask, value: "600" }
+        scored: true
+        severity: high
+        upstream: { repo: aquasecurity/docker-bench, commit: c463c39d1c80f3a801073a9187967dbf46588d47, control: "3.18" }
+      - id: "3.24"
+        text: "The containerd socket is readable only by root and its group"
+        audit: "stat -c %a /run/containerd/containerd.sock"
+        tests:
+          test_items:
+            - path: '^(\d+)$'
+              compare: { op: bitmask, value: "660" }
+        scored: true
+        severity: high
+        upstream: { repo: aquasecurity/docker-bench, commit: c463c39d1c80f3a801073a9187967dbf46588d47, control: "3.24" }
+
+  - id: "5"
+    text: "Container runtime configuration"
+    checks:
+      - id: "5.5"
+        text: "No container runs privileged"
+        type: manual
+        scored: false
+        upstream: { repo: aquasecurity/docker-bench, commit: c463c39d1c80f3a801073a9187967dbf46588d47, control: "5.5" }

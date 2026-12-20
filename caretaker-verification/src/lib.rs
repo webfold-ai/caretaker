@@ -69,6 +69,9 @@ pub enum VerificationError {
 
     #[error("qa: {0}")]
     Qa(#[from] qa::QaError),
+
+    #[error("cis: {0}")]
+    Cis(#[from] gates::cis::CisError),
 }
 
 pub type VerificationResult<T> = std::result::Result<T, VerificationError>;
@@ -297,6 +300,18 @@ pub enum ProfileCommand {
         #[serde(default)]
         program: Option<String>,
     },
+    /// Gate: a CIS-style control table (kube-bench / linux-bench / docker-bench shape) is executed
+    /// by one read-only runner, one `Evidence` row per control. `controls` is a table path (default:
+    /// the embedded table for `target`), and `inventory` names the host root and docker socket
+    /// (default: `/` and `/var/run/docker.sock`). A control that cannot be evaluated is skipped with
+    /// its reason, never passed. See [`gates::cis`].
+    CisBench {
+        #[serde(default)]
+        controls: Option<String>,
+        target: gates::cis::CisTarget,
+        #[serde(default)]
+        inventory: Option<String>,
+    },
     /// A QA check (visual regression, accessibility, web security). Run by
     /// [`Verifier::run_qa`], which needs a [`qa::check::QaCheckContext`];
     /// `run_profile` reports it as an infrastructure error rather than
@@ -320,6 +335,17 @@ pub trait Driver: Send + Sync {
         runner: &CargoRunner,
         workdir: &Path,
     ) -> VerificationResult<Evidence>;
+
+    /// Every row this driver produces. Most drivers produce one; a control-table runner produces
+    /// one per control. The default keeps the single-row contract.
+    async fn execute_all(
+        &self,
+        subject: &EvaluationSubject,
+        runner: &CargoRunner,
+        workdir: &Path,
+    ) -> VerificationResult<Vec<Evidence>> {
+        Ok(vec![self.execute(subject, runner, workdir).await?])
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -836,6 +862,15 @@ impl Verifier {
                 ProfileCommand::CorpusforgeAibom { program } => {
                     Box::new(gates::corpusforge::AibomDriver::new(program.clone()))
                 }
+                ProfileCommand::CisBench {
+                    controls,
+                    target,
+                    inventory,
+                } => Box::new(gates::cis::CisBenchDriver::new(
+                    controls.clone(),
+                    *target,
+                    inventory.clone(),
+                )),
                 ProfileCommand::NoRegression { command } => {
                     Box::new(gates::regression::NoRegressionDriver::new(command.clone()))
                 }
@@ -860,15 +895,17 @@ impl Verifier {
                     break;
                 }
             };
-            let ev = driver.execute(subject, &self.runner, workdir).await?;
+            let rows = driver.execute_all(subject, &self.runner, workdir).await?;
             // Fail fast: anything that is not a pass (failed, timed out, infrastructure error)
             // stops the profile; the rest would be built on a state already known to be bad.
             // A skip is not a known-bad state: stopping on it would only manufacture more skips.
-            if stops_on(ev.status) {
-                out.push(ev);
+            // A control table returns every row first, so the whole table is reported, not the
+            // first failing control.
+            let stop = rows.iter().any(|ev| stops_on(ev.status));
+            out.extend(rows);
+            if stop {
                 break;
             }
-            out.push(ev);
         }
         // The evidence-record seam: every row a profile returns has passed the
         // ONE redaction function before it can be printed or written.
