@@ -711,6 +711,8 @@ async fn the_face_ignores_the_system_proxy() {
     if std::env::var_os("FREIGHTER_PROXY_CHILD").is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "the_face_ignores_the_system_proxy"])
+            // Keep the child libtest summary out of the workspace target count.
+            .stdout(std::process::Stdio::null())
             .env_clear()
             .env("FREIGHTER_PROXY_CHILD", "1")
             .env("http_proxy", face::dead_url())
