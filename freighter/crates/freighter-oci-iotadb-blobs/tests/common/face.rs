@@ -19,6 +19,12 @@ use sha2::{Digest as _, Sha256};
 
 pub const KEY: &str = "kleis-test-key-0123456789";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HeadFault {
+    WrongEtag,
+    WrongSize,
+}
+
 #[derive(Default)]
 pub struct FaceState {
     /// name -> bytes
@@ -43,8 +49,7 @@ pub struct FaceState {
     pub flip_get_at: Option<usize>,
     pub extra_get_byte: bool,
     pub get_status: Option<u16>,
-    pub wrong_head_etag: bool,
-    pub wrong_head_size: bool,
+    pub head_fault: Option<HeadFault>,
 }
 
 #[derive(Clone, Debug)]
@@ -261,12 +266,12 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
         Method::HEAD => {
             let s = face.state.lock().unwrap();
             match s.blobs.get(name) {
-                Some(blob) if s.wrong_head_size => Response::builder()
+                Some(blob) if s.head_fault == Some(HeadFault::WrongSize) => Response::builder()
                     .status(200)
                     .header(header::CONTENT_LENGTH, blob.len() + 1)
                     .body(Body::empty())
                     .unwrap(),
-                Some(blob) if s.wrong_head_etag => Response::builder()
+                Some(blob) if s.head_fault == Some(HeadFault::WrongEtag) => Response::builder()
                     .status(200)
                     .header(header::CONTENT_LENGTH, blob.len())
                     .header(header::ETAG, "\"wrong\"")

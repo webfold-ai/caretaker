@@ -628,7 +628,7 @@ async fn post_put_rejects_corruption_even_with_matching_headers() {
 #[tokio::test]
 async fn post_put_checks_the_head_digest_when_present() {
     let r = rig().await;
-    r.face.state.lock().unwrap().wrong_head_etag = true;
+    r.face.state.lock().unwrap().head_fault = Some(face::HeadFault::WrongEtag);
     let upload = stage(&r.backend, "etag", b"abc", 1).await;
     let err = r
         .backend
@@ -642,7 +642,7 @@ async fn post_put_checks_the_head_digest_when_present() {
 #[tokio::test]
 async fn post_put_rejects_a_wrong_head_size_before_get() {
     let r = rig().await;
-    r.face.state.lock().unwrap().wrong_head_size = true;
+    r.face.state.lock().unwrap().head_fault = Some(face::HeadFault::WrongSize);
     let upload = stage(&r.backend, "size", b"abc", 1).await;
     let err = r
         .backend
