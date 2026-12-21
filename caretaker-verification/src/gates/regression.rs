@@ -108,24 +108,32 @@ fn context_of(line: &str) -> Option<String> {
 }
 
 fn parse_totals(line: &str) -> Option<Totals> {
-    let rest = line.trim().strip_prefix("test result:")?;
-    let (_, counts) = rest.split_once(". ")?;
-    let mut totals = Totals::default();
-    for part in counts.split(';') {
-        let mut words = part.split_whitespace();
-        let (Some(n), Some(label)) = (words.next(), words.next()) else {
-            continue;
-        };
-        let Ok(n) = n.parse::<usize>() else { continue };
-        match label {
-            "passed" => totals.passed = n,
-            "failed" => totals.failed = n,
-            "ignored" => totals.ignored = n,
-            "measured" => totals.measured = n,
-            _ => {}
-        }
-    }
-    Some(totals)
+    // `test result::...` is an ordinary test, even if its name contains ". ".
+    let rest = line.trim().strip_prefix("test result: ")?;
+    let counts = rest
+        .strip_prefix("ok. ")
+        .or_else(|| rest.strip_prefix("FAILED. "))?;
+    let mut parts = counts.split(';');
+    let mut count = |label: &str| parts.next()?.trim().strip_suffix(label)?.parse().ok();
+    Some(Totals {
+        passed: count(" passed")?,
+        failed: count(" failed")?,
+        ignored: count(" ignored")?,
+        measured: count(" measured")?,
+    })
+}
+
+fn test_body(line: &str) -> Option<&str> {
+    // A child process can finish writing a JSON object without a newline. Only
+    // accept a record immediately after a complete object, never inside a string.
+    let line = if line.starts_with('{') {
+        let mut objects = serde_json::Deserializer::from_str(line).into_iter::<serde_json::Value>();
+        objects.next()?.ok()?;
+        &line[objects.byte_offset()..]
+    } else {
+        line
+    };
+    line.strip_prefix("test ")
 }
 
 /// Parse `cargo test` output (stdout and stderr in one stream, in order). Pure.
@@ -148,7 +156,7 @@ pub fn parse_libtest(output: &str) -> LibtestRun {
             run.result_lines += 1;
             continue;
         }
-        let Some(body) = line.strip_prefix("test ") else {
+        let Some(body) = test_body(line) else {
             continue;
         };
         let Some((name, result)) = body.rsplit_once(" ... ") else {
@@ -185,6 +193,9 @@ pub fn parse_libtest(output: &str) -> LibtestRun {
 /// A reason when the test lines do not add up to libtest's own `test result:` totals (for example
 /// `--quiet`, which prints dots, or interleaved output).
 pub fn check_consistent(run: &LibtestRun) -> Result<(), String> {
+    if run.result_lines == 0 {
+        return Err("no complete libtest summary found".to_owned());
+    }
     if run.parsed == run.reported {
         Ok(())
     } else {
@@ -668,6 +679,52 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 1 measured; 0 filtered out; fini
         );
         assert_eq!(run.parsed, run.reported);
         assert!(check_consistent(&run).is_ok());
+    }
+
+    #[test]
+    fn joined_json_and_result_module_keep_exact_names_and_outcomes() {
+        let output = r#"running 2 tests
+{"note":"}test fake ... ok"}test proxy ... ok
+test result::tests::round_trip ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+"#;
+        let base = parse_libtest(output);
+        check_consistent(&base).unwrap();
+        assert_eq!(base.result_lines, 1);
+        assert_eq!(base.tests["? :: proxy"], TestOutcome::Passed);
+        assert_eq!(base.tests["? :: result::tests::round_trip"], TestOutcome::Passed);
+
+        let head = parse_libtest(
+            r#"running 1 test
+{"status":"error"}test proxy ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+"#,
+        );
+        check_consistent(&head).unwrap();
+        let report = diff_tests(&base.tests, &head.tests);
+        assert!(report.is_regression());
+        assert_eq!(report.regressed[0].now, Now::Failed);
+        assert_eq!(report.regressed[1].now, Now::Removed);
+    }
+
+    #[test]
+    fn malformed_or_truncated_output_cannot_supply_a_pass() {
+        let summary =
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s";
+        for line in [
+            "{broken}test t ... ok",
+            "{}noise test t ... ok",
+            "test t ... FAILED",
+        ] {
+            assert!(check_consistent(&parse_libtest(&format!("{line}\n{summary}"))).is_err());
+        }
+        for output in [
+            "running 1 test",
+            "test result::t ... ok",
+            "test t ... ok\ntest result: ok. 1 passed;",
+        ] {
+            assert!(check_consistent(&parse_libtest(output)).is_err());
+        }
     }
 
     #[test]
