@@ -61,7 +61,9 @@ Freighter still verifies the complete object independently before sending header
   The backend never includes the face's response text, URL or key in these errors.
 - **Startup does not contact the face.** The address and the key file are validated, no request is made, so Freighter and the face can start in either order. The cost: a wrong key or a wrong
   address is found by the first request that needs a blob, not at startup; watch the warning.
-- **After a failed finish the upload survives**, as it does after a digest mismatch: the staged bytes stay and the same session can be finished again once the face is back, without sending the bytes twice.
+- **Retrying a chunked upload.** If the face fails during commit or the digest mismatches, the session retains the bytes acknowledged by `PATCH`.
+  Resuming truncates the staged file to the last acknowledged offset. Retry the final `PUT` on the same session and resend any bytes sent only in the failed `PUT`.
+  A failed single-shot upload has no session to resume. Retry it in full.
 - **Disk bound of the staging directory.** Staged bytes are removed on a successful commit and on `DELETE` of the upload. An upload a client starts and never finishes (or whose finish failed and
   is never retried) keeps its staged bytes until the client deletes the session or an operator removes the file: Freighter mounts no purge task or endpoint (the lifted purge exists, with a
   24 h upload expiry in its default options, but nothing runs it), so nothing expires them. This is the same as on the `fs` backend today. Include open uploads and all in-flight read snapshots in the disk budget.

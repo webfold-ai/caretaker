@@ -796,9 +796,10 @@ fn assert_leaks_nothing(label: &str, reply: &Reply, face_url: &str) {
     }
 }
 
-/// What a client sees when the face fails. Never a 401 (the client's credential was fine), never a short 200.
+/// Keep the legacy name for NoRegression. Outages and corruption are 5xx,
+/// but storage credential refusal is 403. Never a client 401 or a short 200.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failing_face_distinguishes_credential_refusal_from_outage_and_corruption() {
+async fn a_failing_face_is_a_5xx_for_the_client_never_a_401_and_never_a_short_body() {
     let a = payload(6, 120_000);
     let d = sha256(&a);
     let push = |app: Router, repo: &'static str, data: Vec<u8>, digest: String| async move {

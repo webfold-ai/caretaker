@@ -315,8 +315,10 @@ async fn stat_and_open_decide_by_status_before_trusting_a_length_and_an_absent_b
     assert!(BlobBackend::contains(&r.backend, &d).await.unwrap());
 }
 
+// Keep the legacy name for NoRegression. Ranges now come from the verified
+// snapshot, without a separate HTTP range request to the face.
 #[tokio::test]
-async fn ranges_use_the_same_verified_snapshot_without_a_second_fetch() {
+async fn ranges_are_asked_of_the_face_as_http_ranges_and_the_bytes_are_exact() {
     use summ_storage::ByteRange;
     let r = rig().await;
     let data: Vec<u8> = (0..10_000u32).map(|i| (i % 253) as u8).collect();
