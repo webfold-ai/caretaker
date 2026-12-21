@@ -9,7 +9,7 @@
 //! 4. A diff captured against the base.
 //! 5. The resulting commit SHA + lockfile digest.
 //!
-//! Every spawned command passes through a `sangsec::toolpolicy::ToolRule`
+//! Every spawned command passes through a `talon::toolpolicy::ToolRule`
 //! check before it runs. The default rule table allows `cargo`, `git`
 //! (read-only + the controlled push path), and nothing else.
 //!
@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chrono::Utc;
-use sangsec::toolpolicy::{CredentialRef, ToolRule};
+use talon::toolpolicy::{CredentialRef, ToolRule};
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 use thiserror::Error;

@@ -47,10 +47,10 @@ should bind only to a private service network. Archive extraction rejects links,
 files, traversal paths, Git metadata paths, more than 50,000 entries, or more
 than 512 MiB expanded data. It creates synthetic local commits because the
 provider archive does not include the original Git objects. Syndesi runs its
-deterministic review rules. When `CARETAKER_SANGSEC_EXECUTABLE` points to an
-operator-configured `sangsec-scan` binary, Sangsec adds source-signature findings only for
+deterministic review rules. When `CARETAKER_TALON_EXECUTABLE` points to an
+operator-configured `talon-scan` binary, Talon adds source-signature findings only for
 added or modified lines from the same synthetic commit pair; an optional
-`CARETAKER_SANGSEC_RULES_DIR` adds operator-managed YARA/Sigma/Semgrep rules.
+`CARETAKER_TALON_RULES_DIR` adds operator-managed YARA/Sigma/Semgrep rules.
 Matched pattern text is omitted from findings. The optional model pass is disabled by default.
 Successful runs are retained in memory and exposed at
 `GET /api/v1/reviews/results`. Queue persistence is optional; inline diff-comment
@@ -87,14 +87,14 @@ proof-producing project annotations remain follow-on work.
 | PR/MR intake, diff refs, comments, check results | caretaker GitHub App / GitLab adapter and canonical change lifecycle |
 | Diff and source review; deterministic line findings | Syndesi `code_review` invoked by `caretaker-review`; do not fork its rule engine |
 | Callers, tests, impact radius, code navigation | Syndesi code graph / MCP; do not create a second graph |
-| Security investigation and vulnerability checks | Sangsec/Talon policy and authorized security tools; scope findings to the reviewed repository and pinned SHA |
+| Security investigation and vulnerability checks | Talon policy and authorized security tools; scope findings to the reviewed repository and pinned SHA |
 | Known-vulnerability localization | Optional Antares specialist when configured; it is one analyzer, not the product or the only security path |
-| Vulnerability lifecycle | Mantis is a useful workflow reference: history/threat context → dedupe/critique → sandboxed reproduction → patch → re-attack → calibrated report; compose those stages behind caretaker/Sangsec policy instead of importing its Python/ADK harness |
+| Vulnerability lifecycle | Mantis is a useful workflow reference: history/threat context → dedupe/critique → sandboxed reproduction → patch → re-attack → calibrated report; compose those stages behind caretaker/Talon policy instead of importing its Python/ADK harness |
 | Agent-facing API and web-surface checks | On relevant changes, verify the repo's advertised HTTP/API/OAuth/MCP contracts with evidence; an optional Is Agentic-style public-surface audit can be a separate read-only job, not a security score or a default scan against arbitrary URLs |
 | Regression-test analysis | Review diff coverage and existing test conventions; flag missing behavioral cases, and optionally draft focused tests through a research → plan → implement → verify workflow |
 | Formal verification specialist | Typed `ProofPlan` gate in `caretaker-review`: Charon → Aeneas → Lean for kernel-backed proof; optional Z3 stays a separate diagnostic and cannot prove a Rust claim on its own |
 | Agent plan, annotations, bounded fix proposal | `webfold-coding-agent`; Intent is the operator-facing plan/review surface |
-| Tool policy, authorization and decision receipts | Sangsec/Talon and Telos; a review agent cannot approve or merge its own patch |
+| Tool policy, authorization and decision receipts | Talon and Telos; a review agent cannot approve or merge its own patch |
 | Model/provider routing and cost telemetry | existing model gateway / Switchyard path; Conduit hooks carry lifecycle events |
 | Source history and prior accepted/rejected findings | MemoryFold checkpoints/search plus IotaDB relations; no new memory database |
 | Durable authorization decision | Telos policy and receipt, tied to the exact head SHA and review policy digest |
@@ -114,7 +114,7 @@ proof-producing project annotations remain follow-on work.
 
 These are capability targets, not claims that each incumbent has been cloned
 or that the current Webfold components are already wired together. Strix-like
-security investigation is opt-in, bounded by Sangsec/Talon, and runs only for
+security investigation is opt-in, bounded by Talon, and runs only for
 repositories and targets explicitly authorized by the operator. A review
 webhook verifies and normalizes events, then sends each complete delivery
 batch through a bounded in-memory intake channel. The consumer deduplicates
@@ -137,12 +137,12 @@ discarding review history. Without this setting, queue and result state remain
 volatile. Protect the file and its parent directory as repository metadata.
 
 Optional OpenAI-compatible model profiles run after Syndesi and the optional
-Sangsec signature scan. Configure `CARETAKER_MODEL_GATEWAY_URL` and
+Talon signature scan. Configure `CARETAKER_MODEL_GATEWAY_URL` and
 `CARETAKER_REVIEW_MODEL` together; the general profile is operator-selected
 and can use a small, low-cost model. Optionally set
 `CARETAKER_REVIEW_SECURITY_MODEL` to a separate security specialist model. It
 runs only when deterministic findings signal security risk, including
-Sangsec-origin findings and security-related categories or titles. The
+Talon-origin findings and security-related categories or titles. The
 security profile gets a narrower prompt and a 900-token completion cap; the
 general pass has a 1,200-token cap. Both use the same gateway, egress policy,
 90-second timeout, and 256 KiB diff bound. `CARETAKER_MODEL_API_KEY` is optional for

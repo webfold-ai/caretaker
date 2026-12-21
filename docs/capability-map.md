@@ -204,7 +204,7 @@ named systems are staged.
 | Durable review-queue recovery | — | ● | — | ● (optional atomic queue snapshots; webhook ack waits for persistence when configured) |
 | Deterministic checks before model review | — | ● | — | ● (Syndesi runs deterministic review when configured) |
 | Repository graph and change-impact context | ● | — | ● | ● (Syndesi graph; integration pending) |
-| Security-tool policy and bounded investigation | ● | — | — | ● (optional Sangsec signature scan is wired to changed lines; Talon/Sangsec policy composition pending) |
+| Security-tool policy and bounded investigation | ● | — | — | ● (optional Talon signature scan is wired to changed lines; Talon policy composition pending) |
 | Specialist model review with configurable model and changed-line grounding | — | ● | — | ● (optional OpenAI-compatible gateway pass; per-finding model routing pending) |
 | Review memory and accepted/rejected feedback | — | — | ● | ● (optional MemoryFold history recall for model context is wired; disposition capture and durable review-memory promotion pending) |
 | Optional known-vulnerability localization | — | — | — | ● (Antares is an optional specialist) |
@@ -232,7 +232,7 @@ security certification.
 caretaker owns the **lifecycle** of these checks (run or ingest, gate, record,
 publish as a required forge check, baseline review). It does not render pages
 or detect vulnerabilities: producers do (`webfold-qa`, `webfold`,
-`sangsec-scan --web`) and caretaker consumes their versioned JSON. See
+`talon-scan --web`) and caretaker consumes their versioned JSON. See
 `docs/qa-checks.md`.
 
 | Capability | Argos / Lost Pixel | caretaker |
@@ -246,7 +246,7 @@ or detect vulnerabilities: producers do (`webfold-qa`, `webfold`,
 | Agent may propose, never decide | — | ★ (`proposed` status with the proposing principal; a human still decides) |
 | Optional governance gate before a decision (TeloS) | — | ● (`BaselineGate` trait; no telos dependency; unavailable gate denies) |
 | WCAG findings with SC id / level / severity / selector gating a change | — | ● (threshold by severity and level; advisory findings opt in) |
-| Passive web-security findings gating a change (`--fail-on`) | — | ● (JSON and SARIF 2.1.0 from `sangsec-scan --web`) |
+| Passive web-security findings gating a change (`--fail-on`) | — | ● (JSON and SARIF 2.1.0 from `talon-scan --web`) |
 | Suppressions that must carry a reason and an expiry | — | ★ (expired entries stop applying and are reported) |
 | Run a configured producer safely | — | ★ (no shell, operator executable allowlist, argument-prefix allowlist, cleared environment, timeout, output caps) |
 | Ingest a report CI already produced | ● | ● |

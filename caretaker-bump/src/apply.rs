@@ -44,6 +44,7 @@ use crate::changelog;
 use crate::commit::ConventionalCommit;
 use crate::crates::{
     refuse_already_published, release_crates, CrateReceipt, CrateReleaseError, CrateReleaseOptions,
+    CrateReleaseOutcome,
 };
 use crate::evidence::{emit_bump, install_file_sink, VersionBumpEvent};
 use crate::image::{publish_image_tags, release_images, ImageDigest, ImageReleaseError, ImageReleaseOptions};
@@ -248,11 +249,11 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
     let crates = if crate::crates::has_crate_targets(targets) {
         with_snapshot_rollback(&snapshot, "publish crates", || {
             stage_release_manifest(&req)?;
-            release_crates(targets, req.plan.next, req.repo_root, req.cargo_toml, &req.crates)
+            release_crates(targets, req.repo_root, req.cargo_toml, &req.crates)
                 .map_err(ApplyError::CrateRelease)
         })?
     } else {
-        Vec::new()
+        CrateReleaseOutcome::default()
     };
 
     // The image half: push by digest now, tag after the commit.
@@ -382,7 +383,7 @@ struct StepCtx<'a> {
     signer_receipt: &'a SignerReceipt,
     registry_receipt: &'a RegistryReceipt,
     images: &'a [ImageDigest],
-    crates: &'a [CrateReceipt],
+    crates: &'a CrateReleaseOutcome,
 }
 
 fn run_steps(
@@ -456,7 +457,7 @@ fn run_steps(
         signer.clone(),
         registry_note.clone(),
         images,
-        crates,
+        &crates.receipts,
     );
 
     // Step 5: stage and commit exactly the files this bump changed. The pathspec on `commit` is what
@@ -504,15 +505,20 @@ fn run_steps(
                 .join("\n"),
         );
     }
-    if !crates.is_empty() {
+    if !crates.receipts.is_empty() {
         commit_msg.push_str("\n\n");
         commit_msg.push_str(
             &crates
+                .receipts
                 .iter()
                 .map(|krate| format!("crate {krate}"))
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
+    }
+    if let Some(note) = crates.note() {
+        commit_msg.push_str("\n\n");
+        commit_msg.push_str(&note);
     }
     let mut commit: Vec<&str> = vec!["commit", "-m", &commit_msg, "--"];
     commit.extend(paths.iter().map(String::as_str));
@@ -534,7 +540,8 @@ fn run_steps(
         evidence,
         registry: registry_receipt.clone(),
         images: images.to_vec(),
-        crates: crates.to_vec(),
+        crates: crates.receipts.clone(),
+        crate_deferral: crates.note(),
     })
 }
 
@@ -701,6 +708,9 @@ pub struct ApplyOutcome {
     /// The crates published for this release, with their versions and digests (empty when no crate
     /// target is configured). Also recorded in the release commit body and the signed evidence.
     pub crates: Vec<CrateReceipt>,
+    /// The crate-publish deferral note recorded in the release commit body, if any (no credential
+    /// provider, or `--no-publish`). The tag was still made.
+    pub crate_deferral: Option<String>,
 }
 
 /// Where the bump's signed evidence event went.
@@ -808,7 +818,7 @@ fn select_signer(key_file: Option<&Path>) -> Result<(Signer, SignerReceipt), Str
             Ok((signer, receipt))
         }
         None => {
-            let signer = Signer::generate();
+            let signer = Signer::generate().map_err(|e| e.to_string())?;
             let receipt = SignerReceipt::Ephemeral {
                 key_id: signer.signing_key_id().to_owned(),
             };
@@ -980,7 +990,7 @@ mod evidence_receipt_tests {
             &req,
             &tmp.path().join("no-such-dir").join("evidence.jsonl"),
             &snap,
-            Signer::generate(),
+            Signer::generate().unwrap(),
             None,
             &[],
             &[],
@@ -996,7 +1006,7 @@ mod evidence_receipt_tests {
         let path = tmp.path().join("evidence.jsonl");
         let req = request(tmp.path(), plan());
         let snap = Snapshot::take(&[&path]).unwrap();
-        write_evidence(&req, &path, &snap, Signer::generate(), None, &[], &[]).unwrap();
+        write_evidence(&req, &path, &snap, Signer::generate().unwrap(), None, &[], &[]).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
     }
 
@@ -1009,14 +1019,14 @@ mod evidence_receipt_tests {
 
     fn stable() -> SignerReceipt {
         SignerReceipt::Stable {
-            key_id: "ed25519:abcd".into(),
+            key_id: "ml-dsa-87:abcd".into(),
             key_file: PathBuf::from("/k/seed"),
         }
     }
 
     fn ephemeral() -> SignerReceipt {
         SignerReceipt::Ephemeral {
-            key_id: "ed25519:dead".into(),
+            key_id: "ml-dsa-87:dead".into(),
         }
     }
 
@@ -1036,14 +1046,16 @@ mod evidence_receipt_tests {
     fn the_receipt_names_the_key_and_never_implies_a_chain_it_cannot_check() {
         let p = PathBuf::from("/r/evidence.jsonl");
         let s = receipt(EvidenceOutcome::Committed(p.clone()), stable());
-        assert!(s.describe().contains("signed by ed25519:abcd (key from /k/seed)"));
+        assert!(s
+            .describe()
+            .contains("signed by ml-dsa-87:abcd (key from /k/seed)"));
         assert!(!s.describe().contains("CANNOT"));
         assert!(s.is_verifiable());
 
         let e = receipt(EvidenceOutcome::Committed(p), ephemeral());
         let d = e.describe();
         assert!(
-            d.contains("ed25519:dead") && d.contains("not kept") && d.contains("CANNOT be verified"),
+            d.contains("ml-dsa-87:dead") && d.contains("not kept") && d.contains("CANNOT be verified"),
             "{d}"
         );
         assert!(d.contains(SIGNING_KEY_ENV), "it must say how to fix it: {d}");
@@ -1066,7 +1078,7 @@ mod evidence_receipt_tests {
         };
         let d = r.describe();
         assert_eq!(d, "evidence: NOT WRITTEN: disk full", "{d}");
-        for forbidden in ["signed by", "verify", "ed25519", "key"] {
+        for forbidden in ["signed by", "verify", "ml-dsa-87", "key"] {
             assert!(
                 !d.contains(forbidden),
                 "a not-written receipt must not mention `{forbidden}`: {d}"
@@ -1860,6 +1872,9 @@ mod crate_release_tests {
 
     use std::sync::Mutex;
 
+    /// Tests that read or write the process environment hold this.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
     struct StaticSource(PublishedInventory);
 
     impl RegistrySource for StaticSource {
@@ -1977,6 +1992,7 @@ mod crate_release_tests {
             credential_provider: Some("cargo:token-from-stdin"),
             cargo: None,
             target_dir: None,
+            no_publish: false,
         }
     }
 
@@ -2050,23 +2066,17 @@ mod crate_release_tests {
         assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
     }
 
-    /// (b) A missing credential-provider environment refuses fail-closed before any publish.
+    /// A missing credential-provider environment DEFERS the publish: the release commit records
+    /// the deferral and the tag is still made (the tag is the ladder's deliverable).
     #[test]
-    fn a_missing_credential_provider_refuses_before_any_publish() {
-        static ENV_LOCK: Mutex<()> = Mutex::new(());
+    fn a_missing_credential_provider_defers_the_publish_and_still_tags() {
         let _env = ENV_LOCK.lock().unwrap();
         let var = crate::crates::credential_provider_env("freighter");
         let saved = std::env::var(&var).ok();
         std::env::remove_var(&var);
-        std::env::set_var(
-            crate::crates::index_env("freighter"),
-            "sparse+https://registry.invalid/index/",
-        );
 
         let d = repo_with_crate_target();
         let p = d.path();
-        let before_cargo = std::fs::read(p.join("Cargo.toml")).unwrap();
-        let before_head = git(p, &["rev-parse", "HEAD"]);
         let rec = publisher(p, false);
         let source = StaticSource(PublishedInventory::from_versions(["0.1.0"]));
 
@@ -2083,18 +2093,20 @@ mod crate_release_tests {
             Some(value) => std::env::set_var(&var, value),
             None => std::env::remove_var(&var),
         }
-        std::env::remove_var(crate::crates::index_env("freighter"));
-        let err = result.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                ApplyError::CrateRelease(CrateReleaseError::MissingCredentialProvider { .. })
-            ),
-            "{err}"
-        );
+        let outcome = result.unwrap();
         assert!(rec.calls.lock().unwrap().is_empty(), "the crate was published");
-        assert_eq!(std::fs::read(p.join("Cargo.toml")).unwrap(), before_cargo);
-        assert_eq!(git(p, &["rev-parse", "HEAD"]), before_head);
+        assert!(outcome.crates.is_empty());
+        assert_eq!(
+            outcome.crate_deferral.as_deref(),
+            Some("crate publish deferred: no credential provider")
+        );
+        assert_eq!(outcome.tag, "v0.1.1");
+        assert_eq!(git(p, &["tag", "-l", "v0.1.1"]), "v0.1.1");
+        let commit_body = git(p, &["log", "-1", "--format=%B"]);
+        assert!(
+            commit_body.contains("crate publish deferred: no credential provider"),
+            "{commit_body}"
+        );
     }
 
     /// (c) A failed publish leaves no release commit and no tag: nothing in git to unwind.
@@ -2186,6 +2198,7 @@ mod crate_release_tests {
             credential_provider: Some("cargo:token-from-stdin"),
             cargo: None,
             target_dir: None,
+            no_publish: false,
         };
 
         let outcome = apply(request(p, &source, opts)).unwrap();

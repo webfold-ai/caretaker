@@ -1,4 +1,4 @@
-# The 2026-12 tag ladder (rounds 1-9)
+# The 2026-12 tag ladder (rounds 1-10)
 
 The rule in [git-pins.md](git-pins.md) - a repository that releases is consumed by `tag = "vX.Y.Z"`,
 never by a `rev` - was applied to the fleet's crates bottom-up in December 2026 (Orca item 426).
@@ -20,6 +20,11 @@ Round 9 (apeiron's v0.4.1) needed no force either: PR 86's conventional `fix(gpu
 patch 0.4.0 -> 0.4.1 - the rung that carries the item 631 fix for the regression v0.4.0 itself carries (PR 80's
 one-pass quantize emitter lost its loop bounds). v0.4.0 is unmoved; the gate added the three 631 reproductions
 on the build box's GPU to the usual full-tree count.
+Round 10 (apeiron's v0.4.2) needed no force either: PR 89's conventional `fix(gpu):` subject planned the
+patch 0.4.1 -> 0.4.2 - the rung that carries the item 633 fix (the split-K flash's `red[0]` reuse race). It was the first
+rung whose repository declares crate release targets, so it waited at the registry guard until the tool made the crate
+publish conditional (caretaker PR #127, Orca item 647); the apply then took the guard's recorded allowance and the publish
+was deferred in the release body. v0.4.1 is unmoved; the gate added the four 633 device rows to the usual full-tree count.
 
 ## Rounds 1-3
 
@@ -40,7 +45,7 @@ on the build box's GPU to the usual full-tree count.
 | 3 | tokenizer | 0.1.0 (tag v0.1.1 existed, never bumped) | **0.1.2** | v0.1.2 (f427cfb9) | 20 passed / 0 failed |
 | 3 | boost | 0.1.0, no tag | **0.1.1** | v0.1.1 (517bfa1a) | 83 passed / 0 failed (first tag) |
 | 3 | modelfold | 0.1.1 | **0.1.2** | v0.1.2 (dbdd12ce) | 528 passed / 7 failed / 3 ignored, identical to the v0.1.1 gate |
-| 3 | talon (`sangsec`) | 0.1.0 | **0.1.1** | v0.1.1 (1ba384f9) | 170 passed / 3 failed / 5 ignored (the rule-pack regex data test) |
+| 3 | talon | 0.1.0 | **0.1.1** | v0.1.1 (1ba384f9) | 170 passed / 3 failed / 5 ignored (the rule-pack regex data test) |
 | 3 | iotadb | 0.2.0 | **0.2.1** | v0.2.1 (232f6048) | 1,485 passed / 2 failed / 9 ignored, one test filtered for memory |
 
 ## Round 4
@@ -55,8 +60,8 @@ container, so a row compares like with like.
 | servelet | 0.1.0 | **0.1.1** | v0.1.1 (014381ca) | 233 / 0 / 0 over 47 suites | 233 / 0 / 0 | 233 / 0 / 0 | wirefold rev 28d8757 -> v0.2.1 (apeiron arrives at v0.2.0) |
 | autofold | 0.1.0 | **0.1.1** | v0.1.1 (309bca5f) | 216 / 2 / 1 over 2 suites | 216 / 2 / 1 | 216 / 2 / 1 | apeiron, boost, guardfold, wirefold by tag; one compatibility fix (boost v0.1.1's `ModelFileError` mapped to the AutoUnit error string) |
 | verdict | 0.1.0 | **0.1.1** (first tag) | v0.1.1 (d7212ed0) | 11 / 0 / 1 over 4 suites | 11 / 0 / 1 | 11 / 0 / 1 | autofold rev 9fe9e7e9 -> v0.1.1 |
-| talon (`sangsec`) | 0.1.1 | **0.1.2** | v0.1.2 (8d32c487) | 207 / 4 / 8 over 9 suites | 207 / 4 / 8 | 207 / 4 / 8 | verdict rev 662b292e -> v0.1.1 (the revision carried modelfold 0.1.0 by revision) |
-| iotadb | 0.2.1 | **0.2.2** | v0.2.2 (37ebe174) | lib 1,486 / 2 / 9, `--memory 20000`, the lake-profile fixture re-derivation included and passing | lib 1,486 / 2 / 9, the lake-profile test alone 147.65 s, 11,755,800 KB peak RSS | lib 1,486 / 2 / 9, the lake-profile test alone 155.11 s, 11,755,708 KB peak RSS | sangsec v0.1.1 -> v0.1.2 (verdict by tag, modelfold 0.1.0 gone), transport v0.5.0 -> v0.5.1 (apeiron rev 1c3d4a1 gone); the servelet move refused (below) |
+| talon | 0.1.1 | **0.1.2** | v0.1.2 (8d32c487) | 207 / 4 / 8 over 9 suites | 207 / 4 / 8 | 207 / 4 / 8 | verdict rev 662b292e -> v0.1.1 (the revision carried modelfold 0.1.0 by revision) |
+| iotadb | 0.2.1 | **0.2.2** | v0.2.2 (37ebe174) | lib 1,486 / 2 / 9, `--memory 20000`, the lake-profile fixture re-derivation included and passing | lib 1,486 / 2 / 9, the lake-profile test alone 147.65 s, 11,755,800 KB peak RSS | lib 1,486 / 2 / 9, the lake-profile test alone 155.11 s, 11,755,708 KB peak RSS | talon v0.1.1 -> v0.1.2 (verdict by tag, modelfold 0.1.0 gone), transport v0.5.0 -> v0.5.1 (apeiron rev 1c3d4a1 gone); the servelet move refused (below) |
 
 ## Round 5
 
@@ -91,9 +96,9 @@ column the same at the re-pinned head.
 | repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
 |---|---|---|---|---|---|---|
 | iotadb | 0.3.0 | **0.3.1** | v0.3.1 (5b0cd052 -> c6813d716f24557fb320775e2380622d335ab74d = main c6813d71) | build rc 0; lib 1,491 / 0 / 9; `iotadb-codeindex` 13 / 0 over 4 result lines | build rc 0; lib 1,491 / 0 / 9; `iotadb-codeindex` 13 / 0 | statfold rev f7fda2a6 -> tag v0.1.0 (the annotated tag of 2026-12-10 that names exactly the pinned commit): one manifest line and the lock's source id, re-pin commit 4c105b6d; `plan` read `bump: patch` (the `deps(statfold):` subject; the two squash subjects since v0.3.0, `chore(bench):` and `docs:`, add no bump), the apply `--no-sign` with no force, and the release wrote its own CHANGELOG section (0.3.1), which round 5's forced bump could not; release commit c6813d71, main and the tag pushed in one session |
-| caretaker (this repository; PR #111, merged as caretaker main 3a99d9db at 20:43:47Z) | iotadb rev 0a773cb5 (two manifests), wirefold rev 28d8757 | **iotadb v0.3.1, wirefold v0.2.1** | v0.3.1 (c6813d71), v0.2.1 (2e453229), consumed | iotadb 1/1/1 (revision), wirefold 3/3/4, apeiron 3/3/4, transport 1/1/2; 24 revision sources, lock 923; check / clippy -D warnings / fmt rc 0; caretaker-ml 11 / 0 / 0 + 7 / 0 / 0; 16 packages 288 / 9 / 3 over 39 result lines (the nine: `executor-oci`'s docker-backed rows, no daemon in the container) | iotadb 1/1/1 (tag), statfold 1/1/1 (tag v0.1.0), servelet x5 at tag v0.1.1; wirefold 3/3/4, apeiron 4/4/5, transport 1/1/2 - the surviving copies enter through the root workspace's `sangsec` revision and telos-policy's own lock (below); 15 revision sources, lock 890; check / clippy / fmt rc 0; caretaker-ml 11 / 0 / 0 + 7 / 0 / 0; 287 / 10 / 3 (the same nine, plus the `executor-microvm` admission flake: two tests of that suite, `live_charges_are_summed_from_the_ledger_and_stop_admission_at_the_budget` and `agent_entries_are_written_and_counted_in_the_ledger`, size a charge from one `MemAvailable` read while `admit` re-reads it (`admission.rs:214`; the assertions at `:587` and `:749`); measured twice - 3 of 18 and 2 of 18 full-suite runs by the writer, 3 of 42 and 0 of 42 by the independent review, base then head - and alone 3 / 3 at both commits) | the three revision pins in `caretaker-ml`, `lease-client-iotadb` (a dev-dependency) and `cargo-remote` to tags; caretaker's own source is untouched and every public signature caretaker calls is unchanged between the revision and the tag, although iotadb changed 13 files under `src/validation/` and `src/resp.rs` on the way (+4,449 / -367; 390 files in the whole tree): of the 22 `pub` item lines of `src/resp.rs` 20 are verbatim and two (`serve`, `pg_serve`) are rustfmt reflows with the same parameters and return type, and under `src/validation` only two `pub fn` signatures differ, both reflows too (`profile_diff_with_threshold`, `from_rows`), so the suites are identical apart from that admission flake |
+| caretaker (this repository; PR #111, merged as caretaker main 3a99d9db at 20:43:47Z) | iotadb rev 0a773cb5 (two manifests), wirefold rev 28d8757 | **iotadb v0.3.1, wirefold v0.2.1** | v0.3.1 (c6813d71), v0.2.1 (2e453229), consumed | iotadb 1/1/1 (revision), wirefold 3/3/4, apeiron 3/3/4, transport 1/1/2; 24 revision sources, lock 923; check / clippy -D warnings / fmt rc 0; caretaker-ml 11 / 0 / 0 + 7 / 0 / 0; 16 packages 288 / 9 / 3 over 39 result lines (the nine: `executor-oci`'s docker-backed rows, no daemon in the container) | iotadb 1/1/1 (tag), statfold 1/1/1 (tag v0.1.0), servelet x5 at tag v0.1.1; wirefold 3/3/4, apeiron 4/4/5, transport 1/1/2 - the surviving copies enter through the root workspace's `talon` revision and telos-policy's own lock (below); 15 revision sources, lock 890; check / clippy / fmt rc 0; caretaker-ml 11 / 0 / 0 + 7 / 0 / 0; 287 / 10 / 3 (the same nine, plus the `executor-microvm` admission flake: two tests of that suite, `live_charges_are_summed_from_the_ledger_and_stop_admission_at_the_budget` and `agent_entries_are_written_and_counted_in_the_ledger`, size a charge from one `MemAvailable` read while `admit` re-reads it (`admission.rs:214`; the assertions at `:587` and `:749`); measured twice - 3 of 18 and 2 of 18 full-suite runs by the writer, 3 of 42 and 0 of 42 by the independent review, base then head - and alone 3 / 3 at both commits) | the three revision pins in `caretaker-ml`, `lease-client-iotadb` (a dev-dependency) and `cargo-remote` to tags; caretaker's own source is untouched and every public signature caretaker calls is unchanged between the revision and the tag, although iotadb changed 13 files under `src/validation/` and `src/resp.rs` on the way (+4,449 / -367; 390 files in the whole tree): of the 22 `pub` item lines of `src/resp.rs` 20 are verbatim and two (`serve`, `pg_serve`) are rustfmt reflows with the same parameters and return type, and under `src/validation` only two `pub fn` signatures differ, both reflows too (`profile_diff_with_threshold`, `from_rows`), so the suites are identical apart from that admission flake |
 | webfold (PR #313, merged as webfold main ea1b0f77 at 20:43:55Z) | iotadb / kleis / iotadb-bm25 tag v0.3.0 | **tag v0.3.1** | v0.3.1 (c6813d71), consumed | revision sources 1 (statfold rev f7fda2a6, through iotadb's manifest); 535 lock packages, every first-party crate one source; check / clippy -D warnings / fmt rc 0; webfold-core 341 / 0 / 0, webfold-seo 1,790 / 0 / 4, webfold-wizard 56 / 0 / 0, webfold-view 614 / 1 / 3, webfold 2,246 / 27 / 16 over 113 result lines | revision sources **0** (statfold 0/0/1 at tag v0.1.0); 535 lock packages, no registry version moved, eight registry crates with a target-specific edge re-resolved among copies the lock already held; check / clippy / fmt rc 0; the five suites identical to main by count and by failing + ignored name | five pin lines in three manifests, the root crate's requirement 0.3.0 -> 0.3.1; iotadb-log resolves at the same source |
-| caretaker (this repository; PR #113) | sangsec rev ce8732be (0.1.0) | **talon v0.1.2** | v0.1.2 (8d32c487), consumed | apeiron 4/4/5, wirefold 3/3/4 (default graph / full lock / Cargo.lock); caretaker-review 4 / 0 / 0; caretaker-worker 13 / 0 / 0; check / clippy -D warnings / fmt rc 0 | apeiron 1/1/3, wirefold 1/1/2; caretaker-review 4 / 0 / 0; caretaker-worker 13 / 0 / 0; check / clippy / fmt rc 0; workspace test 3,042 / 0 / 13 | the root workspace's `sangsec` pin from a revision to talon's tag v0.1.2; no call-site change - `src/toolpolicy.rs` is byte-identical between the two commits and caretaker-worker's only import (`toolpolicy::{CredentialRef, ToolRule}`) is unchanged - and Cargo.lock's sangsec subgraph moves to the tag releases (apeiron v0.2.0, wirefold v0.2.1, modelfold v0.1.2, verdict v0.1.1) |
+| caretaker (this repository; PR #113) | talon rev ce8732be (0.1.0) | **talon v0.1.2** | v0.1.2 (8d32c487), consumed | apeiron 4/4/5, wirefold 3/3/4 (default graph / full lock / Cargo.lock); caretaker-review 4 / 0 / 0; caretaker-worker 13 / 0 / 0; check / clippy -D warnings / fmt rc 0 | apeiron 1/1/3, wirefold 1/1/2; caretaker-review 4 / 0 / 0; caretaker-worker 13 / 0 / 0; check / clippy / fmt rc 0; workspace test 3,042 / 0 / 13 | the root workspace's `talon` pin from a revision to talon's tag v0.1.2; no call-site change - `src/toolpolicy.rs` is byte-identical between the two commits and caretaker-worker's only import (`toolpolicy::{CredentialRef, ToolRule}`) is unchanged - and Cargo.lock's talon subgraph moves to the tag releases (apeiron v0.2.0, wirefold v0.2.1, modelfold v0.1.2, verdict v0.1.1) |
 
 ## Round 7
 
@@ -156,25 +161,41 @@ v0.4.0).
 
 ## Round 10
 
-telos, seated at main 2b416fc0 (PR 37 merged): 31 commits over v0.1.1. `plan` read 0.1.0 -> 0.2.0
-(minor, 31 commits) with no force. The manifest's current version is 0.1.0 even though v0.1.1 is the
-highest tag (v0.1.1 was cut at the same pre-import commit da069f1e without a manifest bump); the
-derived NEXT version is the expected v0.2.0. The tag is annotated and unsigned per the ladder's
-owner ruling. The release commit body carries both Operately ids and the Orca line by hand (the tool
-has no `--task-id` and reads no task-id environment variable). The full-tree gate ran at the release
-tree: `cargo build --locked --workspace` rc 0, `cargo test --locked --workspace --no-run` rc 0, each
-test binary on its own under a per-binary timeout: 1,975 passed / 4 ignored, plus the named failures
-(telos-hook's five table-drift rows, telos-harness lib's five, the box-run/R-H table rows). The
-bwrap sandbox rows are green in an ephemeral container with bubblewrap installed (pipeline_stages
-6/6, telos-runtime 107/107, telos-agent's sandbox row). The extra gates: wasm32 400/400 kept, 4/4
-redacted, 0 traps; the doc gate rc 0; policy_reader 13/13. `clippy -D warnings` and `rustfmt
---check` are red at the base (main) itself - 26 clippy errors, all in telos-harness, and 923 rustfmt
-diffs - pre-existing and recorded, not introduced by the rung.
+apeiron, seated at main 2a6c4c17 (PR 89, the item 633 fix: `fix(gpu): flash_partial determinism - one workgroup
+barrier after each racy red[0] read`; and b4f8dba2, which declared the repository's two crate release targets): two
+commits over v0.4.1. `plan` read 0.4.1 -> 0.4.2 (patch, 2 commits) with no force, so the tool's own path cut it.
+The registry guard read `registry-unverified` for both targets - freighter's Cargo index is not configured on the
+build box, and the guard never passes an unreadable registry - and the tool of the time would also have published
+both crates before the tag, so the first attempt held at the guard (Orca item 645, the coordinator's ruling D) with
+the full-tree gate and the four 633 device rows finished and recorded. caretaker PR #127 (Orca item 647) then made
+the crate publish conditional on a credential provider and read per-target member versions, and the second attempt
+applied with the guard's own recorded allowance (`--allow-unverified-registry`, item 426's ruling), the publish
+deferred in the release body (`crate publish deferred: no credential provider`; the freighter publish is a later
+rung). The clone was fresh on the build box (`fetch --tags` first) and main and the tag were pushed in one session.
+The full-tree gate ran at the release commit 2a6c4c17 in an ephemeral 4-core container: `cargo build --locked
+--workspace --features gpu` rc 0, `cargo build --locked --workspace` rc 0, then `cargo test --locked --workspace
+--no-run` and each of the 134 test binaries on its own under a per-binary timeout, 1,528 passed / 6 failed / 123
+ignored, plus doc-tests 9 / 2 / 5 - the v0.4.1 gate's counts exactly, the 133 common rows identical and the one new
+row (PR 89's `gpu_flash_partial_repeat`) empty without `--features gpu`. The failures are the same eight environment
+classes as round 9 (four coopmat SPIR-V rows - the container has no `glslc` -, the 4-core affinity test, the
+`/tmp/apeiron` fixture the pack test assumes, and two doc-tests). Main did not move between the gate and the apply
+(re-read in the apply session), so no delta gate was needed. The four 633 rows ran at the same commit on the build
+box's RTX 3060 under the item lease, the serving crate pinned to the commit in a private clone: the same prompt twice
+on the real checkpoint is bit-identical - apeiron's `gpu_flash_partial_repeat` reads 0 of 144 differing buffer reads at
+both positions (94 at v0.4.1), 20,760 per-stage records are byte-identical and 0 of 248,320 boundary logits differ
+between two fresh processes, and the chain's `same_prompt_twice_is_bit_identical_on_the_real_checkpoint` passes; the
+identity table keeps the five quantize-emitting builders byte-identical to their ea6d077a forms (apeiron's own pin
+5/5 `same` at 903 / 1069 / 843 / 955 / 1125 words) and moves by exactly one row, `flash_partial_bytes` - 3136 words,
+FNV-1a b6ba13d5d54b32d0, against v0.4.1's 3132 words, 2fed19b05a8bbf0e: the one barrier's four words - while the
+serving crate's 44-row `basis_identity` table reads 33 of 44 `same` (34 at v0.4.1), the moved row
+`DIFF fork=12528 apeiron=12544`;
+`every_width_pins_the_sequential_greedy_tokens` is pinned at every width 2..=40 (width 4 included) with the fixture
+directory set, without which the test passes vacuously; and `vram_pool_device_chain_weighted_sum_and_eviction` reads
+worst |dev| 0.615 over row scale 35.46 (as at v0.4.1).
 
 | repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
 |---|---|---|---|---|---|---|
-| telos | v0.1.1 (manifest 0.1.0) | **0.2.0** | v0.2.0 (c564c73d -> 5a8cc01ad9c9155b6cf102c418375246a08024c4 = main 5a8cc01a) | 2b416fc0 (v0.1.0 and v0.1.1 deref da069f1e, unmoved) | 5a8cc01a `release(telos-core): bump 0.1.0 → 0.2.0 [caretakers-bump]` | agentvfs and 8 workspace members on the inherited version 0.1.0 -> 0.2.0; the tag is what the four consumers re-pin by |
-
+| apeiron | 0.4.1 | **0.4.2** | v0.4.2 (20fb82d8 -> f7ae7eadf0662df4de944a1e79530d44fb028949 = main f7ae7ead) | 2a6c4c17 (v0.4.1 derefs f9969a86, unmoved; v0.4.0 derefs 921ee002, unmoved) | f7ae7ead `release(apeiron): bump 0.4.1 → 0.4.2 [caretakers-bump]` | `plan` read 0.4.1 -> 0.4.2 (patch, 2 commits: PR 89 2a6c4c1, the registry chore b4f8dba), no force; the tag is annotated and unsigned per the ladder's owner ruling; `registry-unverified allowed` and `crate publish deferred: no credential provider` recorded in the release body; full gate at 2a6c4c17 1,528 / 6 / 123 over 134 binaries plus doc-tests 9 / 2 / 5, no new failure class; the four 633 device rows green on the build box's GPU |
 
 ## Refusals, verbatim
 
@@ -188,6 +209,7 @@ diffs - pre-existing and recorded, not introduced by the rung.
 - Round 6, iotadb (the apply's flag, resolved in the same session): `error: unexpected argument '--no-sign' found` - `--no-sign` is the tool's top-level option and was given after the subcommand; nothing was applied, and `--package iotadb --no-sign apply` is the form.
 - Round 6, caretaker (the lock refresh, resolved in the same session): `error: specification `wirefold` is ambiguous` - four wirefold 0.1.0 revision sources in the lock; the changed manifests force wirefold's re-resolution, so `cargo update -p iotadb` alone was the refresh.
 - Round 6, the gate's user (an environment finding, recorded so no lane re-learns it): run as root, iotadb's two blob GC review rows report `this row needs a non-root user: the directory permission did not stop a write` and the codeindex tests' scratch root is left owned by root (`create scratch: Os { code: 13, kind: PermissionDenied, message: "Permission denied" }`); every round-6 gate ran as a non-root user, and both read as they do in CI (lib 1,491 / 0 / 9, codeindex 13 / 0).
+- Round 10, apeiron (the registry guard: the first attempt held, the tool was fixed, the second applied): `Error: registry-unverified: could not verify one or more configured registries (registry-unverified: private/apeiron-derive: registry adapter mismatch for freighter/cargo/apeiron-derive: private registry `freighter` has no Cargo index configured; set CARETAKERS_BUMP_REGISTRY_FREIGHTER_INDEX_URL; registry-unverified: private/apeiron: ... the same words for apeiron); pass --allow-unverified-registry <reason> to record an explicit allowance on apply`. The two crate targets apeiron declared after v0.4.1 made the guard read freighter, which is not configured on the build box, and the tool of the time would have published both crates before the tag - at the workspace version for both, wrong for apeiron-derive 0.1.0. Nothing was forced or hand-cut: the rung waited (ruling D) with its gate and device rows recorded, caretaker PR #127 (Orca item 647) made the publish conditional on a credential provider and per-target, and the apply then took the guard's own recorded allowance (`--allow-unverified-registry`, the reason in the release body) with the publish deferred in the body. The freighter publish is a later rung (item 534, on the owner's registry credential, item 629).
 
 ## What the ladder left, and why
 
@@ -205,7 +227,7 @@ No first-party crate has more than one source id in the default graph or in the 
 - Resolved in round 6, in this repository (PR #111): caretaker's own three revision pins
   (`caretaker-ml/Cargo.toml` and `roadrunner/crates/lease-client-iotadb/Cargo.toml` on iotadb rev
   0a773cb5, `roadrunner/crates/cargo-remote/Cargo.toml` on wirefold rev 28d8757) name release tags.
-  iotadb is one source here now. The root workspace's `sangsec` (talon) pin followed in PR #113:
+  iotadb is one source here now. The root workspace's `talon` pin followed in PR #113:
   rev ce8732be -> tag v0.1.2 (8d32c487), with no call-site change (`src/toolpolicy.rs` is
   byte-identical between the two commits). The apeiron and wirefold revisions that remain enter
   through `telos-policy` (telos tag v0.1.0, whose own manifest pins apeiron rev 85b404b8 and

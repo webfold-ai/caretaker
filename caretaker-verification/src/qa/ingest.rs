@@ -7,8 +7,8 @@
 //! |--------------------|---------------------------------------------------------|
 //! | `CaretakerQa`      | the native envelope (`"schema": "caretaker.qa-report"`) |
 //! | `WebfoldQa`        | `webfold-qa visual run` `report.json` (`"version": 1`)  |
-//! | `SangsecJson`      | `sangsec-scan --web --format json` (`sangsec.web.report/1`) |
-//! | `Sarif`            | any SARIF 2.1.0 file (sangsec `--format sarif`)         |
+//! | `TalonJson`      | `talon-scan --web --format json` (`talon.web.report/1`) |
+//! | `Sarif`            | any SARIF 2.1.0 file (talon `--format sarif`)         |
 //! | `WebfoldA11yLines` | webfold `A11yFinding::summary_line` lines               |
 //!
 //! Every parser tolerates unknown fields (producers add fields in minor
@@ -71,7 +71,7 @@ pub enum ReportFormat {
     Auto,
     CaretakerQa,
     WebfoldQa,
-    SangsecJson,
+    TalonJson,
     Sarif,
     WebfoldA11yLines,
 }
@@ -167,7 +167,7 @@ pub fn parse_report(
             match format {
                 ReportFormat::CaretakerQa => parse_native(value)?,
                 ReportFormat::WebfoldQa => parse_webfold_qa(value, opts)?,
-                ReportFormat::SangsecJson => parse_sangsec_json(value, opts)?,
+                ReportFormat::TalonJson => parse_talon_json(value, opts)?,
                 ReportFormat::Sarif => parse_sarif(value, opts)?,
                 ReportFormat::Auto | ReportFormat::WebfoldA11yLines => {
                     return Err(IngestError::UnknownFormat)
@@ -195,9 +195,9 @@ pub fn detect(value: &Value) -> Result<ReportFormat, IngestError> {
     if obj
         .get("schema")
         .and_then(Value::as_str)
-        .is_some_and(|s| s.starts_with("sangsec.web.report/"))
+        .is_some_and(|s| s.starts_with("talon.web.report/"))
     {
-        return Ok(ReportFormat::SangsecJson);
+        return Ok(ReportFormat::TalonJson);
     }
     if obj.get("runs").is_some_and(Value::is_array)
         && obj.get("version").and_then(Value::as_str) == Some("2.1.0")
@@ -599,10 +599,10 @@ pub fn wcag_level(sc: &str) -> Option<A11yLevel> {
 }
 
 // ---------------------------------------------------------------------------
-// sangsec-scan --web (JSON)
+// talon-scan --web (JSON)
 // ---------------------------------------------------------------------------
 
-const SS: &str = "sangsec-scan";
+const SS: &str = "talon-scan";
 
 #[derive(Deserialize)]
 struct SsReport {
@@ -652,11 +652,11 @@ fn parse_security_severity(s: &str) -> Result<SecuritySeverity, IngestError> {
     SecuritySeverity::parse(s).ok_or_else(|| malformed(SS, format!("unknown severity `{s}`")))
 }
 
-fn parse_sangsec_json(value: Value, opts: &IngestOptions) -> Result<QaRunReport, IngestError> {
+fn parse_talon_json(value: Value, opts: &IngestOptions) -> Result<QaRunReport, IngestError> {
     let report: SsReport = serde_json::from_value(value)?;
     let major = report
         .schema
-        .strip_prefix("sangsec.web.report/")
+        .strip_prefix("talon.web.report/")
         .ok_or_else(|| malformed(SS, format!("unexpected schema id `{}`", report.schema)))?;
     SchemaVersion::from_json(&Value::String(major.to_owned()))?.ensure_supported()?;
 
@@ -1155,10 +1155,10 @@ mod tests {
         ));
     }
 
-    fn sangsec_json() -> Value {
+    fn talon_json() -> Value {
         json!({
-            "schema": "sangsec.web.report/1",
-            "tool": {"name": "sangsec-scan", "version": "0.3.0"},
+            "schema": "talon.web.report/1",
+            "tool": {"name": "talon-scan", "version": "0.3.0"},
             "summary": {"inputs": 1, "records": 4, "skipped": 0, "truncated_bodies": 0, "findings": 3,
                         "suppressed": 1, "gating": 2, "fail_on": "high", "by_severity": {}},
             "findings": [
@@ -1178,14 +1178,14 @@ mod tests {
     }
 
     #[test]
-    fn sangsec_json_is_normalised() {
+    fn talon_json_is_normalised() {
         let report = parse_report(
-            &serde_json::to_vec(&sangsec_json()).unwrap(),
+            &serde_json::to_vec(&talon_json()).unwrap(),
             ReportFormat::Auto,
             &IngestOptions::default(),
         )
         .unwrap();
-        assert_eq!(report.producer, "sangsec-scan");
+        assert_eq!(report.producer, "talon-scan");
         assert_eq!(report.producer_version, "0.3.0");
         assert_eq!(report.security.len(), 3);
         let csp = &report.security[0];
@@ -1202,9 +1202,9 @@ mod tests {
     }
 
     #[test]
-    fn sangsec_unknown_major_and_bad_severity() {
-        let mut r = sangsec_json();
-        r["schema"] = json!("sangsec.web.report/2");
+    fn talon_unknown_major_and_bad_severity() {
+        let mut r = talon_json();
+        r["schema"] = json!("talon.web.report/2");
         assert!(matches!(
             parse_report(
                 &serde_json::to_vec(&r).unwrap(),
@@ -1216,7 +1216,7 @@ mod tests {
                 ..
             }))
         ));
-        let mut r = sangsec_json();
+        let mut r = talon_json();
         r["findings"][0]["severity"] = json!("apocalyptic");
         assert!(matches!(
             parse_report(
@@ -1233,7 +1233,7 @@ mod tests {
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
             "version": "2.1.0",
             "runs": [{
-                "tool": {"driver": {"name": "sangsec-scan", "version": "0.3.0", "rules": [
+                "tool": {"driver": {"name": "talon-scan", "version": "0.3.0", "rules": [
                     {"id": "SS-WEB-HDR-001", "shortDescription": {"text": "Missing CSP"}, "helpUri": "https://owasp.org/x"}
                 ]}},
                 "results": [
@@ -1260,7 +1260,7 @@ mod tests {
             &IngestOptions::default(),
         )
         .unwrap();
-        assert_eq!(report.producer, "sangsec-scan");
+        assert_eq!(report.producer, "talon-scan");
         assert_eq!(report.security.len(), 2);
         assert_eq!(report.security[0].severity, Some(SecuritySeverity::High));
         assert_eq!(report.security[0].title.as_deref(), Some("Missing CSP"));

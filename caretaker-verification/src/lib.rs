@@ -32,6 +32,8 @@ pub mod gates;
 /// checks, all from one model (Orca item 129). `caretakerctl model_check` drives it.
 pub mod model_diagram;
 pub mod qa;
+/// What each gate row proved, did not prove and the next safe step (Orca item 365).
+pub mod report;
 
 use std::path::Path;
 
@@ -67,6 +69,9 @@ pub enum VerificationError {
 
     #[error("qa: {0}")]
     Qa(#[from] qa::QaError),
+
+    #[error("cis: {0}")]
+    Cis(#[from] gates::cis::CisError),
 }
 
 pub type VerificationResult<T> = std::result::Result<T, VerificationError>;
@@ -281,6 +286,47 @@ pub enum ProfileCommand {
     /// Gate: this build box compiles through an sccache `RUSTC_WRAPPER` with a capped local disk
     /// cache (`caretaker-gate build-box`).
     BuildBox,
+    /// Gate: `corpusforge scan` over `paths` (default the checkout root) reports no secret or PII.
+    /// The program is `program`, else `CARETAKER_CORPUSFORGE`, else `corpusforge` on `PATH`; a
+    /// missing binary fails the gate. See [`gates::corpusforge`].
+    CorpusforgeScan {
+        #[serde(default)]
+        paths: Vec<String>,
+        #[serde(default)]
+        program: Option<String>,
+    },
+    /// Gate: `corpusforge aibom -o <file>` writes the AI bill of materials as a JSON object.
+    CorpusforgeAibom {
+        #[serde(default)]
+        program: Option<String>,
+    },
+    /// Gate: a CIS-style control table (kube-bench / linux-bench / docker-bench shape) is executed
+    /// by one read-only runner, one `Evidence` row per control. `controls` is a table path (default:
+    /// the embedded table for `target`), and `inventory` names the host root and docker socket
+    /// (default: `/` and `/var/run/docker.sock`). A control that cannot be evaluated is skipped with
+    /// its reason, never passed. See [`gates::cis`].
+    CisBench {
+        #[serde(default)]
+        controls: Option<String>,
+        target: gates::cis::CisTarget,
+        #[serde(default)]
+        inventory: Option<String>,
+    },
+    /// Gate: an advisory finding on a dependency is cleared only by a VEX statement from the
+    /// local VEX store (`vexhub`, default `.vex/`) whose product PURL matches the dependency at
+    /// the exact version and whose status is `not_affected` or `fixed`. `affected`,
+    /// `under_investigation` or no statement leaves the advisory standing. `advisories` is the
+    /// JSON report (default `.caretaker/advisories.json`). See [`gates::advisory`].
+    DependencyAdvisories {
+        #[serde(default)]
+        advisories: Option<String>,
+        #[serde(default)]
+        vexhub: Option<String>,
+        /// The pinned feed origins (an origin allow-list). An empty list trusts no statement, so
+        /// no advisory can be cleared; a document or statement from any other origin is refused.
+        #[serde(default)]
+        feeds: Vec<String>,
+    },
     /// A QA check (visual regression, accessibility, web security). Run by
     /// [`Verifier::run_qa`], which needs a [`qa::check::QaCheckContext`];
     /// `run_profile` reports it as an infrastructure error rather than
@@ -304,6 +350,17 @@ pub trait Driver: Send + Sync {
         runner: &CargoRunner,
         workdir: &Path,
     ) -> VerificationResult<Evidence>;
+
+    /// Every row this driver produces. Most drivers produce one; a control-table runner produces
+    /// one per control. The default keeps the single-row contract.
+    async fn execute_all(
+        &self,
+        subject: &EvaluationSubject,
+        runner: &CargoRunner,
+        workdir: &Path,
+    ) -> VerificationResult<Vec<Evidence>> {
+        Ok(vec![self.execute(subject, runner, workdir).await?])
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -814,6 +871,30 @@ impl Verifier {
                     gates::gate_set::GateSet::BuildBox,
                     None,
                 )),
+                ProfileCommand::CorpusforgeScan { paths, program } => Box::new(
+                    gates::corpusforge::ScanDriver::new(paths.clone(), program.clone()),
+                ),
+                ProfileCommand::CorpusforgeAibom { program } => {
+                    Box::new(gates::corpusforge::AibomDriver::new(program.clone()))
+                }
+                ProfileCommand::CisBench {
+                    controls,
+                    target,
+                    inventory,
+                } => Box::new(gates::cis::CisBenchDriver::new(
+                    controls.clone(),
+                    *target,
+                    inventory.clone(),
+                )),
+                ProfileCommand::DependencyAdvisories {
+                    advisories,
+                    vexhub,
+                    feeds,
+                } => Box::new(gates::advisory::DependencyAdvisoryDriver::new(
+                    advisories.clone(),
+                    vexhub.clone(),
+                    feeds.clone(),
+                )),
                 ProfileCommand::NoRegression { command } => {
                     Box::new(gates::regression::NoRegressionDriver::new(command.clone()))
                 }
@@ -838,14 +919,17 @@ impl Verifier {
                     break;
                 }
             };
-            let ev = driver.execute(subject, &self.runner, workdir).await?;
+            let rows = driver.execute_all(subject, &self.runner, workdir).await?;
             // Fail fast: anything that is not a pass (failed, timed out, infrastructure error)
             // stops the profile; the rest would be built on a state already known to be bad.
-            if !ev.status.counts_as_passed() {
-                out.push(ev);
+            // A skip is not a known-bad state: stopping on it would only manufacture more skips.
+            // A control table returns every row first, so the whole table is reported, not the
+            // first failing control.
+            let stop = rows.iter().any(|ev| stops_on(ev.status));
+            out.extend(rows);
+            if stop {
                 break;
             }
-            out.push(ev);
         }
         // The evidence-record seam: every row a profile returns has passed the
         // ONE redaction function before it can be printed or written.
@@ -854,6 +938,14 @@ impl Verifier {
         }
         Ok(out)
     }
+}
+
+/// Does this row's status stop the profile?
+///
+/// Failed, timed out, infrastructure error, neutral, cancelled and the non-terminal states stop
+/// it. A `Skipped` row does not: the gate did not run, and the gates after it still can.
+pub fn stops_on(status: EvidenceStatus) -> bool {
+    !matches!(status, EvidenceStatus::Passed | EvidenceStatus::Skipped)
 }
 
 #[cfg(test)]
@@ -878,6 +970,25 @@ mod tests {
     }
 
     use caretaker_domain::ProfileId;
+
+    #[test]
+    fn a_profile_does_not_stop_after_a_skip() {
+        // No driver emits `Skipped` today (the design page records this), so the rule is tested
+        // where it lives: the fail-fast decision.
+        assert!(!stops_on(EvidenceStatus::Skipped));
+        assert!(!stops_on(EvidenceStatus::Passed));
+        for status in [
+            EvidenceStatus::Failed,
+            EvidenceStatus::TimedOut,
+            EvidenceStatus::InfrastructureError,
+            EvidenceStatus::Neutral,
+            EvidenceStatus::Cancelled,
+            EvidenceStatus::Pending,
+            EvidenceStatus::Running,
+        ] {
+            assert!(stops_on(status), "{status:?}");
+        }
+    }
 
     #[test]
     fn gate_profiles_run_the_gates_and_round_trip() {

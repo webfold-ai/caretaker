@@ -145,8 +145,8 @@ impl Default for A11yGate {
 #[serde(deny_unknown_fields, default)]
 pub struct SecurityGate {
     /// Findings at or above this severity gate (same scale as
-    /// `sangsec-scan --fail-on`). `"none"` disables severity gating;
-    /// unrated findings (custom rules) always gate, as in sangsec.
+    /// `talon-scan --fail-on`). `"none"` disables severity gating;
+    /// unrated findings (custom rules) always gate, as in talon.
     #[serde(
         deserialize_with = "de_security_threshold",
         serialize_with = "ser_security_threshold"
@@ -743,7 +743,7 @@ fn evaluate_security(
 }
 
 /// Is this (unsuppressed) security finding gating under `gate`? Mirrors
-/// `sangsec-scan --fail-on`: unrated findings always gate.
+/// `talon-scan --fail-on`: unrated findings always gate.
 pub fn is_security_gating(f: &SecurityFinding, gate: &SecurityGate) -> bool {
     match f.severity {
         None => true,

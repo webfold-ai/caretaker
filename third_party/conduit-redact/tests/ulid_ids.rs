@@ -205,6 +205,47 @@ fn the_bare_ulid_control_is_zero_of_two_hundred() {
 }
 
 #[test]
+fn caretaker_ids_survive_a_compound_identifier() {
+    // The same cut the LangWatch compounds get (`compound_ids.rs`): an id
+    // followed by `:` or `/` is one segment of a compound, and the id rules
+    // read the segment. A path, a colon-joined receipt and a dotted file name,
+    // with the quiet fixture and with a ULID that clears the threshold behind
+    // `chg_` - the only kind the layer ever replaces.
+    let fixture = fixture();
+    let quiet = fixture[34];
+    let (loud, _) = loudest("chg_", 1_767_225_600_000);
+    let mut kept = 0;
+    for id in [
+        format!("chg_{quiet}"),
+        format!("tenant_{quiet}"),
+        loud.clone(),
+    ] {
+        for sample in [
+            format!("{id}:applied"),
+            format!("receipt polrec_{quiet} for {id}"),
+            format!("/changes/{id}/review"),
+            format!("{id}.json"),
+            format!("evt_{quiet}:{id}:finding_{quiet}"),
+        ] {
+            for (seam, out) in [
+                ("output", redact_output(&sample)),
+                ("transcript", redact(&sample)),
+            ] {
+                assert_eq!(
+                    out.text,
+                    sample,
+                    "{seam} changed {sample}: {:?}",
+                    out.counts.entries()
+                );
+                assert_eq!(out.counts.total(), 0);
+                kept += 1;
+            }
+        }
+    }
+    println!("CARETAKER_COMPOUND_KEPT={kept} samples (2 quiet, 1 loud) x 2 seams");
+}
+
+#[test]
 fn a_lower_case_id_is_an_id_too() {
     // ULIDs are case-insensitive and caretaker's `FromStr` keeps whatever case it is
     // handed after the prefix, so both spellings are ids.

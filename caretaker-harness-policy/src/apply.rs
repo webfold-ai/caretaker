@@ -27,7 +27,7 @@ use caretaker_domain::harness_policy::{
     ReviewProof, StepStatus,
 };
 use caretaker_domain::identifier::PolicyReceiptId;
-use caretaker_evidence::{PolicyApplyEvent, SignedEvidence, Signer};
+use caretaker_evidence::{PolicyApplyEvent, SignedEvidence};
 use chrono::Utc;
 use serde::Serialize;
 use tracing::instrument;
@@ -36,6 +36,7 @@ use crate::forge::PullRequests;
 
 use crate::check;
 use crate::record::{self, ChainHeads, RecordSpec};
+use crate::signing::{RecordSigner, SignError};
 use crate::store::{self, PolicyPaths, StreamLine};
 use crate::verify::{self, ChainReport, RecordVerdict, Tamper};
 use crate::{review, EngineError, TrustedKeys};
@@ -94,7 +95,7 @@ impl<'a> Path<'a> {
     /// Sign the record for how the command ended, append it to the stream, and write the receipt.
     fn finish(
         &mut self,
-        signer: &Signer,
+        signer: &dyn RecordSigner,
         outcome: &str,
         reason: &str,
         detail: &str,
@@ -114,7 +115,13 @@ impl<'a> Path<'a> {
             diff_digest: self.diff_digest.as_ref(),
             heads: &heads,
         });
-        let (signed, line) = record::sign_line(signer, &event)?;
+        let (signed, line) = match record::sign_line(signer, &event) {
+            Ok(signed) => signed,
+            // A backend that cannot sign is a refusal, never a `Signed` receipt: no record is
+            // appended (it would be unsigned), and the receipt names the error class only.
+            Err(EngineError::Signing(error)) => return self.signing_refused(&heads, &error),
+            Err(other) => return Err(other),
+        };
         store::append_line(&self.paths.evidence_file(), &line)?;
         let record_digest = record::line_digest(&line);
         self.step(
@@ -150,6 +157,43 @@ impl<'a> Path<'a> {
         store::write_receipt(self.paths, &receipt)?;
         Ok(receipt)
     }
+
+    /// The refusal a failed signing backend leaves: a receipt whose outcome is `Refused`, whose
+    /// reason is `signing-failed`, whose detail is the error's class (never a token or a URL), and
+    /// no record at all - an unsigned line in the stream would be worse than none.
+    fn signing_refused(
+        &mut self,
+        heads: &ChainHeads,
+        error: &SignError,
+    ) -> Result<PolicyReceipt, EngineError> {
+        let detail = format!(
+            "the signing backend could not sign ({}); no record was written",
+            error.class()
+        );
+        self.step("record", StepStatus::Refused, None, detail.clone());
+        let receipt = PolicyReceipt {
+            schema_version: 1,
+            receipt_id: self.receipt_id.clone(),
+            outcome: ReceiptOutcome::Refused,
+            reason: "signing-failed".to_owned(),
+            command: self.command.to_owned(),
+            repository: self.repository.to_owned(),
+            policy_path: self.paths.policy_label(),
+            policy_digest: self.digest.clone(),
+            diff_digest: self.diff_digest.clone(),
+            review: self.review.clone(),
+            actor: self.actor.clone(),
+            signing_key_id: None,
+            record: None,
+            record_digest: None,
+            previous_policy_digest: heads.last_applied_policy.clone(),
+            previous_record_digest: heads.last_record.clone(),
+            recorded_at: Utc::now(),
+            steps: std::mem::take(&mut self.steps),
+        };
+        store::write_receipt(self.paths, &receipt)?;
+        Ok(receipt)
+    }
 }
 
 fn receipt_outcome(outcome: &str) -> ReceiptOutcome {
@@ -164,7 +208,7 @@ fn receipt_outcome(outcome: &str) -> ReceiptOutcome {
 fn preamble(
     paths: &PolicyPaths,
     path: &mut Path<'_>,
-    signer: &Signer,
+    signer: &dyn RecordSigner,
     forge: &dyn PullRequests,
 ) -> Result<Result<Established, PolicyReceipt>, EngineError> {
     let bytes = store::read_artefact(paths)?;
@@ -282,7 +326,7 @@ fn preamble(
 pub fn sign(
     paths: &PolicyPaths,
     actor: &PolicyActor,
-    signer: &Signer,
+    signer: &dyn RecordSigner,
     forge: &dyn PullRequests,
 ) -> Result<PolicyReceipt, EngineError> {
     let repository = review::origin(&paths.repo)?.unwrap_or_else(|| DASH.to_owned());
@@ -328,7 +372,7 @@ fn last_signed<'a>(
 pub fn apply(
     paths: &PolicyPaths,
     actor: &PolicyActor,
-    signer: &Signer,
+    signer: &dyn RecordSigner,
     trusted: &TrustedKeys,
     forge: &dyn PullRequests,
 ) -> Result<PolicyReceipt, EngineError> {
@@ -354,6 +398,8 @@ pub fn apply(
                 RecordVerdict::Unsigned { .. } => "unsigned-record",
                 RecordVerdict::UnknownKey { .. } => "unknown-signing-key",
                 RecordVerdict::BadSignature { .. } => "bad-signature",
+                RecordVerdict::AlgorithmNotAllowed { .. } => "algorithm-not-allowed",
+                RecordVerdict::KeyIdMismatch { .. } => "key-id-mismatch",
                 RecordVerdict::Verified { .. } => unreachable!("handled above"),
             };
             let detail = format!("line {}: {verdict}", line.line_no);
@@ -571,6 +617,21 @@ pub fn load(
             return Err(refused(
                 "bad-signature",
                 format!("line {}: {key_id}", link.line_no),
+            ))
+        }
+        RecordVerdict::AlgorithmNotAllowed { algorithm } => {
+            return Err(refused(
+                "algorithm-not-allowed",
+                format!("line {}: algorithm {algorithm} is not allowed", link.line_no),
+            ))
+        }
+        RecordVerdict::KeyIdMismatch { claimed, actual } => {
+            return Err(refused(
+                "key-id-mismatch",
+                format!(
+                    "line {}: the record's key id {claimed} is not the key's {actual}",
+                    link.line_no
+                ),
             ))
         }
     };
@@ -795,7 +856,7 @@ mod tests {
         // Trusting that key instead makes it a foreign chain, and trusting both makes it apply.
         let trusting_other = TrustedKeys::new(vec![PublicKey {
             key_id: fx.other.signing_key_id().to_owned(),
-            raw: *fx.other.public_key(),
+            raw: fx.other.public_key(),
         }]);
         // Under a verifier that knows only the other key the stream is broken at the refusal record.
         assert!(
@@ -803,11 +864,11 @@ mod tests {
         );
         let mut both = vec![PublicKey {
             key_id: fx.signer.signing_key_id().to_owned(),
-            raw: *fx.signer.public_key(),
+            raw: fx.signer.public_key(),
         }];
         both.push(PublicKey {
             key_id: fx.other.signing_key_id().to_owned(),
-            raw: *fx.other.public_key(),
+            raw: fx.other.public_key(),
         });
         let both = TrustedKeys::new(both);
         assert_eq!(

@@ -147,7 +147,7 @@ pub fn row_evidence_that_could_not_be_written_has_no_signer_no_key_id_and_no_ver
         r.signer
     );
     let d = r.describe();
-    for forbidden in ["signed by", "verify", "ed25519", key_id.as_str(), "key"] {
+    for forbidden in ["signed by", "verify", "ml-dsa-87", key_id.as_str(), "key"] {
         assert!(
             !d.contains(forbidden),
             "a not-written receipt must not mention `{forbidden}`:\n{d}"

@@ -45,7 +45,7 @@ impl Fixture {
         let other = Signer::from_seed_hex(&format!("{}02", "ab".repeat(31))).unwrap();
         let trusted = Verifier::new(vec![PublicKey {
             key_id: signer.signing_key_id().to_owned(),
-            raw: *signer.public_key(),
+            raw: signer.public_key(),
         }]);
         let fx = Self {
             dir,

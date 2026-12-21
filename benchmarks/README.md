@@ -164,7 +164,7 @@ $ grep '"decision":"deny"' /var/log/evidence.jsonl | jq 'select(.kind=="merge_at
 ```
 
 The wire format is the same `caretaker_evidence::EvidenceEvent` enum
-that the daemon emits at runtime, signed with ED25519 over the
+that the daemon emits at runtime, signed with ML-DSA-87 over the
 canonical JSON of the event.
 
 ## Verifying script output

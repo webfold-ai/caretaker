@@ -305,8 +305,8 @@ async fn run(
         "authorizer ready"
     );
 
-    let sangsec_executable = std::env::var_os("CARETAKER_SANGSEC_EXECUTABLE").map(std::path::PathBuf::from);
-    let sangsec_rules_dir = std::env::var_os("CARETAKER_SANGSEC_RULES_DIR").map(std::path::PathBuf::from);
+    let talon_executable = std::env::var_os("CARETAKER_TALON_EXECUTABLE").map(std::path::PathBuf::from);
+    let talon_rules_dir = std::env::var_os("CARETAKER_TALON_RULES_DIR").map(std::path::PathBuf::from);
     let model_gateway_url = std::env::var("CARETAKER_MODEL_GATEWAY_URL").ok();
     let review_model = std::env::var("CARETAKER_REVIEW_MODEL").ok();
     let security_review_model = std::env::var("CARETAKER_REVIEW_SECURITY_MODEL").ok();
@@ -378,31 +378,31 @@ async fn run(
                 .context("configuring remote review worker")?)
         ),
         (None, None, None, None)
-            if sangsec_executable.is_none() && sangsec_rules_dir.is_none() && model_review.is_none() && memoryfold_context.is_none() => None,
+            if talon_executable.is_none() && talon_rules_dir.is_none() && model_review.is_none() && memoryfold_context.is_none() => None,
         (None, None, None, None) if model_review.is_some() => anyhow::bail!(
             "CARETAKER_MODEL_GATEWAY_URL requires a configured review engine and CARETAKER_REVIEW_WORKSPACE_ROOT"
         ),
         (None, None, None, None) if memoryfold_context.is_some() => anyhow::bail!(
             "CARETAKER_MEMORYFOLD_* requires a configured review engine and CARETAKER_REVIEW_WORKSPACE_ROOT"
         ),
-        (None, None, None, None) if sangsec_executable.is_none() => anyhow::bail!(
-            "CARETAKER_SANGSEC_RULES_DIR requires CARETAKER_SANGSEC_EXECUTABLE"
+        (None, None, None, None) if talon_executable.is_none() => anyhow::bail!(
+            "CARETAKER_TALON_RULES_DIR requires CARETAKER_TALON_EXECUTABLE"
         ),
         (None, None, None, None) => anyhow::bail!(
-            "CARETAKER_SANGSEC_EXECUTABLE requires a configured review engine and CARETAKER_REVIEW_WORKSPACE_ROOT"
+            "CARETAKER_TALON_EXECUTABLE requires a configured review engine and CARETAKER_REVIEW_WORKSPACE_ROOT"
         ),
         _ => anyhow::bail!("configure exactly one of local Syndesi or remote review worker, and provide CARETAKER_REVIEW_WORKSPACE_ROOT"),
     };
     let review_runtime_parts = match (review_executor, review_workspace_root) {
         (Some(engine), Some(workspace_root)) => {
-            let sangsec = sangsec_executable
+            let talon = talon_executable
                 .map(|scanner| {
-                    caretaker_review::sangsec::SangsecReviewEngine::new(
+                    caretaker_review::talon::TalonReviewEngine::new(
                         scanner,
-                        sangsec_rules_dir,
+                        talon_rules_dir,
                         std::time::Duration::from_secs(120),
                     )
-                    .context("configuring Sangsec review executable")
+                    .context("configuring Talon review executable")
                 })
                 .transpose()?;
             Some((
@@ -410,7 +410,7 @@ async fn run(
                 caretaker_review::ReviewWorkspaceResolver::new(workspace_root)
                     .context("configuring review workspace root")?,
                 authorizer.policy_digest(),
-                sangsec,
+                talon,
                 model_review,
                 memoryfold_context,
             ))
@@ -463,11 +463,11 @@ async fn run(
         );
     }
     let review_runtime = review_runtime_parts.map(
-        |(engine, workspaces, policy_digest, sangsec, model_review, memoryfold_context)| ReviewRuntime {
+        |(engine, workspaces, policy_digest, talon, model_review, memoryfold_context)| ReviewRuntime {
             engine,
             workspaces,
             policy_digest,
-            sangsec,
+            talon,
             model_review,
             memoryfold_context,
             publish_inline_comments,
@@ -571,7 +571,7 @@ struct ReviewRuntime {
     engine: ReviewExecutor,
     workspaces: caretaker_review::ReviewWorkspaceResolver,
     policy_digest: caretaker_domain::Digest,
-    sangsec: Option<caretaker_review::sangsec::SangsecReviewEngine>,
+    talon: Option<caretaker_review::talon::TalonReviewEngine>,
     model_review: Option<caretaker_review::model::ModelReviewProfiles>,
     memoryfold_context: Option<caretaker_review::memoryfold::MemoryFoldReviewContext>,
     publish_inline_comments: bool,
@@ -878,7 +878,7 @@ async fn execute_review_candidate(
     };
     match runtime.engine.review(request).await {
         Ok(mut run) => {
-            if let Some(scanner) = runtime.sangsec.as_ref() {
+            if let Some(scanner) = runtime.talon.as_ref() {
                 if let Err(error) = scanner
                     .review(
                         &mut run,
@@ -892,7 +892,7 @@ async fn execute_review_candidate(
                         repository_id = %candidate.repository.id,
                         native_change_id = %candidate.native_change_id,
                         error = %error,
-                        "Sangsec scan failed; review remains queued for retry"
+                        "Talon scan failed; review remains queued for retry"
                     );
                     return;
                 }
@@ -2268,7 +2268,14 @@ fn install_evidence_sink() {
         info!("evidence sink: disabled (NullSink)");
         return;
     }
-    let signer = caretaker_evidence::Signer::generate();
+    let signer = match caretaker_evidence::Signer::generate() {
+        Ok(signer) => signer,
+        Err(e) => {
+            tracing::error!(error = %e, "evidence: could not generate the signing key; using NullSink");
+            caretaker_evidence::install_sink(Arc::new(caretaker_evidence::NullSink));
+            return;
+        }
+    };
     let key_id = signer.signing_key_id().to_owned();
     let sink: Arc<dyn caretaker_evidence::EventSink> = match std::env::var("CARETAKER_EVIDENCE_FILE").ok() {
         Some(path) => match caretaker_evidence::JsonlFileSink::open(&path, signer.clone()) {

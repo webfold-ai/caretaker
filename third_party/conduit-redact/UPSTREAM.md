@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | Upstream | `conduit/redact` in https://github.com/webfold-ai/telos |
-| Upstream commit | `cc6867a949239ba088b4da2e9635826a239ace34` (telos main after PR 33 and PR 34: caretaker's prefixed and bare ULIDs survive the seam; the clock-aware entry point `redact_output_at(text, now_unix_ms)`, with the clock read and the clock-less entries compiled out on wasm32) |
+| Upstream tag | `v0.2.0` (the annotated release tag: tag object `c564c73d4d97e8b90bbee914938c4f1a5fed463b`, dereferring to commit `5a8cc01ad9c9155b6cf102c418375246a08024c4` on main - the pin is the tag, never the commit; it holds telos PRs 29, 30, 33, 34 and 36: the prefixed-KSUID fix, caretaker's prefixed and bare ULIDs, the clock-aware entry point `redact_output_at(text, now_unix_ms)` with the clock read and the clock-less entries compiled out on wasm32, and the compound-identifier fix - an id inside a compound identifier survives per segment, the fork's environment a shape before the resource allowlist, `ait` and `invite` a token class of their own) |
 | Licence | Apache-2.0 (see `LIFTED-FROM.md`; the vendored betterleaks rules are MIT, `LICENSE-betterleaks`) |
-| Diff result | after the copy, 31 of the 32 upstream files are byte-identical at that sha; the one that differs is `src/entropy.rs` (the local delta below). The only files here that upstream does not ship are this file and `rustfmt.toml`. Before the copy, against the previous vendoring (`f33c9ee9`): 21 of the 25 files in common already byte-identical, 4 changed upstream (`README.md`, `src/credential.rs`, `src/entropy.rs`, `src/lib.rs`), 7 new upstream (`scripts/check-wasm32.sh`, `scripts/wasm32-probe.js`, `tests/clock.rs`, `tests/fixtures/caretaker-ulids.txt`, `tests/ulid_ids.rs`, `wasm/Cargo.toml`, `wasm/src/lib.rs`) |
+| Diff result | after the copy, 33 of the 34 upstream files are byte-identical at the tag; the one that differs is `src/entropy.rs` (the local delta below). The only files here that upstream does not ship are this file and `rustfmt.toml`. Before the copy, against the previous vendoring (`cc6867a949239ba088b4da2e9635826a239ace34`): 26 of the 32 files in common already byte-identical, 6 changed upstream (`README.md`, `src/credential.rs`, `src/entropy.rs`, `src/json.rs`, `src/lib.rs`, `tests/ulid_ids.rs`), 2 new upstream (`tests/compound_ids.rs`, `tests/fixtures/langwatch-local-ksuid-ids.txt`). |
 | Local delta | one label in `src/entropy.rs`: `h1:` (the Go module hash) joins the digest labels, because the core exempts `sha256:` but not `h1:` and item 626 names Go `h1:` as a shape that must pass. Re-applied after every copy. Recorded to upstream, not forked per consumer. |
-| Tests here | the crate's own suite at that sha, on the build box: 168 passed, 0 failed (`cargo test --manifest-path third_party/conduit-redact/Cargo.toml`). `wasm/` and `scripts/` are carried so the copy is whole; caretaker neither builds nor runs them (the wasm32 gate needs the target and node, and is telos's). `caretaker-redact/tests/typed_ids.rs` is caretaker's own control over this copy: a `chg_` and a `polrec_` evidence line survive unchanged, `token_chg_<ulid>` does not. |
+| Tests here | the crate's own suite at the tag, on the build box: 195 passed, 0 failed, 0 ignored (`cargo test --manifest-path third_party/conduit-redact/Cargo.toml`); caretaker's controls over it (`cargo test -p caretaker-redact`): 11 passed, 0 failed, 0 ignored. `wasm/` and `scripts/` are carried so the copy is whole; caretaker neither builds nor runs them (the wasm32 gate needs the target and node, and is telos's). `caretaker-redact/tests/typed_ids.rs` is caretaker's own control over this copy: a `chg_` and a `polrec_` evidence line survive unchanged, `token_chg_<ulid>` does not. |
 
 ## Why vendored instead of a Cargo git dependency
 
@@ -23,7 +23,7 @@ directory and replace the path dependency with the version/tag dependency.
 
 ## Regenerating
 
-Extract `conduit/redact` from telos at a named commit (`git archive <sha> conduit/redact | tar -x`),
+Extract `conduit/redact` from telos at a named release tag, never a commit (`git archive <tag> conduit/redact | tar -x`),
 copy every upstream file over this directory, and keep the two files of this repository's own (`UPSTREAM.md`,
 `rustfmt.toml`). Record the per-file result before the copy (which files in common are already byte-identical,
 which changed upstream, which are new) and after it (only `src/entropy.rs` may differ). Re-apply the one `h1:`

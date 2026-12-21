@@ -85,8 +85,8 @@ A change to the policy is a pull request to this file. Nothing else changes it.
 
 ```sh
 caretakerctl policy check  --repo .                                   # the pull-request stage; exit 1 on a finding
-caretakerctl policy sign   --repo . --principal service:policy-evaluator --signing-key-file ~/.config/caretaker/policy-signing.key
-caretakerctl policy apply  --repo . --principal service:policy-evaluator --signing-key-file ~/.config/caretaker/policy-signing.key --keys-dir ~/.config/caretaker/keys
+caretakerctl policy sign   --repo . --principal service:policy-evaluator --signing-key transit:https://bao.example:8200/v1/transit/keys/harness-policy
+caretakerctl policy apply  --repo . --principal service:policy-evaluator --signing-key transit:https://bao.example:8200/v1/transit/keys/harness-policy --keys-dir ~/.config/caretaker/keys
 caretakerctl policy show   --repo . --receipt polrec_01J… --keys-dir ~/.config/caretaker/keys
 caretakerctl policy load   --repo . --digest sha256:… --keys-dir ~/.config/caretaker/keys
 ```
@@ -159,12 +159,96 @@ included).
 
 ### The signing key
 
-`policy sign` and `policy apply` require `--signing-key-file` (or `CARETAKERS_BUMP_SIGNING_KEY_FILE`): a file
-holding a 32-byte seed as 64 hex characters, mode 0400 or 0600, refused by name otherwise. There is **no
-throwaway fallback**: a policy record is signed by a stable key or not at all (the bump lane's ephemeral default
-does not apply here). Publish the public half with `caretakerctl evidence pubkey --signing-key-file F --keys-dir D`
-and pass `--keys-dir D` to `apply`, `show` and `load`: a record under a key the directory does not hold is
-`unknown-signing-key`.
+The scheme is **ML-DSA-87** (FIPS 204, the CNSA 2.0 signature profile). Ed25519 and RSA are not accepted
+for a new signing key (owner decisions e8287, e16755), and a record that names another algorithm is
+refused **by name** (`algorithm-not-allowed`): there is no silent downgrade, so an `ed25519:` record from
+before does not verify as ML-DSA.
+
+**Two backends, one record.** The signed message is unchanged (the algorithm, the signing key id and the
+event); only where the private key lives and how the signature is produced differs.
+
+| backend | key lives | configured by | for |
+|---|---|---|---|
+| OpenBao transit | in OpenBao; the process holds a token | `--signing-key transit:<address>/v1/transit/keys/<key-name>` | production |
+| seed file | in the process, from a 32-byte seed | `--signing-key-file F` (or `CARETAKERS_BUMP_SIGNING_KEY_FILE`) | tests, air-gapped hosts |
+
+**OpenBao transit is the production route** (the owner's ruling, 19 Dec, e17187): the policy signing key
+belongs in our OpenBao instance, not in a seed file on a host. The backend posts the canonical bytes -
+the same `{algorithm, signing_key_id, event}` JSON the seed signer signs - to `transit/sign/<key-name>`
+with `prehashed=false`, the pure ML-DSA form OpenBao supports, and hex-encodes the returned signature.
+The key id is computed once at startup from `transit/export/public-key/<key-name>` (the public half
+exports even when the key is not exportable), so the record's `signing_key_id` is
+`key_id_for(public_key)` exactly as before, and `Verifier` is untouched: it never learns which backend
+signed. A key of another type is refused by name at startup (`mldsa-65` is not `mldsa-87`).
+
+The address comes from the spec (`transit:<address>/...`) or `OPENBAO_ADDR` (`transit:<key-name>`).
+The token comes from `OPENBAO_TOKEN_FILE` - an owner-only file, mode 0400/0600, checked before it is read,
+the same rule as a seed - or from `OPENBAO_TOKEN`. It is never printed, logged or carried in an error.
+There is **no fallback to a seed**: a call that cannot reach OpenBao is a typed error, and the command
+writes a `refused` receipt (`signing-failed`, the error class in its record step - never a token or a URL)
+instead of a `Signed` one. Nothing unsigned is appended to the stream.
+
+The seed-file backend stays for tests and air-gapped hosts: `policy sign` and `policy apply` with
+`--signing-key-file` read the 64-hex-character seed, mode 0400 or 0600, refused by name otherwise. There is
+**no throwaway fallback** on either backend: a policy record is signed by a stable key or not at all (the
+bump lane's ephemeral default does not apply here). Pass `--keys-dir D` to `apply`, `show` and `load`: a
+record under a key the directory does not hold is `unknown-signing-key`.
+
+**The public key's format** (what the T7 anchor holds, root-owned): the raw ML-DSA-87 public key bytes the
+API exports, **2592 bytes**, in a PEM whose body is that raw key base64-encoded and whose label is
+`ML-DSA-87 PUBLIC KEY`. The file's stem is the key id, `ml-dsa-87:<first 8 bytes of BLAKE3(public key), hex>`:
+the algorithm id and a digest of the key, so an anchor can recompute it from the bytes it holds. A PEM body
+of any other length is refused. `caretakerctl evidence pubkey --signing-key-file F --keys-dir D` writes a
+seed's public half as `D/<key id>.pem`; `caretakerctl policy keygen --transit ... --public-key-file F`
+writes the transit key's, the form `evidence verify` and the anchor trust.
+
+#### The one-time owner commands
+
+Run once, by the owner. The private key is created in OpenBao and never exists on any host an agent can
+read; only the token and the public anchor are placed.
+
+```sh
+# 1. the OpenBao policy and a token scoped to this one key (OpenBao's admin token is the owner's)
+bao policy write harness-policy-signer - <<'HCL'
+path "transit/sign/harness-policy"              { capabilities = ["update"] }
+path "transit/keys/harness-policy"              { capabilities = ["create", "read", "update"] }
+path "transit/keys/harness-policy/config"       { capabilities = ["update"] }
+path "transit/export/public-key/harness-policy" { capabilities = ["read"] }
+HCL
+bao token create -policy=harness-policy-signer -ttl=0 -format=json \
+  | jq -r .auth.client_token > "$HOME/policy-keys/harness-policy.token"
+chmod 400 "$HOME/policy-keys/harness-policy.token"
+
+# 2. the transit key (or `bao write -f transit/keys/harness-policy type=mldsa-87 ...`):
+#    non-exportable, no plaintext backup, no deletion. It prints the key id and the PUBLIC key.
+export OPENBAO_ADDR=https://bao.example:8200 OPENBAO_TOKEN_FILE="$HOME/policy-keys/harness-policy.token"
+caretakerctl policy keygen --transit "$OPENBAO_ADDR/v1/transit/keys/harness-policy" \
+    --public-key-file "$HOME/policy-keys/harness-policy.pub"
+
+# 3. on the host the hook runs on, as root: the anchor directory and the PUBLIC key, root-owned 0644
+install -d -o root -g root -m 0755 /etc/telos-policy/keys
+install -o root -g root -m 0644 "$HOME/policy-keys/harness-policy.pub" \
+    "/etc/telos-policy/keys/<the key id keygen printed>.pem"
+```
+
+The equivalent key creation by hand is `bao write -f transit/keys/harness-policy type=mldsa-87
+exportable=false allow_plaintext_backup=false` followed by `bao write transit/keys/harness-policy/config
+deletion_allowed=false`; `keygen` does both. Wiring the staging OpenBao instance (its unseal and admin
+token are the owner's) and rotating to a second key version are separate tasks.
+
+**The retired Ed25519 path.** An anchor or record from before this change names `ed25519:`. It is refused **by
+name**, never checked as something else (`algorithm-not-allowed`, or `key-id-mismatch` when the anchor's file name
+is not its key's id). There is no downgrade and no automatic migration: remove the `ed25519:` key from the anchor,
+place the ML-DSA-87 key above, and re-sign and re-apply the policy with the new key (a seed file, or the transit key). There is no Ed25519 seed
+path any more: a signing seed is 32 bytes, and `caretakerctl evidence pubkey` - like `policy keygen` and every
+`Signer::from_seed_hex` - always derives an ML-DSA-87 key from it, whatever the hex happens to resemble. Its output
+is therefore the 2,592-byte ML-DSA-87 PEM the anchor accepts, never an Ed25519 key.
+
+**Dependency follow-up (not fixed here).** `RUSTSEC-2023-0071` (rsa 0.9.x, a Marvin timing side channel in
+PKCS#1 v1.5 decryption) remains in the graph through zen-engine -> reqsign; no patched stable release exists. It
+is not part of the ML-DSA path and caretaker does no RSA decryption on attacker-chosen input. The ignore is
+recorded with its removal condition in `.cargo/audit.toml`; removing it is a dependency upgrade (zen-engine
+dropping reqsign, or a fixed rsa), not this change.
 
 ### The refusals, in the order they are asked
 
@@ -178,8 +262,10 @@ and pass `--keys-dir D` to `apply`, `show` and `load`: a record under a key the 
 | `unsigned-record` | apply | no `signed` record covers the artefact's path, or the record's signature is blank | a `refused` record, a receipt |
 | `unknown-signing-key` | apply | the record was signed under a key `--keys-dir` does not hold | a `refused` record, a receipt |
 | `bad-signature` | apply | the record's signature does not verify under its key | a `refused` record, a receipt |
+| `key-id-mismatch` | apply, load | the record's `signing_key_id` is not the id of the public key that would verify it (or the anchor's file name is not its key's id) | a `refused` record, a receipt; load exits 2 |
+| `algorithm-not-allowed` | apply, load | the record names a signing algorithm other than `ml-dsa-87` (an Ed25519 record from before): no downgrade | a `refused` record, a receipt; load exits 2 |
 | `tampered-artefact` | apply | the bytes are not the bytes the `signed` record was about: the first differing byte is named against the signed copy | a `refused` record, a receipt |
-| `not-applied`, `unsigned-record`, `unknown-signing-key`, `bad-signature`, `chain-broken`, `copy-missing`, `tampered-artefact`, `schema-invalid` | load | nothing is in force under the digest, or what is cannot be verified | exit 2; the sentence names the line, the key or the byte |
+| `not-applied`, `unsigned-record`, `unknown-signing-key`, `bad-signature`, `algorithm-not-allowed`, `key-id-mismatch`, `chain-broken`, `copy-missing`, `tampered-artefact`, `schema-invalid` | load | nothing is in force under the digest, or what is cannot be verified | exit 2; the sentence names the line, the key or the byte |
 
 A refusal is an outcome, not an error: the command prints the receipt, appends a **signed** `refused` record to
 the stream, and installs nothing. The negative controls are tests, one per row: in
@@ -220,7 +306,7 @@ One JSON document per command, under `.caretaker/policy/receipts/<receipt id>.js
   "diff_digest": "sha256:…",
   "review": { "commit": "…", "parents": 2, "subject": "Merge pull request #…", "basis": "merge_commit" },
   "actor": { "Service": "policy-evaluator" },
-  "signing_key_id": "ed25519:…",
+  "signing_key_id": "ml-dsa-87:…",
   "record": "{\"kind\":\"policy_apply\",…}",
   "record_digest": "sha256:…",
   "previous_policy_digest": "sha256:…",
@@ -263,7 +349,7 @@ login and the review id), the two digests, and the two links of the chain:
  "review_basis":"pull-request-approval","pr_number":"122","pr_merge_commit":"…","pr_reviewer":"reviewer-one","pr_review_id":"11",
  "policy_path":"policy/harness-policy.toml","policy_digest":"sha256:…","diff_digest":"sha256:…",
  "previous_policy_digest":"sha256:…","previous_record_digest":"sha256:…",
- "signing_key_id":"ed25519:…","signature":"…"}
+ "signing_key_id":"ml-dsa-87:…","signature":"…"}
 ```
 
 `outcome` is `signed`, `applied` or `refused`; `reason` is one of the codes above; a refusal carries
@@ -273,6 +359,15 @@ core learned ULIDs, a prefixed ULID did not survive the seam: measured against i
 base32 id behind a prefix read above the threshold. The core is re-vendored here at telos `cc6867a94923`, whose
 `is_ulid` knows the typed ids, and `caretaker-redact`'s `typed_ids.rs` pins that a `chg_` and a `polrec_` evidence
 line survive while a commit token over the same ULID does not.)
+
+**What the signature covers.** The signed message is the canonical JSON of
+`{"algorithm":"ml-dsa-87","signing_key_id":"…","event":{…}}`: the algorithm id and the key id are inside the
+signature, not merely beside it. Every verifier checks that the key id is the id of the public key it holds
+(`ml-dsa-87:<blake3 prefix>`) before it trusts a signature, and refuses a mismatch by name
+(`key-id-mismatch`). ML-DSA-87 signing is hedged (FIPS 204 permits it): two signings of the same record differ.
+The record digest is SHA-256 of the whole signed line, the signature included, so re-signing a record changes
+its digest and therefore the chain link of every record after it: the chain commits to signatures, not only
+to the signed message.
 
 ## The digest chain
 

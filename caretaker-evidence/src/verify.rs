@@ -2,7 +2,7 @@
 //!
 //! Operators and auditors can run these helpers offline against a
 //! saved JSONL audit log to confirm every event was signed by a known
-//! ED25519 signing key and that signatures still match the event
+//! ML-DSA-87 (FIPS 204) signing key and that signatures still match the event
 //! payloads (i.e., nothing was tampered with after the fact).
 //!
 //! ## Usage
@@ -25,23 +25,23 @@
 //! ## Key id
 //!
 //! Each `SignedEvidence` reports the `signing_key_id` of the key that
-//! signed it. Operators are expected to maintain a `keys/` directory
-//! with one PEM per previously rotated signing key, where the
-//! filename is the key id (e.g., `ed25519:5b1e2c4f.pem`).
+//! signed it (`ml-dsa-87:<key digest>`). Operators are expected to maintain a
+//! `keys/` directory with one PEM per previously rotated signing key, where the
+//! filename is the key id (e.g., `ml-dsa-87:5b1e2c4f.pem`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead;
 use std::path::Path;
 
-use crate::{EvidenceError, SignedEvidence, Signer};
+use crate::{key_id_algorithm, EvidenceError, SignedEvidence, Signer, SIGNING_ALGORITHM};
 use serde::{Deserialize, Serialize};
 
-/// One PEM-encoded ED25519 public key. The `key_id` matches the
-/// `signing_key_id` field on the events that this key signed.
+/// One PEM-encoded ML-DSA-87 public key (raw FIPS 204 public key bytes in the body). The
+/// `key_id` matches the `signing_key_id` field on the events that this key signed.
 #[derive(Debug, Clone)]
 pub struct PublicKey {
     pub key_id: String,
-    pub raw: ed25519_compact::PublicKey,
+    pub raw: Vec<u8>,
 }
 
 /// One defect found during verification.
@@ -52,6 +52,15 @@ pub enum VerifyError {
     Parse { line_no: u64, raw: String },
     /// The event's `signing_key_id` did not match any known key.
     UnknownSigningKey { line_no: u64, key_id: String },
+    /// The event names an algorithm this verifier does not accept (no downgrade).
+    AlgorithmNotAllowed { line_no: u64, algorithm: String },
+    /// The record's key id is not the id of the public key that would verify it (or the trusted
+    /// key's file name is not the id of the key it holds).
+    KeyIdMismatch {
+        line_no: u64,
+        claimed: String,
+        actual: String,
+    },
     /// The event's signature did not verify against the matching key.
     BadSignature { line_no: u64, key_id: String },
     /// The event carries no key id or no signature: it was never signed.
@@ -67,6 +76,20 @@ impl std::fmt::Display for VerifyError {
             VerifyError::UnknownSigningKey { line_no, key_id } => {
                 write!(f, "line {line_no}: unknown signing key id {key_id:?}")
             }
+            VerifyError::AlgorithmNotAllowed { line_no, algorithm } => {
+                write!(
+                    f,
+                    "line {line_no}: algorithm {algorithm:?} is not allowed; only {SIGNING_ALGORITHM} records verify"
+                )
+            }
+            VerifyError::KeyIdMismatch {
+                line_no,
+                claimed,
+                actual,
+            } => write!(
+                f,
+                "line {line_no}: key id {claimed:?} does not match the public key's id {actual:?}"
+            ),
             VerifyError::BadSignature { line_no, key_id } => {
                 write!(f, "line {line_no}: signature did not verify under key {key_id:?}")
             }
@@ -92,7 +115,7 @@ impl Verifier {
     }
 
     /// Trust a directory of `*.pem` files. Each PEM's file stem
-    /// (e.g., `ed25519:5b1e2c4f`) must match the
+    /// (e.g., `ml-dsa-87:5b1e2c4f`) must match the
     /// `signing_key_id` field on the events that file's key signed.
     pub fn load_pubkeys_from_dir(dir: impl AsRef<Path>) -> Result<Vec<PublicKey>, std::io::Error> {
         let mut out = Vec::new();
@@ -127,22 +150,49 @@ impl Verifier {
                 key_id: signed.signing_key_id.clone(),
             });
         }
+        let algorithm = key_id_algorithm(&signed.signing_key_id);
+        if algorithm != SIGNING_ALGORITHM {
+            return Err(VerifyError::AlgorithmNotAllowed {
+                line_no,
+                algorithm: algorithm.to_owned(),
+            });
+        }
         let Some(pk) = self.pubkeys.get(&signed.signing_key_id) else {
             return Err(VerifyError::UnknownSigningKey {
                 line_no,
                 key_id: signed.signing_key_id.clone(),
             });
         };
+        // First the record against the key (size, id and signature), then the anchor's own
+        // label against the key it holds: a key trusted under a name that is not its id is
+        // refused even when the record itself is honest.
         Signer::verify(signed, &pk.raw).map_err(|e| match e {
             EvidenceError::SignatureMismatch => VerifyError::BadSignature {
                 line_no,
                 key_id: signed.signing_key_id.clone(),
             },
+            EvidenceError::AlgorithmNotAllowed(algorithm) => {
+                VerifyError::AlgorithmNotAllowed { line_no, algorithm }
+            }
+            EvidenceError::KeyIdMismatch { claimed, actual } => VerifyError::KeyIdMismatch {
+                line_no,
+                claimed,
+                actual,
+            },
             other => VerifyError::Parse {
                 line_no,
                 raw: format!("internal verify error: {other}"),
             },
-        })
+        })?;
+        let anchor_id = crate::key_id_for(&pk.raw);
+        if pk.key_id != anchor_id {
+            return Err(VerifyError::KeyIdMismatch {
+                line_no,
+                claimed: pk.key_id.clone(),
+                actual: anchor_id,
+            });
+        }
+        Ok(())
     }
 
     /// Verify a JSONL audit log on disk. Each line must be a
@@ -245,9 +295,10 @@ impl std::fmt::Display for VerifyReport {
     }
 }
 
-/// Minimal PEM (`-----BEGIN PUBLIC KEY-----`) parser. We support the
-/// SPKI form used by `ed25519_compact::PublicKey::from_der`.
-pub fn parse_pem(pem: &[u8]) -> Option<ed25519_compact::PublicKey> {
+/// Minimal PEM parser for an ML-DSA-87 public key. The body is the raw FIPS 204 public key
+/// bytes (2592 for ML-DSA-87), base64 encoded; there is no DER wrapper. A body of another
+/// length is refused rather than truncated or padded.
+pub fn parse_pem(pem: &[u8]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(pem).ok()?;
     let mut body = String::new();
     for line in text.lines() {
@@ -263,25 +314,24 @@ pub fn parse_pem(pem: &[u8]) -> Option<ed25519_compact::PublicKey> {
         return None;
     }
     use base64::Engine;
-    let der = base64::engine::general_purpose::STANDARD
+    let raw = base64::engine::general_purpose::STANDARD
         .decode::<&[u8]>(body.as_bytes())
         .ok()?;
-    ed25519_compact::PublicKey::from_der(&der).ok()
+    (raw.len() == aws_lc_rs::signature::ML_DSA_87_SIGNING.public_key_len()).then_some(raw)
 }
 
-/// Convert a known `ed25519_compact::PublicKey` to PEM. Used by
-/// operator tooling to publish a public key for verifiers.
-pub fn public_key_to_pem(pk: &ed25519_compact::PublicKey) -> Vec<u8> {
-    let der = pk.to_der();
+/// Convert a raw ML-DSA-87 public key to PEM. Used by operator tooling to publish a public
+/// key for verifiers; the body is the raw key the API exports.
+pub fn public_key_to_pem(pk: &[u8]) -> Vec<u8> {
     use base64::Engine;
-    let body = base64::engine::general_purpose::STANDARD.encode::<&[u8]>(der.as_ref());
+    let body = base64::engine::general_purpose::STANDARD.encode::<&[u8]>(pk);
     let mut out = String::new();
-    out.push_str("-----BEGIN PUBLIC KEY-----\n");
+    out.push_str("-----BEGIN ML-DSA-87 PUBLIC KEY-----\n");
     for chunk in body.as_bytes().chunks(64) {
         out.push_str(std::str::from_utf8(chunk).unwrap_or(""));
         out.push('\n');
     }
-    out.push_str("-----END PUBLIC KEY-----\n");
+    out.push_str("-----END ML-DSA-87 PUBLIC KEY-----\n");
     out.into_bytes()
 }
 
@@ -291,11 +341,10 @@ mod tests {
     use crate::EvidenceEvent;
 
     fn fresh_keypair() -> (Signer, PublicKey) {
-        let kp = ed25519_compact::KeyPair::generate();
-        let signer = Signer::from_keypair(kp.clone());
+        let signer = Signer::from_seed_hex(&format!("{}07", "11".repeat(31))).unwrap();
         let pk = PublicKey {
-            key_id: signer.signing_key_id.clone(),
-            raw: kp.pk,
+            key_id: signer.signing_key_id().to_owned(),
+            raw: signer.public_key(),
         };
         (signer, pk)
     }
@@ -382,7 +431,99 @@ mod tests {
         let (_signer, pk) = fresh_keypair();
         let pem = public_key_to_pem(&pk.raw);
         let parsed = parse_pem(&pem).expect("must parse");
-        assert_eq!(parsed.as_ref(), pk.raw.as_ref());
+        assert_eq!(parsed, pk.raw);
+        assert_eq!(parsed.len(), 2592, "ML-DSA-87's raw public key is 2592 bytes");
+    }
+
+    #[test]
+    fn a_swapped_key_id_is_refused_by_name_and_the_honest_record_is_accepted() {
+        let (signer, pk) = fresh_keypair();
+        let other = Signer::from_seed_hex(&format!("{}08", "11".repeat(31))).unwrap();
+        let honest = signer.sign(&event_for_test());
+        let verifier = Verifier::new(vec![pk]);
+        assert_eq!(verifier.verify_one(1, &honest), Ok(()));
+
+        // Rename the record to another key's id: the id is inside the signed bytes now.
+        let mut swapped = honest.clone();
+        swapped.signing_key_id = other.signing_key_id().to_owned();
+        let err = Signer::verify(&swapped, &signer.public_key()).unwrap_err();
+        assert!(matches!(err, EvidenceError::KeyIdMismatch { .. }), "{err}");
+        assert!(
+            err.to_string().contains("does not match the public key's id"),
+            "{err}"
+        );
+
+        // An anchor whose file name is not the id of the key it holds is refused too.
+        let wrong_anchor = Verifier::new(vec![PublicKey {
+            key_id: swapped.signing_key_id.clone(),
+            raw: signer.public_key(),
+        }]);
+        let err = wrong_anchor.verify_one(1, &swapped).unwrap_err();
+        assert!(matches!(err, VerifyError::KeyIdMismatch { .. }), "{err}");
+
+        // A matching key id with an altered body is still a bad signature, not a pass.
+        let mut altered = honest.clone();
+        if let EvidenceEvent::ReconcileTick(r) = &mut altered.event {
+            r.webhook_deliveries = 9999;
+        }
+        assert!(matches!(
+            verifier.verify_one(1, &altered),
+            Err(VerifyError::BadSignature { .. })
+        ));
+    }
+
+    #[test]
+    fn a_wrong_size_public_key_is_refused() {
+        let short = public_key_to_pem(&[7u8; 32]);
+        assert!(parse_pem(&short).is_none(), "32 bytes is not an ML-DSA-87 key");
+        let too_long = public_key_to_pem(&[7u8; 2593]);
+        assert!(
+            parse_pem(&too_long).is_none(),
+            "2593 bytes is not an ML-DSA-87 key"
+        );
+
+        let (signer, _pk) = fresh_keypair();
+        let signed = signer.sign(&event_for_test());
+        let verifier = Verifier::new(vec![PublicKey {
+            key_id: signer.signing_key_id().to_owned(),
+            raw: vec![7u8; 32],
+        }]);
+        let err = verifier.verify_one(1, &signed).unwrap_err();
+        assert!(
+            err.to_string().contains("public key is 32 bytes, expected 2592"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_ed25519_record_is_refused_by_name() {
+        let (signer, _pk) = fresh_keypair();
+        let mut signed = signer.sign(&event_for_test());
+        signed.signing_key_id = "ed25519:1f0ead09".to_owned();
+        let verifier = Verifier::new(vec![PublicKey {
+            key_id: signed.signing_key_id.clone(),
+            raw: signer.public_key(),
+        }]);
+        let err = verifier.verify_one(1, &signed).unwrap_err();
+        assert_eq!(
+            err,
+            VerifyError::AlgorithmNotAllowed {
+                line_no: 1,
+                algorithm: "ed25519".to_owned()
+            }
+        );
+        let shown = err.to_string();
+        assert!(
+            shown.contains("ed25519") && shown.contains("not allowed"),
+            "{shown}"
+        );
+        assert!(
+            matches!(
+                Signer::verify(&signed, &signer.public_key()),
+                Err(EvidenceError::AlgorithmNotAllowed(a)) if a == "ed25519"
+            ),
+            "the signer refuses it too, by name"
+        );
     }
 
     #[test]

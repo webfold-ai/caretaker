@@ -105,15 +105,15 @@
 # Audit-trail integrity (Phase 3)
 # ---------------------------------------------------------------------------
 #
-# Each event carries an ED25519 signature over its canonical JSON.
+# Each event carries an ML-DSA-87 signature over its canonical JSON.
 # S3 object lock protects against tampering at the storage layer;
-# the ED25519 signature protects against tampering at the *content*
+# the ML-DSA-87 signature protects against tampering at the *content*
 # layer (e.g., a compromised AWS account replaying an old object).
 #
 # Verification command (Phase 3 — not yet wired):
 #
 #   $ orca-evidence verify --bucket caretaker-evidence-us-west-2 \
-#       --since 2025-01-01 --key-id ed25519:01ABC \
+#       --since 2025-01-01 --key-id ml-dsa-87:01ABC \
 #       --fail-on-mismatch
 #
 # ---------------------------------------------------------------------------

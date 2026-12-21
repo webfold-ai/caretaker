@@ -94,7 +94,7 @@ pub enum ProducerError {
     Io(#[from] std::io::Error),
 }
 
-/// A short id naming an allowlisted executable (`webfold-qa`, `sangsec-scan`).
+/// A short id naming an allowlisted executable (`webfold-qa`, `talon-scan`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ExecutableId(String);

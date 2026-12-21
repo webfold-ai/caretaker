@@ -78,7 +78,7 @@ fn projection_round_trips_through_the_evidence_event_wire_format() {
     let event = EvidenceEvent::ForgeBench(events[0].clone());
     assert_eq!(event.kind_label(), "forge_bench");
 
-    let signed = caretaker_evidence::Signer::generate().sign(&event);
+    let signed = caretaker_evidence::Signer::generate().unwrap().sign(&event);
     let line = serde_json::to_string(&signed).expect("serialises");
     let back: caretaker_evidence::SignedEvidence = serde_json::from_str(&line).expect("parses");
     match back.event {

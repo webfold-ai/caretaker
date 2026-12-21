@@ -47,7 +47,7 @@ use caretaker_evidence::{
 fn every_event_kind_round_trips_through_signed_evidence() {
     let _sink_guard = serialise_sink_tests();
     reset_sink();
-    let signer = Signer::generate();
+    let signer = Signer::generate().unwrap();
     let cases: Vec<EvidenceEvent> = vec![
         EvidenceEvent::Rank0Gate(Rank0GateResult::new("cargo-test", "ok", 100, "ci")),
         EvidenceEvent::AuthorizerVerdict(AuthorizerVerdictEvent::allow(
@@ -105,7 +105,7 @@ fn every_event_kind_round_trips_through_signed_evidence() {
         let signed = signer.sign(&ev);
         // Verify the signature with the signer's public key.
         assert!(
-            Signer::verify(&signed, signer.public_key()).is_ok(),
+            Signer::verify(&signed, &signer.public_key()).is_ok(),
             "verify failed for {:?}",
             ev.kind_label()
         );
@@ -121,13 +121,13 @@ fn every_event_kind_round_trips_through_signed_evidence() {
 fn tampered_event_fails_verification() {
     let _sink_guard = serialise_sink_tests();
     reset_sink();
-    let signer = Signer::generate();
+    let signer = Signer::generate().unwrap();
     let mut signed = signer.sign(&EvidenceEvent::ReconcileTick(ReconcileTickResult::new(0, 0, 0)));
     // Tamper with the body after signing.
     if let EvidenceEvent::ReconcileTick(ref mut r) = signed.event {
         r.repos = 999;
     }
-    assert!(Signer::verify(&signed, signer.public_key()).is_err());
+    assert!(Signer::verify(&signed, &signer.public_key()).is_err());
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn global_sink_routes_emits() {
     reset_sink();
     let tmp = tempfile::NamedTempFile::new().unwrap();
     {
-        let signer = Signer::generate();
+        let signer = Signer::generate().unwrap();
         let sink = JsonlFileSink::open(tmp.path(), signer).unwrap();
         install_sink(Arc::new(sink));
         emit(&EvidenceEvent::ReconcileTick(ReconcileTickResult::new(
@@ -163,7 +163,7 @@ fn file_sink_round_trips_via_disk() {
     let _sink_guard = serialise_sink_tests();
     reset_sink();
     let tmp = tempfile::NamedTempFile::new().unwrap();
-    let sink = JsonlFileSink::open(tmp.path(), Signer::generate()).unwrap();
+    let sink = JsonlFileSink::open(tmp.path(), Signer::generate().unwrap()).unwrap();
     sink.emit(&EvidenceEvent::Rank0Gate(Rank0GateResult::new(
         "cargo-test",
         "ok",
@@ -189,7 +189,7 @@ fn file_sink_round_trips_via_disk() {
 fn stdout_jsonl_sink_is_in_memory_for_tests() {
     let _sink_guard = serialise_sink_tests();
     reset_sink();
-    let sink = StdoutJsonlSink::in_memory(Signer::generate());
+    let sink = StdoutJsonlSink::in_memory(Signer::generate().unwrap());
     sink.emit(&EvidenceEvent::CargoDenyResult(CargoDenyResult::all_ok()));
     let snapshot = sink.snapshot();
     assert!(!snapshot.is_empty());

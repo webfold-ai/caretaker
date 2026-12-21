@@ -64,8 +64,8 @@ pub enum AcquisitionMode {
 ///
 /// [[check]]
 /// kind = "web_security_scan"
-/// mode = "ingest"                      # CI ran sangsec-scan --web
-/// report = "sangsec.sarif"
+/// mode = "ingest"                      # CI ran talon-scan --web
+/// report = "talon.sarif"
 /// format = "sarif"
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -761,7 +761,7 @@ mod tests {
             [[check]]
             kind = "web_security_scan"
             mode = "ingest"
-            report = "sangsec.sarif"
+            report = "talon.sarif"
             format = "sarif"
             "#,
         )

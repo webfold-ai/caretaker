@@ -112,6 +112,9 @@ pub struct BumpArgs {
     /// A command that builds the OCI image layout for `kind = "image"` targets.
     #[arg(long)]
     image_build_command: Option<String>,
+    /// Do not publish crate targets: record the deferral in the release commit and still tag.
+    #[arg(long)]
+    no_publish: bool,
 }
 
 pub fn bump(a: BumpArgs) -> Result<()> {
@@ -214,7 +217,10 @@ pub fn bump(a: BumpArgs) -> Result<()> {
             build_command: a.image_build_command.as_deref(),
             slot_dir: None,
         },
-        crates: CrateReleaseOptions::default(),
+        crates: CrateReleaseOptions {
+            no_publish: a.no_publish,
+            ..Default::default()
+        },
     })
     .context("applying the bump")?;
     if a.json {
@@ -242,6 +248,9 @@ pub fn bump(a: BumpArgs) -> Result<()> {
         }
         for krate in &outcome.crates {
             println!("crate:           {krate}");
+        }
+        if let Some(note) = &outcome.crate_deferral {
+            println!("{note}");
         }
         println!("{}", outcome.evidence.describe());
     }

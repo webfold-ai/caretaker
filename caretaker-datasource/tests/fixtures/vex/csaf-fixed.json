@@ -1,0 +1,38 @@
+{
+  "document": {
+    "category": "csaf_vex",
+    "title": "Demo CSAF VEX",
+    "tracking": {
+      "id": "DEMO-VEX-2026-0002",
+      "status": "final",
+      "version": "1",
+      "initial_release_date": "2026-01-01T00:00:00Z",
+      "current_release_date": "2026-01-01T00:00:00Z"
+    }
+  },
+  "product_tree": {
+    "branches": [
+      {
+        "category": "vendor",
+        "name": "Demo",
+        "branches": [
+          {
+            "category": "product_name",
+            "name": "demo-crate",
+            "product": {
+              "product_id": "DEMO-1.2.3",
+              "name": "demo-crate 1.2.3",
+              "product_identification_helper": { "purl": "pkg:cargo/demo-crate@1.2.3" }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "vulnerabilities": [
+    {
+      "cve": "CVE-2026-0002",
+      "product_status": { "fixed": ["DEMO-1.2.3"] }
+    }
+  ]
+}

@@ -10,7 +10,7 @@ approves; the daemon merges.
 
 ## Status
 
-Version 0.4.0, in development. Not published on crates.io. The Gitea and Forgejo adapters are the most complete;
+In development; the version is the one in `Cargo.toml`. Released from this repository's tags. The Gitea and Forgejo adapters are the most complete;
 the GitHub and GitLab adapters cover REST calls, webhooks, GitHub App tokens and the GitLab OAuth refresh flow.
 The registry (`freighter/`) is versioned separately (2.0.1). No speed or quality figure is claimed in this README.
 

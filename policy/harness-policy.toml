@@ -741,9 +741,9 @@ phrases = [
 
 # -----------------------------------------------------------------------------------------------
 # The destructive-command floor, both halves. The Rust half judges the COMMAND POSITION of each segment
-# (telos-harness/src/auth.rs:282-340); the TypeScript half is one raw regular expression over the whole command
-# text (the Pi adapter's rules.ts:58-68), the copy every Pi agent runs today. It retires when T4 wires the Rust
-# half for Pi; until then it stays.
+# (telos-harness/src/auth.rs:376 `destructive`, the class table at :33, the any-target rule at :470); the TypeScript
+# half is retired (owner e16753, 18 Dec: Rust, no TypeScript): its adapter's rules.ts is deleted and every class it
+# carried is a Rust class below or in telos-hook's pi_floors (a download piped into a shell).
 # -----------------------------------------------------------------------------------------------
 
 # The machine floor for edit targets (telos-harness/src/compile.rs:30-87): rank 0, never written.
@@ -775,7 +775,7 @@ program_prefix = "mkfs"
 [[destructive_commands.classes]]
 id = "dd"
 programs = ["dd"]
-any_argument_prefix = ["of=/dev/", "if=/dev/"]
+any_argument_prefix = ["of=/dev/", "if=/dev/", "if="]
 
 [[destructive_commands.classes]]
 id = "world-writable-root"
@@ -791,10 +791,26 @@ recursive_long_flags = ["--recursive", "--force"]
 root_targets = ["", "~", "$HOME", "*", "an absolute path of depth 1 or less"]
 
 [[destructive_commands.classes]]
+id = "recursive-delete"
+# Recursive flags with no root targets: the any-target rule (the retired TypeScript half's first alternative).
+programs = ["rm"]
+recursive_short_cluster_letters = ["r"]
+recursive_long_flags = ["--recursive"]
+
+[[destructive_commands.classes]]
+id = "world-writable"
+programs = ["chmod", "chown"]
+all_arguments = ["777"]
+
+[[destructive_commands.classes]]
+id = "filesystem-check"
+programs = ["fsck"]
+
+[[destructive_commands.classes]]
 id = "force-push"
 programs = ["git"]
 all_arguments = ["push"]
-any_argument = ["--force", "-f", "--mirror"]
+any_argument = ["--force", "-f", "--mirror", "--force-with-lease"]
 any_argument_prefix = ["+refs/"]
 
 [[destructive_commands.classes]]
@@ -803,7 +819,8 @@ redirects = [">", ">>"]
 target_prefixes = ["/dev/sd", "/dev/nvme"]
 
 # The TypeScript half: raw regular expressions over the whole command text (JavaScript syntax, the `i` flag spelt
-# out per class). The inventory's RETIRE row, conditional on T4.
+# out per class). RETIRED (owner e16753, 18 Dec: Rust, no TypeScript; Orca item 653) - kept as the record of what
+# the deleted adapter regex did, no longer a floor: the Rust classes above and telos-hook's pi_floors carry them.
 [[destructive_commands.raw_patterns]]
 id = "recursive-delete"
 flags = ""

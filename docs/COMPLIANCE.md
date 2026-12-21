@@ -89,7 +89,7 @@ Source: `benchmarks/collect_evidence.sh` (Phase 1 wiring — see §7.3).
   "tests_passed": 176,
   "duration_ms": 18420,
   "runner": "ci",
-  "signing_key_id": "ci-ed25519:01ARZ3NDEKTSV4RRFFQ69G5FAV6"
+  "signing_key_id": "ml-dsa-87:01ARZ3NDEKTSV4RRFFQ69G5FAV6"
 }
 ```
 
@@ -178,7 +178,7 @@ passing as a rank-0 gate). Phase 1 wiring emits the JSONL.
     { "crate": "apeiron", "license": "GPL-3.0-or-later",
       "reason": "transitive dep of hashtrinity; not redistributed" },
     { "crate": "indymilter", "license": "GPL-3.0-or-later",
-      "reason": "transitive dep of sangsec; not redistributed" }
+      "reason": "transitive dep of talon; not redistributed" }
   ]
 }
 ```
@@ -833,8 +833,8 @@ Plus two implementations:
 
 ### 11.4 Audit-log signature verification
 
-Every event is signed at emit time with an ED25519 key whose id
-(`ed25519:<blake3-prefix>`) is recorded on each line. Operators
+Every event is signed at emit time with an ML-DSA-87 (FIPS 204) key whose id
+(`ml-dsa-87:<blake3-prefix>`) is recorded on each line. Operators
 publish the trusted public keys as `keys/<id>.pem` in the same
 directory an auditor pulls; verification is then:
 
@@ -842,7 +842,7 @@ directory an auditor pulls; verification is then:
 $ caretakerctl evidence verify audit-2026-01.jsonl --keys-dir ./keys
 audit log verification: 12453 inspected, 12453 verified, 0 errors
 observed key ids:
-  - ed25519:5b1e2c4f9d7a
+  - ml-dsa-87:5b1e2c4f9d7a
 ```
 
 Defects (parse errors, unknown `signing_key_id`, signature mismatch)
@@ -906,8 +906,8 @@ the same raw files the SIEM ingested (so the two cannot drift).
 | `repository_id` | where present | `forge/namespace/name` |
 | `decision` | where present (`allow`/`deny`) | `AuthorizerVerdict`, `MergeAttempt`, `ThreatIntelRejection` |
 | `tier` | where present | `tier-0` / `tier-1` / `tier-2` / `tier-3` |
-| `signing_key_id` | top-level on each line | the ED25519 id that signed this event |
-| `signature` | top-level on each line | hex-encoded ED25519 signature |
+| `signing_key_id` | top-level on each line | the ML-DSA-87 key id that signed this event |
+| `signature` | top-level on each line | hex-encoded ML-DSA-87 signature |
 | `merkle_root` | top-level on each line | blake3 chain hash (Phase 2) |
 
 **Mandatory alerts.** The SIEM MUST fire on each of these conditions.
@@ -1135,8 +1135,8 @@ pub struct Rank0GateResult {
     pub tests_passed: Option<u32>,
     pub duration_ms: u64,
     pub runner: String,
-    pub signing_key_id: String, // ED25519 key ID
-    pub signature: String, // ED25519 signature of all preceding fields
+    pub signing_key_id: String, // ML-DSA-87 key ID
+    pub signature: String, // ML-DSA-87 signature of all preceding fields
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1158,12 +1158,12 @@ pub struct AuthorizerVerdict {
 // ... similar for the other eight event types
 ```
 
-Each event carries an ED25519 signature over all preceding fields. The
+Each event carries an ML-DSA-87 signature over all preceding fields. The
 signing key is rotated quarterly; the current key ID is in
 `benchmarks/collect_evidence.sh`. Verifying a signature:
 
 ```bash
-$ orca-evidence verify --since 2025-01-01 --key-id ci-ed25519:01ABC \
+$ orca-evidence verify --since 2025-01-01 --key-id ml-dsa-87:01ABC \
     --input evidence.jsonl --output evidence-verified.jsonl
 ```
 

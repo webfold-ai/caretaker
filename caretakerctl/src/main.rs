@@ -7,7 +7,7 @@
 //! - `inventory show <repo-id>` — single repository detail.
 //! - `inventory plan <repo-id>` — latest plan for a repository.
 //! - `policy validate` / `policy digest` — the embedded merge-policy bundle.
-//! - `policy check | sign | apply | show | load` — the harness policy artefact's change path
+//! - `policy keygen | check | sign | apply | show | load` — the harness policy artefact's change path
 //!   (policy/harness-policy.toml; docs/policy.md): check a pull request's change, sign a reviewed one into
 //!   the evidence stream with a stable key, apply it with a receipt, read the chain and the document back.
 //! - `qa show|diffs|findings <change-id>` — QA runs, pending visual diffs, findings.
@@ -49,8 +49,10 @@ use url::Url;
 use caretaker_domain::{
     digest::Digest,
     evaluation::EvaluationSubject,
+    evidence::{EvidenceKind, EvidenceStatus},
     identifier::{GitSha, PatchId, RepositoryId},
 };
+use caretaker_verification::report;
 use caretaker_verification::{RunnerOptions, VerificationProfile, Verifier};
 
 #[derive(Debug, Parser)]
@@ -179,6 +181,10 @@ enum Cmd {
         /// runs the whole suite twice (base and HEAD), so this is generous by default.
         #[arg(long, default_value_t = 3600)]
         timeout_secs: u64,
+        /// Exit zero even when a gate was skipped. The report still says NOT VERIFIED: a skip is
+        /// never a pass, this only decides the exit code.
+        #[arg(long)]
+        allow_skip: bool,
     },
     /// Redact secrets from a text or JSON artefact (SBOM, release note, log
     /// line) through the same function every emission seam uses.
@@ -242,7 +248,7 @@ enum InventoryCmd {
 }
 
 /// `caretakerctl policy`: the embedded merge-policy bundle (`validate`, `digest`) and the harness policy
-/// artefact's change path (`check`, `sign`, `apply`, `show`, `load`; docs/policy.md).
+/// artefact's change path (`keygen`, `check`, `sign`, `apply`, `show`, `load`; docs/policy.md).
 #[derive(Debug, Subcommand)]
 enum PolicyCmd {
     /// Validate the embedded policy bundle and print its digest.
@@ -257,7 +263,7 @@ enum PolicyCmd {
 #[derive(Debug, Subcommand)]
 enum EvidenceCmd {
     /// Verify a JSONL audit log against a directory of PEM-encoded
-    /// ED25519 public keys. Each PEM file's stem is the expected
+    /// ML-DSA-87 public keys. Each PEM file's stem is the expected
     /// `signing_key_id`. Exits non-zero on any defect.
     Verify {
         /// Path to a JSONL audit log.
@@ -269,7 +275,7 @@ enum EvidenceCmd {
     /// Print the public half of a signing seed file as PEM, or write it as `<key id>.pem` into
     /// `--keys-dir`, which is the form `evidence verify` trusts. Prints only public material.
     Pubkey {
-        /// File holding the signing seed (64 hex characters).
+        /// File holding the ML-DSA-87 signing seed (64 hex characters, mode 0400 or 0600).
         #[arg(long, env = "CARETAKERS_BUMP_SIGNING_KEY_FILE")]
         signing_key_file: std::path::PathBuf,
         /// Write `<key id>.pem` here instead of printing the PEM.
@@ -417,7 +423,14 @@ fn main() -> Result<()> {
             profile,
             json_out,
             timeout_secs,
-        } => rt.block_on(verify(&workdir, profile, json_out.as_deref(), timeout_secs)),
+            allow_skip,
+        } => rt.block_on(verify(
+            &workdir,
+            profile,
+            json_out.as_deref(),
+            timeout_secs,
+            allow_skip,
+        )),
         Cmd::Redact { file, pretty } => redact(file.as_deref(), pretty),
     }
 }
@@ -482,11 +495,94 @@ async fn inventory(client: &reqwest::Client, base: &Url, cmd: InventoryCmd) -> R
 }
 
 /// `caretakerctl verify` records, one per gate.
+///
+/// `status` keeps the `Debug` spelling (`Passed`, `Skipped`, ...) the report always printed;
+/// `skip_reason` is always a key (`null` when the row is not a skip) so a consumer can tell a
+/// missing reason from a non-skip.
 #[derive(Debug, Serialize)]
 struct VerifyRecord {
     kind: String,
-    status: String,
+    #[serde(serialize_with = "status_as_debug")]
+    status: EvidenceStatus,
     summary: String,
+    proves: String,
+    does_not_prove: String,
+    next_safe_step: String,
+    skip_reason: Option<String>,
+}
+
+/// The JSON keeps the `Debug` spelling (`Passed`, `Skipped`, ...) the report always printed.
+fn status_as_debug<S: serde::Serializer>(status: &EvidenceStatus, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&format!("{status:?}"))
+}
+
+/// The counts a verify run reports. `passed + failed + skipped` is the gate count; `vacuous` is
+/// the subset of `passed` whose summary says it checked nothing.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+struct VerifySummary {
+    passed: usize,
+    failed: usize,
+    skipped: usize,
+    vacuous: usize,
+}
+
+/// `--json-out`: one object, not the bare array it used to be (no in-repo consumer parsed it).
+#[derive(Debug, Serialize)]
+struct VerifyReport {
+    profile: String,
+    head: String,
+    summary: VerifySummary,
+    gates: Vec<VerifyRecord>,
+}
+
+/// One gate row with its four evidence fields (Orca item 365). A reasonless skip is normalised
+/// to `Failed` here, so the record a report renders can never read a skip as green.
+fn record_for(kind: EvidenceKind, status: EvidenceStatus, summary: &str, profile: &str) -> VerifyRecord {
+    let f = report::fields(kind, status, summary, profile);
+    VerifyRecord {
+        kind: format!("{kind:?}"),
+        status: f.status,
+        summary: f.summary,
+        proves: f.proves,
+        does_not_prove: f.does_not_prove,
+        next_safe_step: f.next_safe_step,
+        skip_reason: f.skip_reason,
+    }
+}
+
+fn tally(records: &[VerifyRecord]) -> VerifySummary {
+    let mut summary = VerifySummary::default();
+    for r in records {
+        match r.status {
+            EvidenceStatus::Passed => {
+                summary.passed += 1;
+                if r.summary.contains("VACUOUS") {
+                    summary.vacuous += 1;
+                }
+            }
+            // A skip is its own bucket: it is never counted as passed.
+            EvidenceStatus::Skipped => summary.skipped += 1,
+            // Anything else (failed, timed out, infrastructure error, neutral, cancelled) fails
+            // the run.
+            _ => summary.failed += 1,
+        }
+    }
+    summary
+}
+
+/// Why the run exits non-zero, or `None`. A skip fails the run unless `--allow-skip` was given;
+/// a failed row always fails it.
+fn exit_reason(summary: &VerifySummary, allow_skip: bool) -> Option<String> {
+    if summary.failed > 0 {
+        return Some(format!("{} gate(s) did not pass", summary.failed));
+    }
+    if summary.skipped > 0 && !allow_skip {
+        return Some(format!(
+            "{} gate(s) skipped: a skipped gate is not a pass (pass --allow-skip to exit zero anyway)",
+            summary.skipped
+        ));
+    }
+    None
 }
 
 fn git_head_sha(workdir: &std::path::Path) -> Result<String> {
@@ -513,6 +609,7 @@ async fn verify(
     profile: ProfileArg,
     json_out: Option<&std::path::Path>,
     timeout_secs: u64,
+    allow_skip: bool,
 ) -> Result<()> {
     let workdir = workdir
         .canonicalize()
@@ -523,7 +620,7 @@ async fn verify(
     let subject = EvaluationSubject {
         repository_id: RepositoryId::from_stable_key(&workdir.to_string_lossy()),
         head_sha: GitSha::new(head_sha.clone()),
-        base_sha: GitSha::new(head_sha),
+        base_sha: GitSha::new(head_sha.clone()),
         patch_id: PatchId::generate(),
         // No policy bundle in standalone mode -- this is a fixed sentinel,
         // not a real policy digest. Ad-hoc CI use, not fleet governance.
@@ -557,48 +654,79 @@ async fn verify(
         .await
         .context("running verification profile")?;
 
-    let mut failed = false;
     let records: Vec<VerifyRecord> = evidence
         .iter()
         .map(|ev| {
-            // Anything that is not a pass fails the run: a timeout, an infrastructure error or a
-            // gate that could not run must never read as green.
-            if !ev.status.counts_as_passed() {
-                failed = true;
+            let record = record_for(ev.kind, ev.status, &ev.summary, &profile.id.0);
+            println!("  [{}] {:?}: {}", record.kind, record.status, record.summary);
+            println!("    proves: {}", record.proves);
+            println!("    does not prove: {}", record.does_not_prove);
+            println!("    next safe step: {}", record.next_safe_step);
+            if let Some(reason) = &record.skip_reason {
+                println!("    skip reason: {reason}");
             }
-            println!("  [{:?}] {:?}: {}", ev.kind, ev.status, ev.summary);
-            VerifyRecord {
-                kind: format!("{:?}", ev.kind),
-                status: format!("{:?}", ev.status),
-                summary: ev.summary.clone(),
-            }
+            record
         })
         .collect();
+    let summary = tally(&records);
+    // A failed run keeps today's shape: the error, no final line. A skip is not a failed gate,
+    // so its run gets the NOT VERIFIED line before the non-zero exit.
+    let line = (summary.failed == 0).then(|| final_line(&profile.id.0, &records));
 
     if let Some(path) = json_out {
-        std::fs::write(path, serde_json::to_string_pretty(&records)?)
+        let report = VerifyReport {
+            profile: profile.id.0.clone(),
+            head: head_sha,
+            summary: VerifySummary {
+                passed: summary.passed,
+                failed: summary.failed,
+                skipped: summary.skipped,
+                vacuous: summary.vacuous,
+            },
+            gates: records,
+        };
+        std::fs::write(path, serde_json::to_string_pretty(&report)?)
             .with_context(|| format!("writing {}", path.display()))?;
     }
 
-    if failed {
-        bail!("verification profile {} failed", profile.id.0);
+    if let Some(line) = line {
+        println!("{line}");
     }
-    println!("{}", final_line(&profile.id.0, &records));
+    if let Some(reason) = exit_reason(&summary, allow_skip) {
+        bail!("verification profile {} failed: {reason}", profile.id.0);
+    }
     Ok(())
 }
 
-/// The last line of a green run. A gate that checked nothing says `VACUOUS`; a run where none did
-/// anything must not read as "passed".
+/// The last line of a run. Precedence: `VACUOUS` (every row checked nothing) > `NOT VERIFIED`
+/// (any gate skipped) > `passed`. A skip never reads as passed.
 fn final_line(profile: &str, records: &[VerifyRecord]) -> String {
     let vacuous: Vec<&str> = records
         .iter()
-        .filter(|r| r.summary.contains("VACUOUS"))
+        .filter(|r| r.status == EvidenceStatus::Passed && r.summary.contains("VACUOUS"))
         .map(|r| r.kind.as_str())
         .collect();
+    // A skip is a row marked `Skipped` that the domain does not count as a pass. The second
+    // clause is the control for the counting rule: if `counts_as_passed` ever admits `Skipped`
+    // again, this line would quietly go back to saying `passed`, and
+    // `a_skipped_gate_is_named_and_never_reads_as_passed` turns red first.
+    let skipped: Vec<&str> = records
+        .iter()
+        .filter(|r| r.status == EvidenceStatus::Skipped && !r.status.counts_as_passed())
+        .map(|r| r.kind.as_str())
+        .collect();
+    let passed = records.iter().filter(|r| r.status.counts_as_passed()).count();
     if !records.is_empty() && vacuous.len() == records.len() {
         format!(
             "caretakerctl verify: {profile} VACUOUS: nothing was checked ({})",
             vacuous.join(", ")
+        )
+    } else if !skipped.is_empty() {
+        let noun = if skipped.len() == 1 { "gate" } else { "gates" };
+        format!(
+            "caretakerctl verify: {profile} NOT VERIFIED: {} {noun} skipped ({}); {passed} passed",
+            skipped.len(),
+            skipped.join(", ")
         )
     } else if vacuous.is_empty() {
         format!("caretakerctl verify: {profile} passed")
@@ -637,7 +765,7 @@ fn evidence(cmd: EvidenceCmd) -> Result<()> {
         } => {
             let signer = caretaker_evidence::Signer::from_seed_file(&signing_key_file)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let pem = caretaker_evidence::verify::public_key_to_pem(signer.public_key());
+            let pem = caretaker_evidence::verify::public_key_to_pem(&signer.public_key());
             match keys_dir {
                 Some(dir) => {
                     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -839,13 +967,22 @@ fn ossf(rt: tokio::runtime::Runtime, cmd: OssfCmd) -> Result<()> {
 #[cfg(test)]
 mod final_line_tests {
     use super::{final_line, VerifyRecord};
+    use caretaker_domain::evidence::EvidenceStatus;
 
-    fn rec(kind: &str, summary: &str) -> VerifyRecord {
+    fn rec_status(kind: &str, status: EvidenceStatus, summary: &str) -> VerifyRecord {
         VerifyRecord {
             kind: kind.to_owned(),
-            status: "Passed".to_owned(),
+            status,
             summary: summary.to_owned(),
+            proves: "proves".to_owned(),
+            does_not_prove: "does not prove".to_owned(),
+            next_safe_step: "next safe step".to_owned(),
+            skip_reason: (status == EvidenceStatus::Skipped).then(|| "a reason".to_owned()),
         }
+    }
+
+    fn rec(kind: &str, summary: &str) -> VerifyRecord {
+        rec_status(kind, EvidenceStatus::Passed, summary)
     }
 
     #[test]
@@ -870,5 +1007,115 @@ mod final_line_tests {
     fn a_fully_checked_run_says_passed_only() {
         let l = final_line("p", &[rec("Pins", "ok")]);
         assert_eq!(l, "caretakerctl verify: p passed");
+    }
+
+    #[test]
+    fn a_skipped_gate_is_named_and_never_reads_as_passed() {
+        let l = final_line(
+            "p",
+            &[
+                rec_status("DocClaim", EvidenceStatus::Skipped, "SKIPPED: no gh"),
+                rec("Pins", "ok"),
+            ],
+        );
+        assert!(l.contains("NOT VERIFIED") && l.contains("DocClaim"), "{l}");
+        // Never the verdict form `caretakerctl verify: <profile> passed`. The count of passes may
+        // still follow the skip list (the design page's own example ends `; 4 passed`).
+        assert!(!l.contains("p passed"), "{l}");
+    }
+}
+
+#[cfg(test)]
+mod verify_record_tests {
+    use super::{exit_reason, record_for, tally, VerifySummary};
+    use caretaker_domain::evidence::{EvidenceKind, EvidenceStatus};
+
+    const ROWS: &[(EvidenceKind, EvidenceStatus, &str)] = &[
+        (EvidenceKind::PinFreshness, EvidenceStatus::Passed, "pins ok"),
+        (
+            EvidenceKind::BaseFreshness,
+            EvidenceStatus::Failed,
+            "fetch failed",
+        ),
+        (
+            EvidenceKind::ReleaseConsistency,
+            EvidenceStatus::Passed,
+            "VACUOUS: nothing to check",
+        ),
+        (
+            EvidenceKind::DocClaim,
+            EvidenceStatus::Skipped,
+            "SKIPPED: gh is not authenticated",
+        ),
+        (EvidenceKind::UnitTest, EvidenceStatus::TimedOut, "timed out"),
+        (EvidenceKind::Format, EvidenceStatus::Passed, "fmt clean"),
+    ];
+
+    #[test]
+    fn every_row_renders_all_four_fields() {
+        for (kind, status, summary) in ROWS {
+            let r = record_for(*kind, *status, summary, "p");
+            assert!(!r.proves.trim().is_empty(), "{kind:?}");
+            assert!(!r.does_not_prove.trim().is_empty(), "{kind:?}");
+            assert!(!r.next_safe_step.trim().is_empty(), "{kind:?}");
+            assert_eq!(
+                r.skip_reason.is_some(),
+                *status == EvidenceStatus::Skipped,
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_record_carries_the_four_keys_and_a_null_skip_reason() {
+        let r = record_for(EvidenceKind::PinFreshness, EvidenceStatus::Passed, "ok", "p");
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["status"], "Passed");
+        let obj = v.as_object().unwrap();
+        for key in ["proves", "does_not_prove", "next_safe_step", "skip_reason"] {
+            assert!(obj.contains_key(key), "{key} missing from {v}");
+        }
+        assert!(obj["skip_reason"].is_null());
+    }
+
+    #[test]
+    fn a_skipped_gate_counts_as_skipped_not_passed() {
+        let records: Vec<_> = ROWS.iter().map(|(k, s, t)| record_for(*k, *s, t, "p")).collect();
+        let summary = tally(&records);
+        assert_eq!(
+            summary,
+            VerifySummary {
+                passed: 3,
+                failed: 2,
+                skipped: 1,
+                vacuous: 1,
+            }
+        );
+        assert_eq!(summary.passed + summary.failed + summary.skipped, records.len());
+    }
+
+    #[test]
+    fn a_skip_exits_non_zero_unless_allowed() {
+        let skipped = VerifySummary {
+            skipped: 1,
+            passed: 4,
+            ..VerifySummary::default()
+        };
+        assert!(exit_reason(&skipped, false).is_some());
+        assert!(exit_reason(&skipped, true).is_none());
+        let failed = VerifySummary {
+            failed: 1,
+            ..VerifySummary::default()
+        };
+        assert!(exit_reason(&failed, true).is_some());
+        assert!(exit_reason(&VerifySummary::default(), false).is_none());
+    }
+
+    #[test]
+    fn a_skip_without_a_reason_is_a_failure_not_a_pass() {
+        let r = record_for(EvidenceKind::DocClaim, EvidenceStatus::Skipped, "SKIPPED:", "p");
+        assert_eq!(r.status, EvidenceStatus::Failed);
+        assert!(r.skip_reason.is_none());
+        assert!(r.summary.contains("skipped without a reason"));
     }
 }

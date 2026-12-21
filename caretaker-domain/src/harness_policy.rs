@@ -1095,7 +1095,7 @@ mod tests {
                 pull_request: None,
             }),
             actor: "service:policy-evaluator".parse().unwrap(),
-            signing_key_id: Some("ed25519:abc".to_owned()),
+            signing_key_id: Some("ml-dsa-87:abc".to_owned()),
             record: None,
             record_digest: None,
             previous_policy_digest: None,
