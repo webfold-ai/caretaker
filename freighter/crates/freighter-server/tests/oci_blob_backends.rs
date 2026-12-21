@@ -5,7 +5,7 @@
 //! Two things are proven here. (1) The registry's wire behaviour is the same on both backends: every row of the scenario is recorded as a line (status and
 //! the headers a client reads) and the two transcripts must be equal, except for the rows whose difference is named below (a sha512 blob has no home in the
 //! face). This is also the proof that the byte-source seam changed nothing for `fs`: the `fs` transcript is checked against fixed expectations.
-//! (2) What a client sees when the face is down, refuses the key, cuts a body or fails a PUT: a 5xx, never a 401, never a short 200.
+//! (2) A refused storage credential gives a scoped 403. Outages and corruption give a 5xx, never a short 200.
 //!
 //! Run with `cargo test -p freighter-server --features oci-test-engine --test oci_blob_backends`.
 #![cfg(feature = "oci-test-engine")]
@@ -772,7 +772,7 @@ async fn a_sha512_digest_is_stored_by_fs_and_refused_by_the_face_backend() {
     );
 }
 
-/// A 5xx the client sees carries nothing of the face: not its address, not the key, not the face's own error text, and not even the word iotadb.
+/// A storage error carries no address, key or text from the face.
 fn assert_leaks_nothing(label: &str, reply: &Reply, face_url: &str) {
     let everything = format!(
         "{} {:?}",
@@ -786,17 +786,19 @@ fn assert_leaks_nothing(label: &str, reply: &Reply, face_url: &str) {
         "blob face",
         "digest_mismatch",
         "unauthorized",
+        "untrusted-face-text",
+        "a-key-the-face-does-not-know",
     ] {
         assert!(
             !everything.contains(secret),
-            "{label}: the client-visible 5xx contains {secret:?}: {everything}"
+            "{label}: the client-visible error leaked backend details"
         );
     }
 }
 
 /// What a client sees when the face fails. Never a 401 (the client's credential was fine), never a short 200.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failing_face_is_a_5xx_for_the_client_never_a_401_and_never_a_short_body() {
+async fn a_failing_face_distinguishes_credential_refusal_from_outage_and_corruption() {
     let a = payload(6, 120_000);
     let d = sha256(&a);
     let push = |app: Router, repo: &'static str, data: Vec<u8>, digest: String| async move {
@@ -888,16 +890,33 @@ async fn a_failing_face_is_a_5xx_for_the_client_never_a_401_and_never_a_short_bo
         cut.status,
         cut.body.as_ref().map(Vec::len)
     );
-    assert!(
-        cut.body.is_err(),
-        "the client must see a failed transfer, not {} bytes with status {}",
-        cut.bytes().len(),
-        cut.status
-    );
+    assert!(cut.status.is_server_error());
+    // A close before headers is an outage. A truncated body after headers is an integrity failure.
+    if cut.status == StatusCode::SERVICE_UNAVAILABLE {
+        let error: serde_json::Value = serde_json::from_slice(cut.bytes()).unwrap();
+        assert_eq!(error["errors"][0]["message"], "blob backend unreachable");
+    } else {
+        assert!(cut.bytes().is_empty());
+    }
     i.face.state.lock().unwrap().cut_get_after = None;
 
-    // a blob pushed with the right key, then the registry's client is given a key the face refuses (a rotated or wrong key): the registry's client was
-    // fine, so no 401/403 reaches it, and the blob is neither "unknown" nor served
+    // Even corruption outside the requested range prevents a successful response.
+    i.face.state.lock().unwrap().flip_get_at = Some(a.len() - 1);
+    for headers in [vec![], vec![("range", "bytes=0-9")]] {
+        let reply = send(
+            &i.app,
+            Method::GET,
+            &format!("/v2/lib/a/blobs/{d}"),
+            &headers,
+            vec![],
+        )
+        .await;
+        assert!(reply.status.is_server_error());
+        assert!(reply.bytes().is_empty());
+    }
+    i.face.state.lock().unwrap().flip_get_at = None;
+
+    // Only the storage credential was rejected. Never challenge the registry client to log in.
     let shared = tempfile::tempdir().unwrap();
     {
         let good = iota_router_at(shared.path(), &i.url, face::KEY);
@@ -918,13 +937,20 @@ async fn a_failing_face_is_a_5xx_for_the_client_never_a_401_and_never_a_short_bo
         "[oci=on storage=iotadb-mock] face refuses the key -> PUT {} GET {}",
         put.status, get.status
     );
-    assert!(
-        put.status.is_server_error() && get.status.is_server_error(),
-        "{} {}",
-        put.status,
-        get.status
-    );
-    assert!(!matches!(put.status.as_u16(), 401 | 403) && !matches!(get.status.as_u16(), 401 | 403));
+    for reply in [&put, &get] {
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        assert!(!reply.headers.contains_key(header::WWW_AUTHENTICATE));
+        let id = reply.h("x-request-id");
+        assert_eq!(id.len(), 36);
+        let body: serde_json::Value = serde_json::from_slice(reply.bytes()).unwrap();
+        assert_eq!(body["errors"][0]["code"], "DENIED");
+        assert_eq!(
+            body["errors"][0]["message"],
+            "blob backend rejected the credential"
+        );
+        assert_eq!(body["errors"][0]["detail"], format!("request_id={id}"));
+    }
+    assert_ne!(put.h("x-request-id"), get.h("x-request-id"));
     assert_leaks_nothing("PUT with a refused key", &put, &i.url);
     assert_leaks_nothing("GET with a refused key", &get, &i.url);
 
@@ -950,12 +976,10 @@ async fn a_failing_face_is_a_5xx_for_the_client_never_a_401_and_never_a_short_bo
         "[oci=on storage=iotadb-mock] face down -> PUT {} GET {}",
         put.status, get.status
     );
-    assert!(
-        put.status.is_server_error() && get.status.is_server_error(),
-        "{} {}",
-        put.status,
-        get.status
-    );
+    for reply in [&put, &get] {
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(String::from_utf8_lossy(reply.bytes()).contains("blob backend unreachable"));
+    }
     assert_leaks_nothing("PUT with the face down", &put, &dead);
     assert_leaks_nothing("GET with the face down", &get, &dead);
 }

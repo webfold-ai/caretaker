@@ -521,6 +521,8 @@ fn ops_error(e: RegistryError) -> OpsError {
 /// `400 DIGEST_INVALID` rather than as a 500.
 fn storage_error(e: SummError) -> OpsError {
     match e {
+        SummError::BlobCredentialRejected => OpsError::BlobCredentialRejected,
+        SummError::BlobUnavailable => OpsError::BlobUnavailable,
         SummError::NotFound => OpsError::BlobUnknown,
         SummError::InvalidDigest(_) => OpsError::DigestMismatch,
         SummError::InvalidData(m) | SummError::Storage(m) => OpsError::Internal(m),

@@ -37,6 +37,14 @@ pub struct FaceState {
     pub scope_less_key: Option<String>,
     /// a PUT is verified and acknowledged but its bytes are not kept (large-blob rows measure the client's memory, not the mock's)
     pub discard_bodies: bool,
+    /// Regenerate the large test's repeated pieces without retaining them in memory.
+    pub repeat_mib: Option<usize>,
+    /// Change only the GET body, leaving the correct digest in the headers.
+    pub flip_get_at: Option<usize>,
+    pub extra_get_byte: bool,
+    pub get_status: Option<u16>,
+    pub wrong_head_etag: bool,
+    pub wrong_head_size: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +181,20 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
     if !valid_name(name) {
         return json(StatusCode::BAD_REQUEST, "invalid_name");
     }
+    if matches!(method, Method::HEAD | Method::GET)
+        && let Some(count) = face.state.lock().unwrap().repeat_mib
+    {
+        let builder = Response::builder()
+            .status(200)
+            .header(header::CONTENT_LENGTH, count * 1024 * 1024);
+        if method == Method::HEAD {
+            return builder.body(Body::empty()).unwrap();
+        }
+        let pieces = futures_util::stream::iter(
+            (0..count).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![0xa5; 1024 * 1024]))),
+        );
+        return builder.body(Body::from_stream(pieces)).unwrap();
+    }
     match method {
         Method::PUT => {
             let Some(digest) = get("x-content-sha256") else {
@@ -210,7 +232,7 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
                 return json(StatusCode::BAD_REQUEST, "bad_request");
             }
             if let Some(status) = face.state.lock().unwrap().put_status {
-                return json(StatusCode::from_u16(status).unwrap(), "io");
+                return json(StatusCode::from_u16(status).unwrap(), "untrusted-face-text");
             }
             let actual: String = hasher
                 .finalize()
@@ -239,6 +261,17 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
         Method::HEAD => {
             let s = face.state.lock().unwrap();
             match s.blobs.get(name) {
+                Some(blob) if s.wrong_head_size => Response::builder()
+                    .status(200)
+                    .header(header::CONTENT_LENGTH, blob.len() + 1)
+                    .body(Body::empty())
+                    .unwrap(),
+                Some(blob) if s.wrong_head_etag => Response::builder()
+                    .status(200)
+                    .header(header::CONTENT_LENGTH, blob.len())
+                    .header(header::ETAG, "\"wrong\"")
+                    .body(Body::empty())
+                    .unwrap(),
                 Some(blob) => head_of(blob)
                     .status(StatusCode::OK)
                     .body(Body::empty())
@@ -252,15 +285,18 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
             }
         }
         Method::GET => {
-            let (blob, cut) = {
+            let (blob, cut, flip, extra) = {
                 let s = face.state.lock().unwrap();
+                if let Some(status) = s.get_status {
+                    return json(StatusCode::from_u16(status).unwrap(), "untrusted-face-text");
+                }
                 match s.blobs.get(name) {
-                    Some(b) => (b.clone(), s.cut_get_after),
+                    Some(b) => (b.clone(), s.cut_get_after, s.flip_get_at, s.extra_get_byte),
                     None => return json(StatusCode::NOT_FOUND, "not_found"),
                 }
             };
             let range = get("range").map(|r| parse_range(&r, blob.len()));
-            let (status, part, content_range) = match range {
+            let (status, mut part, content_range) = match range {
                 None | Some(Ok(None)) => (StatusCode::OK, blob.clone(), None),
                 Some(Ok(Some((s, e)))) => (
                     StatusCode::PARTIAL_CONTENT,
@@ -276,6 +312,12 @@ async fn handler(State(face): State<Face>, req: Request<Body>) -> Response<Body>
                     return r;
                 }
             };
+            if let Some(byte) = flip.and_then(|pos| part.get_mut(pos)) {
+                *byte ^= 1;
+            }
+            if extra {
+                part.push(0xff);
+            }
             let mut builder = head_of(&blob)
                 .status(status)
                 .header(header::CONTENT_LENGTH, part.len());

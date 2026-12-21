@@ -316,7 +316,7 @@ async fn stat_and_open_decide_by_status_before_trusting_a_length_and_an_absent_b
 }
 
 #[tokio::test]
-async fn ranges_are_asked_of_the_face_as_http_ranges_and_the_bytes_are_exact() {
+async fn ranges_use_the_same_verified_snapshot_without_a_second_fetch() {
     use summ_storage::ByteRange;
     let r = rig().await;
     let data: Vec<u8> = (0..10_000u32).map(|i| (i % 253) as u8).collect();
@@ -326,6 +326,7 @@ async fn ranges_are_asked_of_the_face_as_http_ranges_and_the_bytes_are_exact() {
         .await
         .unwrap();
     let blob = BlobBackend::open_blob(&r.backend, &d).await.unwrap();
+    r.face.state.lock().unwrap().blobs.clear();
     let range = blob
         .resolve(ByteRange::Inclusive {
             start: 100,
@@ -348,7 +349,11 @@ async fn ranges_are_asked_of_the_face_as_http_ranges_and_the_bytes_are_exact() {
         .filter(|l| l.method == "GET")
         .map(|l| l.range.clone())
         .collect();
-    assert_eq!(ranges, vec![Some("bytes=100-199".to_owned())]);
+    assert_eq!(
+        ranges,
+        vec![None, None],
+        "one complete GET at commit and one at open"
+    );
 }
 
 #[tokio::test]
@@ -398,23 +403,23 @@ async fn a_wrong_key_and_a_face_that_is_down_are_errors_never_not_found() {
     assert!(
         matches!(
             BlobBackend::stat(&wrong, &d).await,
-            Err(SummError::Storage(_))
+            Err(SummError::BlobCredentialRejected)
         ),
         "a 401 is not 'absent'"
     );
     assert!(matches!(
         BlobBackend::delete_blob(&wrong, &d).await,
-        Err(SummError::Storage(_))
+        Err(SummError::BlobCredentialRejected)
     ));
     assert!(matches!(
         BlobBackend::open_blob(&wrong, &d).await.map(|_| ()),
-        Err(SummError::Storage(_))
+        Err(SummError::BlobCredentialRejected)
     ));
     let upload = stage(&wrong, "w1", b"payload-bytes", 1).await;
     let payload = digest_of(b"payload-bytes");
     assert!(matches!(
         BlobBackend::commit_upload(&wrong, upload, &payload).await,
-        Err(SummError::Storage(_))
+        Err(SummError::BlobCredentialRejected)
     ));
     assert!(running.face.state.lock().unwrap().blobs.is_empty());
     // down: connection refused
@@ -422,14 +427,14 @@ async fn a_wrong_key_and_a_face_that_is_down_are_errors_never_not_found() {
     assert!(
         matches!(
             BlobBackend::stat(&down, &d).await,
-            Err(SummError::Storage(_))
+            Err(SummError::BlobUnavailable)
         ),
         "a face that is down is not 'absent'"
     );
     let upload = stage(&down, "d1", b"payload-bytes", 1).await;
     assert!(matches!(
         BlobBackend::commit_upload(&down, upload, &payload).await,
-        Err(SummError::Storage(_))
+        Err(SummError::BlobUnavailable)
     ));
 }
 
@@ -544,6 +549,7 @@ async fn commit_streams_a_large_blob_without_holding_it_in_memory() {
     let d = Digest::Sha256(raw);
     // the mock face hashes the body as it arrives and keeps nothing, so what is measured is the backend's own memory
     r.face.state.lock().unwrap().discard_bodies = true;
+    r.face.state.lock().unwrap().repeat_mib = Some(96);
     let _ = std::fs::write("/proc/self/clear_refs", "5");
     let before = peak_kib();
     let size = BlobBackend::commit_upload(&r.backend, upload, &d)
@@ -557,4 +563,163 @@ async fn commit_streams_a_large_blob_without_holding_it_in_memory() {
         "peak grew by {} KiB: the commit held the blob in memory",
         after.saturating_sub(before)
     );
+}
+
+#[tokio::test]
+async fn same_length_corruption_is_refused_on_every_open() {
+    let r = rig().await;
+    let data = vec![7; 4096];
+    let digest = digest_of(&data);
+    let upload = stage(&r.backend, "corrupt", &data, 1).await;
+    r.backend.commit_upload(upload, &digest).await.unwrap();
+    assert_eq!(read_all(&r.backend, &digest).await.unwrap(), data);
+    r.face.state.lock().unwrap().flip_get_at = Some(4095);
+    assert!(read_all(&r.backend, &digest).await.is_err());
+    let error = r
+        .backend
+        .open_blob(&digest)
+        .await
+        .err()
+        .expect("a corrupt object cannot be opened");
+    assert!(error.to_string().contains("digest mismatch"));
+    assert_eq!(staged_files(r.staging.path()), 0);
+}
+
+#[tokio::test]
+async fn a_lying_created_cannot_discard_the_staged_upload() {
+    let r = rig().await;
+    r.face.state.lock().unwrap().put_status = Some(201);
+    let upload = stage(&r.backend, "lie", b"abc", 1).await;
+    let state = upload.hasher_state().unwrap();
+    let digest = digest_of(b"abc");
+    assert!(matches!(
+        r.backend.commit_upload(upload, &digest).await,
+        Err(SummError::Storage(_))
+    ));
+    assert_eq!(staged_files(r.staging.path()), 1);
+    r.face.state.lock().unwrap().put_status = None;
+    let resumed = r
+        .backend
+        .resume_upload(
+            &UploadId::new("lie").unwrap(),
+            DigestAlgorithm::Sha256,
+            3,
+            Some(&state),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.backend.commit_upload(resumed, &digest).await.unwrap(), 3);
+}
+
+#[tokio::test]
+async fn post_put_rejects_corruption_even_with_matching_headers() {
+    let r = rig().await;
+    r.face.state.lock().unwrap().flip_get_at = Some(1);
+    let upload = stage(&r.backend, "flip", b"abc", 1).await;
+    let err = r
+        .backend
+        .commit_upload(upload, &digest_of(b"abc"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("digest mismatch"));
+    assert_eq!(staged_files(r.staging.path()), 1);
+}
+
+#[tokio::test]
+async fn post_put_checks_the_head_digest_when_present() {
+    let r = rig().await;
+    r.face.state.lock().unwrap().wrong_head_etag = true;
+    let upload = stage(&r.backend, "etag", b"abc", 1).await;
+    let err = r
+        .backend
+        .commit_upload(upload, &digest_of(b"abc"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("digest header mismatch"));
+    assert_eq!(staged_files(r.staging.path()), 1);
+}
+
+#[tokio::test]
+async fn post_put_rejects_a_wrong_head_size_before_get() {
+    let r = rig().await;
+    r.face.state.lock().unwrap().wrong_head_size = true;
+    let upload = stage(&r.backend, "size", b"abc", 1).await;
+    let err = r
+        .backend
+        .commit_upload(upload, &digest_of(b"abc"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("length mismatch"));
+    assert!(
+        r.face
+            .state
+            .lock()
+            .unwrap()
+            .log
+            .iter()
+            .all(|l| l.method != "GET")
+    );
+    assert_eq!(staged_files(r.staging.path()), 1);
+}
+
+#[tokio::test]
+async fn even_empty_blobs_require_a_get_and_reject_an_overlong_body() {
+    for bytes in [b"abc".as_slice(), b""] {
+        let r = rig().await;
+        let upload = stage(&r.backend, "long", bytes, 1).await;
+        let digest = digest_of(bytes);
+        r.backend.commit_upload(upload, &digest).await.unwrap();
+        assert_eq!(read_all(&r.backend, &digest).await.unwrap(), bytes);
+        r.face.state.lock().unwrap().extra_get_byte = true;
+        let err = read_all(&r.backend, &digest).await.unwrap_err();
+        assert!(err.to_string().contains("body too long"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn storage_errors_never_include_the_face_body_or_its_error_field() {
+    let r = rig().await;
+    r.face.state.lock().unwrap().put_status = Some(500);
+    let upload = stage(&r.backend, "error", b"abc", 1).await;
+    let err = r
+        .backend
+        .commit_upload(upload, &digest_of(b"abc"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("500"));
+    assert!(!format!("{err:?}").contains("untrusted-face-text"));
+}
+
+#[tokio::test]
+async fn a_get_refusal_after_a_successful_head_is_typed() {
+    let r = rig().await;
+    let upload = stage(&r.backend, "refused", b"abc", 1).await;
+    let digest = digest_of(b"abc");
+    r.backend.commit_upload(upload, &digest).await.unwrap();
+    for status in [401, 403] {
+        r.face.state.lock().unwrap().get_status = Some(status);
+        assert!(matches!(
+            r.backend.open_blob(&digest).await,
+            Err(SummError::BlobCredentialRejected)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn the_face_ignores_the_system_proxy() {
+    // Isolate process-wide proxy variables from every other test.
+    if std::env::var_os("FREIGHTER_PROXY_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "the_face_ignores_the_system_proxy"])
+            .env_clear()
+            .env("FREIGHTER_PROXY_CHILD", "1")
+            .env("http_proxy", face::dead_url())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let r = rig().await;
+    assert_eq!(r.backend.stat(&digest_of(b"absent")).await.unwrap(), None);
+    assert_eq!(r.face.state.lock().unwrap().log.len(), 1);
 }

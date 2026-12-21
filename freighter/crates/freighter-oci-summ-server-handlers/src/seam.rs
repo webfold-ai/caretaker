@@ -434,6 +434,9 @@ impl PurgeReport {
 /// Failures the layers below can report, in the vocabulary of the spec.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpsError {
+    /// The storage service refused the registry's credential.
+    BlobCredentialRejected,
+    BlobUnavailable,
     RepoUnknown,
     ManifestUnknown,
     BlobUnknown,
