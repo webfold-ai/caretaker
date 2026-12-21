@@ -2,7 +2,7 @@
 //! passive web-security scans.
 //!
 //! `caretaker` does **not** link the tools that produce these results
-//! (`webfold-qa`, `webfold`, `sangsec-scan --web`). It consumes their
+//! (`webfold-qa`, `webfold`, `talon-scan --web`). It consumes their
 //! versioned JSON output. This module declares, once and for every other
 //! crate, the schema-versioned shapes that output is normalised into and the
 //! shapes that are persisted (`migrations/20260101000002_qa_checks.sql`).
@@ -754,7 +754,7 @@ impl A11yFinding {
 // ---------------------------------------------------------------------------
 
 /// Severity of a security finding (ordered; `Critical` is highest). Same
-/// scale as `sangsec-scan --fail-on`.
+/// scale as `talon-scan --fail-on`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SecuritySeverity {
@@ -842,13 +842,13 @@ fn stable_fingerprint(parts: &[&str]) -> String {
 // ---------------------------------------------------------------------------
 
 /// The schema-versioned envelope caretaker consumes. Producers' native
-/// outputs (`webfold-qa` `report.json`, `sangsec-scan --web` JSON/SARIF) are
+/// outputs (`webfold-qa` `report.json`, `talon-scan --web` JSON/SARIF) are
 /// normalised into this by `caretaker-verification`; CI wrappers may also
 /// emit it directly (`"schema": "caretaker.qa-report"`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QaRunReport {
     pub schema_version: SchemaVersion,
-    /// Producer name (`webfold-qa`, `sangsec-scan`, ...).
+    /// Producer name (`webfold-qa`, `talon-scan`, ...).
     pub producer: String,
     pub producer_version: String,
     #[serde(default)]

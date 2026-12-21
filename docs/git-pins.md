@@ -23,7 +23,7 @@ A `rev` is the form that neither floats nor moves, so it is the one to reach for
 
 Measured, 2026-11-25: ten of twelve fleet crates had never been tagged, every consumer held a
 `rev = "<sha>"`, and a one-line fix in `wirefold` became six hand-moves — `iotadb-server`, `modelfold`,
-`servelet-client`, `servelet-core`, `servelet-router` at `28d87579`, `sangsec` at `ba9a7128`. Neither a
+`servelet-client`, `servelet-core`, `servelet-router` at `28d87579`, `talon` at `ba9a7128`. Neither a
 tag nor `branch = "main"` would have needed any of them.
 
 A change of pin kind is made across the fleet in one pass, never one repository at a time: a `rev`

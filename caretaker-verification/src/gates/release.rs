@@ -634,7 +634,62 @@ fn doc_files(workdir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// Run the doc-claim check over a checkout, against its tags and GitHub releases.
+/// The banned product name, assembled at run time so this checker is not itself an
+/// occurrence of it: the owner's ruling bans it from every living surface.
+fn banned_name() -> String {
+    ["sang", "sec"].concat()
+}
+
+/// A signed evidence ledger is immutable history, not a living surface: rewriting a
+/// signed record invalidates its signature, so the name check skips it.
+fn is_immutable_history(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()) == Some("evidence.jsonl")
+}
+
+/// Every living first-party file line that carries the banned name, case-insensitively.
+///
+/// Walks the checkout, skipping build output, VCS metadata and the test scratch space.
+fn banned_name_findings(workdir: &Path) -> Vec<String> {
+    let needle = banned_name().to_lowercase();
+    let mut findings = Vec::new();
+    let mut stack = vec![workdir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                if matches!(name.as_ref(), ".git" | "target" | "node_modules" | ".caretaker") {
+                    continue;
+                }
+                stack.push(path);
+            } else if kind.is_file() && !is_immutable_history(&path) {
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let rel = path.strip_prefix(workdir).unwrap_or(&path);
+                for (n, line) in text.lines().enumerate() {
+                    if line.to_lowercase().contains(&needle) {
+                        findings.push(format!(
+                            "{}:{} names the banned product name",
+                            rel.display(),
+                            n + 1
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    findings.sort();
+    findings
+}
+
+/// Run the doc-claim check over a checkout, against its tags and GitHub releases, and
+/// the banned-name check over its living files.
 ///
 /// # Errors
 /// A reason when a doc cannot be read.
@@ -653,6 +708,7 @@ pub fn check_doc_claims(workdir: &Path, view: &ReleaseView) -> Result<(Vec<Strin
             }
         }
     }
+    findings.extend(banned_name_findings(workdir));
     Ok((findings, docs.len()))
 }
 
@@ -692,7 +748,9 @@ impl Driver for DocClaimDriver {
                 let ok = if docs == 0 {
                     "VACUOUS: no install or release doc found".to_owned()
                 } else {
-                    format!("{docs} install/release doc(s) deny no release that a tag or release proves")
+                    format!(
+                        "{docs} install/release doc(s) deny no release that a tag or release proves; no living first-party file names the banned product name"
+                    )
                 };
                 finish(
                     subject,
@@ -1311,6 +1369,27 @@ mod tests {
         // And the same doc passes when neither a tag nor a release exists.
         let (none, _) = check_doc_claims(s.path(), &view(&[], &[])).unwrap();
         assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn the_name_check_is_red_on_a_planted_occurrence_and_green_on_a_clean_tree() {
+        let s = scratch();
+        write(s.path(), "README.md", "# clean\n\nnothing to see\n");
+        let (clean, _) = check_doc_claims(s.path(), &view(&[], &[])).unwrap();
+        assert!(clean.is_empty(), "{clean:?}");
+
+        write(s.path(), "docs/notes.md", &format!("# {}\n", banned_name()));
+        let (found, _) = check_doc_claims(s.path(), &view(&[], &[])).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("docs/notes.md:1"), "{found:?}");
+
+        // Case-insensitive, and the signed ledger is immutable history, not a living surface.
+        write(s.path(), "src/NAME.txt", &banned_name().to_uppercase());
+        write(s.path(), "evidence.jsonl", &banned_name());
+        let (found, _) = check_doc_claims(s.path(), &view(&[], &[])).unwrap();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().any(|f| f.contains("src/NAME.txt:1")), "{found:?}");
+        assert!(!found.iter().any(|f| f.contains("evidence.jsonl")), "{found:?}");
     }
 
     #[test]

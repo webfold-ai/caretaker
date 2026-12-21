@@ -150,7 +150,7 @@ them. Two options that avoid that, in order of preference:
 1. `iotadb-log`: a `tests/hegel_frame.rs` in that crate. It has **no dependencies** and is a workspace member (`cargo test
    -p iotadb-log`, VERIFIED `iotadb-log/Cargo.toml`). Its dev-dependency closure is hegeltest's own.
 2. Lorelake: a `#[cfg(test)] mod` run with `cargo test --lib`, which builds the lib and not the bins. The lib pulls the
-   fleet's git dependencies (`sangsec`, `modelfold`, `wirefold`, `apeiron`, …, all `rev`-pinned; see below), so the build
+   fleet's git dependencies (`talon`, `modelfold`, `wirefold`, `apeiron`, …, all `rev`-pinned; see below), so the build
    cost is the lib's, UNKNOWN until measured. Moving Lorelake into its own member crate is the clean fix and is a larger
    change than this plan.
 

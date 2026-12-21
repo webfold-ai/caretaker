@@ -66,7 +66,7 @@
 
 ### Dependencies
 
-- **caretaker:** sangsec -> talon v0.1.2 (#113) (`e9ebb56`)
+- **caretaker:** talon -> talon v0.1.2 (#113) (`e9ebb56`)
 - **iotadb:** caretaker's own iotadb and wirefold pins move to release tags (Orca item 426) (#111) (`3a99d9d`)
 - clear RustSec advisories (zen-engine 2.1.8 -> zip 9.8.1, yoke 0.8.4); document 5 unfixable (`d75bf65`)
 - **deps:** bump github/codeql-action/upload-sarif (#9) (`8432c81`)

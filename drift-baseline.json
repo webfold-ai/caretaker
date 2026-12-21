@@ -151,7 +151,7 @@
     "severity": "error",
     "path": "renovate.json",
     "line": 20,
-    "detail": "retired name \"hashtrinity\": \"description\": \"Pin caretakers' own private dependencies (iotadb, sangsec, hashtrinity) to main branch — these are internal Webfold crates that don't follow SemVer.\","
+    "detail": "retired name \"hashtrinity\": \"description\": \"Pin caretakers' own private dependencies (iotadb, talon, hashtrinity) to main branch — these are internal Webfold crates that don't follow SemVer.\","
   },
   {
     "code": "DRIFT001",

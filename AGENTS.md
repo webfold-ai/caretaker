@@ -31,7 +31,7 @@ over-ride convention everywhere else.
 
 - **Edition 2021, MSRV 1.94** (iotadb's `aim-core` needs it; the toolchain pin is 1.99). All members pin `version.workspace = true`,
   `edition.workspace = true`, `rust-version.workspace = true`.
-- **webfold-ai dependency style.** `sangsec` (the `talon` repo), `telos-policy` and the rest come from
+- **webfold-ai dependency style.** `talon` (the `talon` repo), `telos-policy` and the rest come from
   `git = https://github.com/webfold-ai/…`. What the pin says, in this order of preference:
 
   1. **`tag = "vX.Y.Z"`** once the repository releases. `caretaker-pins` moves it to the newest stable
@@ -52,7 +52,7 @@ over-ride convention everywhere else.
 
   Measured, 2026-11-25: ten of twelve fleet crates had never been tagged, so every consumer held a
   `rev = "<sha>"`, and a one-line fix in `wirefold` became six hand-moves — `iotadb-server`, `modelfold`,
-  `servelet-client`, `servelet-core`, `servelet-router` at `28d87579`, `sangsec` at `ba9a7128`. None of
+  `servelet-client`, `servelet-core`, `servelet-router` at `28d87579`, `talon` at `ba9a7128`. None of
   that was necessary: `branch = "main"` would have floated on its own, and a tag would have moved with
   `caretaker-pins`.
 - **`roadrunner/` and `saga/` keep their own package fields too** (version 0.1.0, edition 2021, MSRV 1.85,
@@ -101,7 +101,7 @@ over-ride convention everywhere else.
 ## Webfold rung alignment
 
 - **Inference and training are not the work here.** Reuse existing Webfold primitives
-  rather than re-deriving them — `sangsec` for detection, apeiron / wirefold for crypto /
+  rather than re-deriving them — `talon` for detection, apeiron / wirefold for crypto /
   maps / encoding. Do not import fold/fold/* primitives
   that pull the ML stack into this binary.
 - **No Python glue.** Service plane stays Rust; Python tooling (if ever) is a

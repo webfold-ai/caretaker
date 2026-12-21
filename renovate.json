@@ -17,9 +17,9 @@
 
   "packageRules": [
     {
-      "description": "Pin caretakers' own private dependencies (iotadb, sangsec, hashtrinity) to main branch — these are internal Webfold crates that don't follow SemVer.",
+      "description": "Pin caretakers' own private dependencies (iotadb, talon, hashtrinity) to main branch — these are internal Webfold crates that don't follow SemVer.",
       "matchPackageNames": [
-        "sangsec",
+        "talon",
         "iotadb",
         "hashtrinity"
       ],

@@ -55,7 +55,7 @@ Workspace: 18 crates.
 
 LoC: ~10,500 (all `.rs` excluding `target/`).
 
-Webfold substrate in use: `sangsec` (from caretaker-worker), `hashtrinity`
+Webfold substrate in use: `talon` (from caretaker-worker), `hashtrinity`
 (from caretaker-evidence). `iotadb` is patched into the workspace root but
 declared "not used in the crate graph" — wiring it is a Phase 2 step.
 

@@ -1,6 +1,6 @@
-//! Optional Sangsec source-signature scan, scoped to added/changed diff lines.
+//! Optional Talon source-signature scan, scoped to added/changed diff lines.
 //!
-//! The operator supplies an explicitly configured `sangsec-scan` executable. Repository files
+//! The operator supplies an explicitly configured `talon-scan` executable. Repository files
 //! are data only: the scanner is invoked with a fixed argv and a cleared
 //! environment, never through a shell.
 
@@ -22,44 +22,44 @@ use tracing::instrument;
 
 const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 // Match the archive extractor's per-file ceiling so every accepted source file
-// remains within Sangsec's bounded single-file read.
+// remains within Talon's bounded single-file read.
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FINDINGS: usize = 10_000;
 
 #[derive(Debug, Clone)]
-pub struct SangsecReviewEngine {
+pub struct TalonReviewEngine {
     executable: PathBuf,
     rules_dir: Option<PathBuf>,
     timeout: Duration,
 }
 
 #[derive(Debug, Error)]
-pub enum SangsecReviewError {
-    #[error("Sangsec executable is unavailable: {0}")]
+pub enum TalonReviewError {
+    #[error("Talon executable is unavailable: {0}")]
     Executable(String),
-    #[error("Sangsec rules directory is unavailable: {0}")]
+    #[error("Talon rules directory is unavailable: {0}")]
     RulesDirectory(String),
     #[error("PATH is unavailable")]
     MissingPath,
-    #[error("starting Sangsec scan: {0}")]
+    #[error("starting Talon scan: {0}")]
     Spawn(#[source] std::io::Error),
-    #[error("Sangsec scan exceeded its {0:?} timeout")]
+    #[error("Talon scan exceeded its {0:?} timeout")]
     Timeout(Duration),
-    #[error("Sangsec scan failed with status {0}")]
+    #[error("Talon scan failed with status {0}")]
     ProcessExit(String),
-    #[error("Sangsec output exceeded {MAX_OUTPUT_BYTES} bytes")]
+    #[error("Talon output exceeded {MAX_OUTPUT_BYTES} bytes")]
     OutputTooLarge,
-    #[error("Sangsec reported more than {MAX_FINDINGS} findings")]
+    #[error("Talon reported more than {MAX_FINDINGS} findings")]
     TooManyFindings,
-    #[error("Sangsec returned invalid JSONL: {0}")]
+    #[error("Talon returned invalid JSONL: {0}")]
     InvalidOutput(#[from] serde_json::Error),
     #[error("reading the changed-line diff failed: {0}")]
     Diff(String),
     #[error("reading a scanned source file failed: {0}")]
     Source(String),
-    #[error("Sangsec finding path is outside the reviewed tree: {0}")]
+    #[error("Talon finding path is outside the reviewed tree: {0}")]
     OutsideWorkspace(String),
-    #[error("Sangsec finding path is invalid: {0}")]
+    #[error("Talon finding path is invalid: {0}")]
     InvalidPath(String),
 }
 
@@ -70,18 +70,18 @@ struct RawFinding {
     offset: usize,
 }
 
-impl SangsecReviewEngine {
+impl TalonReviewEngine {
     pub fn new(
         executable: impl Into<PathBuf>,
         rules_dir: Option<PathBuf>,
         timeout: Duration,
-    ) -> Result<Self, SangsecReviewError> {
+    ) -> Result<Self, TalonReviewError> {
         let executable = executable
             .into()
             .canonicalize()
-            .map_err(|error| SangsecReviewError::Executable(error.to_string()))?;
+            .map_err(|error| TalonReviewError::Executable(error.to_string()))?;
         if !executable.is_file() {
-            return Err(SangsecReviewError::Executable(
+            return Err(TalonReviewError::Executable(
                 "configured path is not a file".to_owned(),
             ));
         }
@@ -89,9 +89,9 @@ impl SangsecReviewEngine {
             .map(|path| {
                 let canonical = path
                     .canonicalize()
-                    .map_err(|error| SangsecReviewError::RulesDirectory(error.to_string()))?;
+                    .map_err(|error| TalonReviewError::RulesDirectory(error.to_string()))?;
                 if !canonical.is_dir() {
-                    return Err(SangsecReviewError::RulesDirectory(
+                    return Err(TalonReviewError::RulesDirectory(
                         "configured path is not a directory".to_owned(),
                     ));
                 }
@@ -114,16 +114,16 @@ impl SangsecReviewEngine {
         workspace: &Path,
         base_sha: &str,
         head_sha: &str,
-    ) -> Result<(), SangsecReviewError> {
+    ) -> Result<(), TalonReviewError> {
         let workspace = workspace
             .canonicalize()
-            .map_err(|error| SangsecReviewError::Source(error.to_string()))?;
+            .map_err(|error| TalonReviewError::Source(error.to_string()))?;
         let changed = changed_line_ranges(&workspace, base_sha, head_sha, self.timeout).await?;
         if changed.is_empty() {
             return Ok(());
         }
 
-        let path = std::env::var_os("PATH").ok_or(SangsecReviewError::MissingPath)?;
+        let path = std::env::var_os("PATH").ok_or(TalonReviewError::MissingPath)?;
         let mut command = Command::new(&self.executable);
         command
             .arg(&workspace)
@@ -140,41 +140,41 @@ impl SangsecReviewEngine {
             command.arg("--rules").arg(rules_dir);
         }
 
-        let mut child = command.spawn().map_err(SangsecReviewError::Spawn)?;
+        let mut child = command.spawn().map_err(TalonReviewError::Spawn)?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| SangsecReviewError::ProcessExit("stdout pipe was not created".to_owned()))?;
+            .ok_or_else(|| TalonReviewError::ProcessExit("stdout pipe was not created".to_owned()))?;
         let output_task = tokio::spawn(async move {
             let mut output = Vec::new();
             stdout
                 .take((MAX_OUTPUT_BYTES + 1) as u64)
                 .read_to_end(&mut output)
                 .await
-                .map_err(|error| SangsecReviewError::ProcessExit(error.to_string()))?;
+                .map_err(|error| TalonReviewError::ProcessExit(error.to_string()))?;
             if output.len() > MAX_OUTPUT_BYTES {
-                return Err(SangsecReviewError::OutputTooLarge);
+                return Err(TalonReviewError::OutputTooLarge);
             }
-            Ok::<_, SangsecReviewError>(output)
+            Ok::<_, TalonReviewError>(output)
         });
         let status = match tokio::time::timeout(self.timeout, child.wait()).await {
             Ok(Ok(status)) => status,
-            Ok(Err(error)) => return Err(SangsecReviewError::Spawn(error)),
+            Ok(Err(error)) => return Err(TalonReviewError::Spawn(error)),
             Err(_) => {
                 let _ = child.kill().await;
                 output_task.abort();
-                return Err(SangsecReviewError::Timeout(self.timeout));
+                return Err(TalonReviewError::Timeout(self.timeout));
             }
         };
         let output = output_task
             .await
-            .map_err(|error| SangsecReviewError::ProcessExit(error.to_string()))?
+            .map_err(|error| TalonReviewError::ProcessExit(error.to_string()))?
             .map_err(|error| match error {
-                SangsecReviewError::OutputTooLarge => SangsecReviewError::OutputTooLarge,
-                other => SangsecReviewError::ProcessExit(other.to_string()),
+                TalonReviewError::OutputTooLarge => TalonReviewError::OutputTooLarge,
+                other => TalonReviewError::ProcessExit(other.to_string()),
             })?;
         if !matches!(status.code(), Some(0 | 1)) {
-            return Err(SangsecReviewError::ProcessExit(
+            return Err(TalonReviewError::ProcessExit(
                 status
                     .code()
                     .map(|code| code.to_string())
@@ -187,7 +187,7 @@ impl SangsecReviewEngine {
             .map(serde_json::from_slice::<RawFinding>)
             .collect::<Result<Vec<_>, _>>()?;
         if findings.len() > MAX_FINDINGS {
-            return Err(SangsecReviewError::TooManyFindings);
+            return Err(TalonReviewError::TooManyFindings);
         }
 
         let mut source_cache = BTreeMap::<String, Vec<u8>>::new();
@@ -195,10 +195,10 @@ impl SangsecReviewEngine {
             let absolute = PathBuf::from(&finding.file);
             let relative = absolute
                 .strip_prefix(&workspace)
-                .map_err(|_| SangsecReviewError::OutsideWorkspace(finding.file.clone()))?;
+                .map_err(|_| TalonReviewError::OutsideWorkspace(finding.file.clone()))?;
             let relative_text = relative
                 .to_str()
-                .ok_or_else(|| SangsecReviewError::InvalidPath(finding.file.clone()))?
+                .ok_or_else(|| TalonReviewError::InvalidPath(finding.file.clone()))?
                 .replace(std::path::MAIN_SEPARATOR, "/");
             let Some(ranges) = changed.get(&relative_text) else {
                 continue;
@@ -206,12 +206,12 @@ impl SangsecReviewEngine {
             if !source_cache.contains_key(&relative_text) {
                 let content = tokio::fs::read(&absolute)
                     .await
-                    .map_err(|error| SangsecReviewError::Source(error.to_string()))?;
+                    .map_err(|error| TalonReviewError::Source(error.to_string()))?;
                 source_cache.insert(relative_text.clone(), content);
             }
             let content = source_cache
                 .get(&relative_text)
-                .ok_or_else(|| SangsecReviewError::Source("source cache entry disappeared".to_owned()))?;
+                .ok_or_else(|| TalonReviewError::Source("source cache entry disappeared".to_owned()))?;
             if finding.offset > content.len() {
                 continue;
             }
@@ -224,7 +224,7 @@ impl SangsecReviewEngine {
                 continue;
             }
             let path = ReviewPath::new(relative_text.clone())
-                .map_err(|_| SangsecReviewError::InvalidPath(relative_text.clone()))?;
+                .map_err(|_| TalonReviewError::InvalidPath(relative_text.clone()))?;
             let fingerprint_input = format!("{}\0{}\0{}", path.as_str(), finding.rule, finding.offset);
             run.findings.push(ReviewFinding {
                 id: caretaker_domain::ReviewFindingId::generate(),
@@ -234,11 +234,11 @@ impl SangsecReviewEngine {
                 end_line: line,
                 severity: FindingSeverity::Medium,
                 category: "security-signature".to_owned(),
-                title: format!("Sangsec signature: {}", finding.rule),
-                explanation: "Sangsec matched a configured source signature on a changed line. Matched pattern text is omitted.".to_owned(),
+                title: format!("Talon signature: {}", finding.rule),
+                explanation: "Talon matched a configured source signature on a changed line. Matched pattern text is omitted.".to_owned(),
                 origin: FindingOrigin::SecurityAgent,
                 producer: ProducerIdentity {
-                    name: "sangsec-scan".to_owned(),
+                    name: "talon-scan".to_owned(),
                     version: None,
                     config_digest: None,
                 },
@@ -254,8 +254,8 @@ async fn changed_line_ranges(
     base_sha: &str,
     head_sha: &str,
     timeout: Duration,
-) -> Result<BTreeMap<String, Vec<(u32, u32)>>, SangsecReviewError> {
-    let path = std::env::var_os("PATH").ok_or(SangsecReviewError::MissingPath)?;
+) -> Result<BTreeMap<String, Vec<(u32, u32)>>, TalonReviewError> {
+    let path = std::env::var_os("PATH").ok_or(TalonReviewError::MissingPath)?;
     let mut command = Command::new("git");
     command
         .arg("diff")
@@ -276,10 +276,10 @@ async fn changed_line_ranges(
         .kill_on_drop(true);
     let output = tokio::time::timeout(timeout, command.output())
         .await
-        .map_err(|_| SangsecReviewError::Timeout(timeout))?
-        .map_err(SangsecReviewError::Spawn)?;
+        .map_err(|_| TalonReviewError::Timeout(timeout))?
+        .map_err(TalonReviewError::Spawn)?;
     if !output.status.success() {
-        return Err(SangsecReviewError::Diff(
+        return Err(TalonReviewError::Diff(
             output
                 .status
                 .code()
@@ -288,7 +288,7 @@ async fn changed_line_ranges(
         ));
     }
     let diff =
-        String::from_utf8(output.stdout).map_err(|error| SangsecReviewError::Diff(error.to_string()))?;
+        String::from_utf8(output.stdout).map_err(|error| TalonReviewError::Diff(error.to_string()))?;
     Ok(parse_changed_line_ranges(&diff))
 }
 

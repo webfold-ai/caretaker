@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 caretaker-domain = { path = "../caretaker-domain" }
 caretaker-forge = { path = "../caretaker-forge" }
-sangsec = { workspace = true }
+talon = { workspace = true }
 flate2 = { workspace = true }
 tar = { workspace = true }
 tempfile = { workspace = true }
