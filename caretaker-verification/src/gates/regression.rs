@@ -12,7 +12,7 @@
 //!
 //! There is no waiver flag, no allow-list and no `--skip` option.
 
-use std::collections::{btree_map::Entry, BTreeMap};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -136,16 +136,32 @@ fn parse_totals(line: &str) -> Option<Totals> {
     (parts.next().is_none() && status == expected).then_some(totals)
 }
 
-struct Target {
+const SLOW_TEST: &str = " has been running for over ";
+
+struct Target<'a> {
     context: String,
     announced: Option<usize>,
     rows: Totals,
+    pending: BTreeSet<&'a str>,
 }
 
-impl Target {
-    fn record(&mut self, body: &str, tests: &mut BTreeMap<String, TestOutcome>) -> Result<(), &'static str> {
-        let (name, result) = body.split_once(" ... ").ok_or("incomplete test record")?;
-        if name.is_empty() || name != name.trim() || result.contains(" ... ") {
+impl<'a> Target<'a> {
+    fn record(
+        &mut self,
+        body: &'a str,
+        tests: &mut BTreeMap<String, TestOutcome>,
+    ) -> Result<(), &'static str> {
+        let Some((name, result)) = body.split_once(" ... ") else {
+            // Parallel libtest emits one warning per slow test. Only its later result counts.
+            let Some((name, "60 seconds")) = body.split_once(SLOW_TEST) else {
+                return Err("incomplete test record");
+            };
+            if name.is_empty() || name != name.trim() || !self.pending.insert(name) {
+                return Err("invalid or repeated slow test notice");
+            }
+            return Ok(());
+        };
+        if name.is_empty() || name != name.trim() || name.contains(SLOW_TEST) || result.contains(" ... ") {
             return Err("ambiguous test record");
         }
         let outcome = match result {
@@ -167,6 +183,13 @@ impl Target {
             }
             _ => return Err("unknown test outcome"),
         };
+        // Pretty results append the test mode, while the warning prints only TestDesc.name.
+        // Keep the full result identity for comparison.
+        if !self.pending.is_empty() && !self.pending.remove(name) {
+            if let Some((bare, "should panic" | "compile fail" | "compile")) = name.rsplit_once(" - ") {
+                self.pending.remove(bare);
+            }
+        }
         let key = format!("{} :: {name}", self.context);
         match tests.entry(key) {
             Entry::Vacant(entry) => {
@@ -190,7 +213,7 @@ impl Target {
 #[must_use]
 pub fn parse_libtest(output: &str) -> LibtestRun {
     let mut run = LibtestRun::default();
-    let mut target: Option<Target> = None;
+    let mut target: Option<Target<'_>> = None;
     for (i, line) in output.lines().enumerate() {
         let mut reject = |reason: &str| {
             run.problem
@@ -204,6 +227,7 @@ pub fn parse_libtest(output: &str) -> LibtestRun {
                 context,
                 announced: None,
                 rows: Totals::default(),
+                pending: BTreeSet::new(),
             });
         } else if let Some(rest) = line.strip_prefix("running ") {
             let Some(t) = target.as_mut() else {
@@ -230,6 +254,9 @@ pub fn parse_libtest(output: &str) -> LibtestRun {
             };
             run.result_lines += 1;
             run.reported.add(totals);
+            if let Some(name) = t.pending.first() {
+                reject(&format!("missing result for slow test {name}"));
+            }
             let n = t.rows.passed + t.rows.failed + t.rows.ignored + t.rows.measured;
             if t.announced != Some(n) || t.rows != totals {
                 reject(
@@ -247,7 +274,9 @@ pub fn parse_libtest(output: &str) -> LibtestRun {
             if let Err(reason) = t.record(body, &mut run.tests) {
                 reject(reason);
             }
-        } else if line.contains("test ") && (line.contains(" ...") || line.contains("test result: ")) {
+        } else if line.contains("test ")
+            && (line.contains(" ...") || line.contains("test result: ") || line.contains(SLOW_TEST))
+        {
             // No prefix, even valid JSON, authenticates the name following it. Do not
             // silently drop a noisy real row and let another printed row take its place.
             reject("ambiguous prefixed libtest record");
@@ -800,6 +829,96 @@ running 1 test
 test keep ... ok
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
 ";
+
+    const NOTICE: &str = "test keep has been running for over 60 seconds";
+
+    #[test]
+    fn slow_test_notice_counts_only_the_final_outcome() {
+        let slow = PASS.replace("test keep", &format!("{NOTICE}\ntest keep"));
+        let pass = parse_libtest(&slow);
+        assert_eq!(pass, parse_libtest(PASS));
+        let failed = slow
+            .replace("... ok", "... FAILED")
+            .replace("ok. 1 passed; 0 failed", "FAILED. 0 passed; 1 failed");
+        let fail = parse_libtest(&failed);
+        check_consistent(&fail).unwrap();
+        assert_eq!(fail.parsed.failed, 1);
+        assert_eq!(diff_tests(&pass.tests, &fail.tests).regressed[0].now, Now::Failed);
+        for (output, parsed, exit) in [(slow, pass, 101), (failed, fail, 0)] {
+            let run = SuiteRun {
+                output,
+                parsed,
+                exit: Some(exit),
+                build_failed: false,
+            };
+            assert!(run.check().is_err());
+        }
+    }
+
+    #[test]
+    fn concurrent_slow_tests_can_finish_in_reverse_order() {
+        let two = PASS.replace("1 test", "2 tests").replace("1 passed", "2 passed");
+        for mode in ["should panic", "compile fail", "compile"] {
+            let output = two.replace(
+                "test keep ... ok",
+                &format!(
+                    "{NOTICE}\ntest other has been running for over 60 seconds\n\
+                 test other - {mode} ... ok\ntest keep ... ok"
+                ),
+            );
+            let run = parse_libtest(&output);
+            check_consistent(&run).unwrap();
+            assert_eq!(
+                run.tests[&format!("a (tests/a.rs) :: other - {mode}")],
+                TestOutcome::Passed
+            );
+            assert_eq!(run.tests.len(), 2);
+        }
+    }
+
+    #[test]
+    fn slow_test_needs_a_later_result_in_its_own_target() {
+        let wrong = PASS.replace("test keep", &format!("{NOTICE}\ntest other"));
+        let next = PASS.replace("a.rs", "b.rs");
+        let cut = PASS.split_once("test keep").unwrap().0;
+        for output in [
+            format!("{cut}{NOTICE}"),
+            format!("{cut}{NOTICE}\ntest keep ... FA"),
+            PASS.replace("test keep ... ok", NOTICE),
+            PASS.replace("test keep", NOTICE),
+            format!("{wrong}{next}"),
+            wrong,
+            PASS.replace("test result:", &format!("{NOTICE}\ntest result:")),
+            PASS.replace("test keep", &format!("{NOTICE}\n{NOTICE}\ntest keep")),
+            PASS.replace("test keep", &format!("{NOTICE}\ntest keep ... ok\ntest keep"))
+                .replace("1 test", "2 tests")
+                .replace("1 passed", "2 passed"),
+        ] {
+            assert!(check_consistent(&parse_libtest(&output)).is_err(), "{output}");
+        }
+        assert!(parse_libtest(&format!("{cut}{NOTICE}")).tests.is_empty());
+    }
+
+    #[test]
+    fn slow_test_notices_require_exact_format_and_an_announcement() {
+        for notice in [
+            "test keep has been running for over 60 second",
+            "test keep has been running for over 61 seconds",
+            "test  has been running for over 60 seconds",
+            "test keep ... FAILED has been running for over 60 seconds",
+            "test keep has been running for over 60 seconds extra",
+            "{}test keep has been running for over 60 seconds",
+        ] {
+            let output = PASS.replace("test keep", &format!("{notice}\ntest keep"));
+            assert!(check_consistent(&parse_libtest(&output)).is_err(), "{output}");
+        }
+        for output in [
+            PASS.replace("running 1 test", &format!("{NOTICE}\nrunning 1 test")),
+            format!("{PASS}{NOTICE}\n"),
+        ] {
+            assert!(check_consistent(&parse_libtest(&output)).is_err(), "{output}");
+        }
+    }
 
     #[test]
     fn printed_record_cannot_replace_a_removed_test() {
