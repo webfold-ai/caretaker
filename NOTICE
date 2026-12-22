@@ -142,3 +142,14 @@ is reimplemented in Rust from the documented design - package PURLs, the `.vex/`
 (OpenVEX, CSAF VEX), validation that the product PURL equals the registered PURL, a store keyed by PURL, and
 read-only outbound fetching. No upstream code is included. Upstream pin: 12dbf9a0ad3531a107bf06f618e2308f34b0a5e8
 (main, read 2026-12-20). https://github.com/aquasecurity/vexhub-crawler
+
+rustonbsd/rustpatcher (MIT, Zacharias Boehler): the verify path of the self-update lane is vendored
+byte-identically into caretakerctl/src/rustpatcher_0_2_1_vendored.rs from the rustpatcher 0.2.1
+crates.io tarball (sha256 7d81217d726367137a3eccde4256a1e9a2ec761870e3e7b307e602c02eba6377) - Patch::verify's
+body, cut_embed_section and the embed-region constants from src/embed.rs, and Version's weighted-sum Ord::cmp
+from src/version.rs - so the signature-law tests exercise the dependency's real code while the crate itself
+cannot compile in this workspace (caretakerctl/.item-785 design record, "Resolution boundary"). The six
+mechanical deviations (crate paths, owner-key injection, the VERSION_ASCII source, dropped macOS branches,
+public fields, the omitted no_mangle EMBED_REGION static) are listed in the fixture header, and a test pins
+the fixture's sha256. The dependency itself comes from crates.io as rustpatcher = "0.2" in caretakerctl.
+https://github.com/rustonbsd/rustpatcher https://crates.io/crates/rustpatcher

@@ -30,13 +30,25 @@
 //!   Each of those four takes `--dry-run`: compute and print, write nothing. They call the
 //!   `caretaker-bump`, `caretaker-drift`, `caretaker-planner` and `caretaker-merge` libraries; see
 //!   `remediate_cmd.rs`.
+//! - `self-update` — replace this binary with a newer owner-signed release carried on the
+//!   rustpatcher DHT. Compiled only under the `self-update` cargo feature (default OFF): a default
+//!   build offers no such verb. Design record `.item-785/design-record.md`.
 
 mod ml_cmd;
 mod model_check_cmd;
 mod policy_cmd;
 mod qa_cmd;
 mod remediate_cmd;
+#[cfg(feature = "self-update")]
+mod selfupdate;
 mod token_cmd;
+// The version law is testable in the default build (cfg(test)); its rustpatcher glue above is
+// what ships under the feature. The default non-test binary compiles neither. The vendored
+// verify path (rustpatcher 0.2.1, checksum-pinned) backs the law's signature tests.
+#[cfg(any(test, feature = "self-update"))]
+mod rustpatcher_0_2_1_vendored;
+#[cfg(any(test, feature = "self-update"))]
+mod selfupdate_law;
 
 use std::path::PathBuf;
 use std::process::Command as StdCommand;
@@ -186,6 +198,10 @@ enum Cmd {
         #[arg(long)]
         allow_skip: bool,
     },
+    /// Replace this caretakerctl with a newer owner-signed release carried on the rustpatcher
+    /// DHT (feature `self-update`, default off; design record `.item-785/design-record.md`).
+    #[cfg(feature = "self-update")]
+    SelfUpdate(selfupdate::SelfUpdateArgs),
     /// Redact secrets from a text or JSON artefact (SBOM, release note, log
     /// line) through the same function every emission seam uses.
     Redact {
@@ -417,6 +433,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         Cmd::ModelCheck(a) => model_check_cmd::run(a),
+        #[cfg(feature = "self-update")]
+        Cmd::SelfUpdate(a) => rt.block_on(selfupdate::run_verb(a)),
         Cmd::ModelCheckRun { spec, config } => model_check_cmd::run_child(&spec, config.as_deref()),
         Cmd::Verify {
             workdir,
