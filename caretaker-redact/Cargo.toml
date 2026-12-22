@@ -13,7 +13,7 @@ publish = false
 conduit-redact = { path = "../third_party/conduit-redact" }
 # terredactal's detector for the PII classes the secret core deliberately
 # leaves to their own policy. Deterministic passes only: no NER model.
-pii-core = { git = "https://github.com/webfold-ai/terredactal", rev = "b9ec6403f0b2a8a18a170f82af8bee12bfb35b55", package = "pii-core", default-features = false }
+pii-core = { git = "https://github.com/webfold-ai/terredactal", tag = "v0.1.2", version = "0.1.2", package = "pii-core", default-features = false }
 serde_json = { workspace = true }
 
 [dev-dependencies]
