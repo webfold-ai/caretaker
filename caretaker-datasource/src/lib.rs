@@ -30,6 +30,7 @@ pub mod private;
 pub mod rustsec;
 pub mod toolchain;
 pub mod vex;
+pub mod vulnrichment;
 
 pub use advisory::OsvDatasource;
 pub use cratesio::CratesIoDatasource;
@@ -37,6 +38,9 @@ pub use gitref::GitRefDatasource;
 pub use private::PrivateCargoDatasource;
 pub use rustsec::RustSecDatasource;
 pub use vex::{Purl, VexDocument, VexFeed, VexStatement, VexStatus, VexStore, VexTrust};
+pub use vulnrichment::{
+    CveId, KevEntry, SsvcDecision, SsvcExploitation, Vulnrichment, VulnrichmentBatch, VulnrichmentIndex,
+};
 
 #[derive(Debug, Error)]
 pub enum DatasourceError {
