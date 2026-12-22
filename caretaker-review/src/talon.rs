@@ -287,8 +287,7 @@ async fn changed_line_ranges(
                 .unwrap_or_else(|| "terminated by signal".to_owned()),
         ));
     }
-    let diff =
-        String::from_utf8(output.stdout).map_err(|error| TalonReviewError::Diff(error.to_string()))?;
+    let diff = String::from_utf8(output.stdout).map_err(|error| TalonReviewError::Diff(error.to_string()))?;
     Ok(parse_changed_line_ranges(&diff))
 }
 

@@ -39,9 +39,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chrono::Utc;
-use talon::toolpolicy::{CredentialRef, ToolRule};
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
+use talon::toolpolicy::{CredentialRef, ToolRule};
 use thiserror::Error;
 use tracing::instrument;
 
