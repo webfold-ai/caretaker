@@ -1,10 +1,14 @@
-//! `Pins`: every git dependency pin is current and every git source has exactly one copy.
+//! `Pins`: every git dependency pin is current, every first-party dependency sits on a release
+//! tag, and every git source has exactly one copy.
 //!
 //! This is `caretaker-pins check` as a gate. It runs the datasource's own audit
 //! ([`caretaker_datasource::pins::audit_tree`]: `scan_tree`, `resolve`, `reconcile_with_lock`,
 //! `read_lock`, `duplicate_git_sources`); nothing is re-implemented here. It fails when a pin is
 //! stale (behind its remote's default tip, or on a leftover work branch), when a remote cannot be
-//! read, or when `Cargo.lock` holds more than one commit of one git source, and it prints the fix.
+//! read, when `Cargo.lock` holds more than one commit of one git source, when a first-party
+//! dependency (`webfold-ai`, `Tasmanian-Cloud`) is pinned by `rev` or `branch` — a release on top
+//! of that is not a ladder rung — or when a git URL names a retired organization (`Ptyktos`), and
+//! it prints the fix.
 
 use std::path::Path;
 
@@ -34,6 +38,16 @@ fn short(commit: &str) -> &str {
     commit.get(..7).unwrap_or(commit)
 }
 
+/// How a pin is pinned, for a failure line that must name it.
+fn kind_word(kind: &RefKind) -> &'static str {
+    match kind {
+        RefKind::Rev => "rev",
+        RefKind::Tag => "tag",
+        RefKind::Branch => "branch",
+        RefKind::Floating => "no ref",
+    }
+}
+
 /// What the audit means for the gate: `None` when every pin is current and every source has one
 /// copy, else the failure text naming each pin and source and the fix.
 ///
@@ -45,6 +59,30 @@ pub fn pins_failure(workdir: &Path, audit: &PinAudit) -> Option<String> {
         return None;
     }
     let mut lines: Vec<String> = Vec::new();
+    for (pin, verdict) in audit.unreleased() {
+        if let Verdict::UnreleasedBasis { fix } = verdict {
+            lines.push(format!(
+                "UNRELEASED  {} `{}` ({}) pinned by {}{}: {fix}",
+                rel(workdir, &pin.manifest),
+                pin.dep,
+                pin.url,
+                kind_word(&pin.kind),
+                pin.value
+                    .as_deref()
+                    .map_or_else(String::new, |v| format!(" = {}", short(v))),
+            ));
+        }
+    }
+    for (pin, verdict) in audit.retired() {
+        if let Verdict::RetiredOrg { org } = verdict {
+            lines.push(format!(
+                "RETIRED  {} `{}` ({}) under github.com/{org}: the organization is retired, so the pin names a dead basis whatever its ref; repoint it at the successor repository and pin it by tag",
+                rel(workdir, &pin.manifest),
+                pin.dep,
+                pin.url
+            ));
+        }
+    }
     for (pin, verdict) in audit.stale() {
         if let Verdict::Stale { to, why } = verdict {
             lines.push(format!(
@@ -84,6 +122,18 @@ pub fn pins_failure(workdir: &Path, audit: &PinAudit) -> Option<String> {
         }
     }
     let mut fix = Vec::new();
+    if !audit.unreleased().is_empty() {
+        fix.push(
+            "fix: pin the dependency by its release tag (`caretaker-pins apply --prefer-tags --update-lock` adopts the release at its tip; release the dependency repository first when it has none) — a tag on a rev- or branch-pinned basis is not a ladder rung"
+                .to_owned(),
+        );
+    }
+    if !audit.retired().is_empty() {
+        fix.push(
+            "fix: repoint the pin at the successor repository and pin it by tag; nothing under a retired organization can be released onto"
+                .to_owned(),
+        );
+    }
     if !audit.stale().is_empty() || audit.duplicate_count() > 0 {
         fix.push(format!(
             "fix: run `{FIX_COMMAND}` (aligns pins to one commit per source and refreshes Cargo.lock), then re-run"
@@ -96,7 +146,9 @@ pub fn pins_failure(workdir: &Path, audit: &PinAudit) -> Option<String> {
         );
     }
     Some(format!(
-        "{} stale, {} unreachable, {} duplicate source(s):\n{}\n{}",
+        "{} unreleased-basis, {} retired-org, {} stale, {} unreachable, {} duplicate source(s):\n{}\n{}",
+        audit.unreleased().len(),
+        audit.retired().len(),
         audit.stale().len(),
         audit.unreachable().len(),
         audit.duplicate_count(),
@@ -437,5 +489,41 @@ mod tests {
         );
         let ev = gate(dir.path()).await;
         assert_eq!(ev.status, EvidenceStatus::Passed, "{}", ev.summary);
+    }
+
+    #[test]
+    fn fails_when_a_first_party_pin_is_not_on_a_release_tag() {
+        // The verdict the datasource produces for a first-party `rev`/`branch` pin (unit-tested
+        // there): the gate fails on it and names the fix — a tag on such a basis is not a rung.
+        let audit = PinAudit {
+            plan: vec![(
+                pin("wirefold", "28d87579"),
+                Verdict::UnreleasedBasis {
+                    fix: "release this repository first (no release tag sits on the tip of `main`), then pin it by tag"
+                        .into(),
+                },
+            )],
+            duplicates: Vec::new(),
+        };
+        let text = pins_failure(Path::new("/w"), &audit).unwrap();
+        assert!(text.contains("UNRELEASED"), "{text}");
+        assert!(text.contains("`wirefold`"), "{text}");
+        assert!(text.contains("pinned by rev = 28d8757"), "{text}");
+        assert!(text.contains("release this repository first"), "{text}");
+        assert!(text.contains("--prefer-tags"), "{text}");
+    }
+
+    #[test]
+    fn fails_when_a_pin_is_on_a_retired_org() {
+        let mut p = pin("relayfold", "c8ffabe");
+        p.url = "https://github.com/Ptyktos/relayfold".into();
+        let audit = PinAudit {
+            plan: vec![(p, Verdict::RetiredOrg { org: "Ptyktos".into() })],
+            duplicates: Vec::new(),
+        };
+        let text = pins_failure(Path::new("/w"), &audit).unwrap();
+        assert!(text.contains("RETIRED"), "{text}");
+        assert!(text.contains("github.com/Ptyktos"), "{text}");
+        assert!(text.contains("repoint it at the successor repository"), "{text}");
     }
 }

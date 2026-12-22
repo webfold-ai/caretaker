@@ -25,6 +25,18 @@
 //! at the tip is reported stale without checking whether it is an ancestor of it: that needs a
 //! clone, and for a fleet that wants everything on the latest default branch the distinction
 //! does not change the answer. A pin that must stay where it is goes in `exclude`.
+//!
+//! ## The first-party basis
+//!
+//! An organization decides what a pin is allowed to say ([`orgs`], [`classify_org`]). A dependency
+//! under a first-party org (`webfold-ai`, `Tasmanian-Cloud`) is part of the consuming tree's basis,
+//! and is releasable only when pinned by `tag`: a first-party pin by `rev` or `branch` is
+//! [`Verdict::UnreleasedBasis`] — including one the old rules passed (`Current` at the remote tip,
+//! a live branch, or a `Stale` at a commit that is not a release), because a tag cut on top of it
+//! is not a ladder rung (the item 772 class). A URL under a retired org (`Ptyktos`, the archived
+//! pre-webfold basis) is [`Verdict::RetiredOrg`] whatever its ref, even under `exclude`, and its
+//! remote is never contacted. Third-party pins keep the policy they always had: a `rev` there is
+//! still allowed.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -120,6 +132,107 @@ pub enum Verdict {
     Skipped {
         why: String,
     },
+    /// A first-party dependency is not pinned by a release tag: a `rev` or a `branch` names a
+    /// basis that is not a release, and a tag cut on top of it is not a ladder rung — a tag on a
+    /// rev-pinned main is the item 772 class. Not [`Verdict::Stale`] even when the pin also sits
+    /// behind the remote's tip: the fix is the release, not another commit hash.
+    UnreleasedBasis {
+        /// The fix: the release to adopt with `caretaker-pins apply --prefer-tags --update-lock`,
+        /// or "release this repository first" when the dependency's tip carries none.
+        fix: String,
+    },
+    /// The git URL is under a retired organization (the archived pre-webfold basis): the pin
+    /// points at a dead basis whatever its ref, and nothing the remote offers can fix it.
+    RetiredOrg {
+        /// The retired organization the URL is under.
+        org: String,
+    },
+}
+
+/// The organizations a git URL can belong to: the fleet's own basis, a retired org, or anything
+/// else (third-party, whose pins keep the policy they always had).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrgClass {
+    /// `github.com/webfold-ai/*` or `github.com/Tasmanian-Cloud/*`: this fleet's own code. A
+    /// dependency under one of these orgs is part of the consuming tree's basis, and is
+    /// releasable only when pinned by `tag`.
+    FirstParty,
+    /// An organization that no longer exists. `github.com/Ptyktos/*` is the archived pre-webfold
+    /// basis the tag ladder migrated off (2026-12, Orca item 426; the rung rows in
+    /// `docs/tag-ladder-2026-12.md` are its migration record): its repositories are frozen, and a
+    /// pin under it fails the audit whatever its ref.
+    Retired,
+    /// Any other org or host: not this fleet's basis.
+    Other,
+}
+
+/// The organizations whose repositories are the fleet's own basis, and the ones that are retired.
+///
+/// First-party is a property of the URL's organization, not of the crate: every repository these
+/// two orgs publish is part of the fleet, known or not. Matching is by organization so a newly
+/// created repo under a first-party org is first-party from its first commit.
+pub mod orgs {
+    /// Repositories under these GitHub orgs are first-party. Compare case-insensitively: GitHub
+    /// org names are not case-sensitive.
+    pub const FIRST_PARTY: [&str; 2] = ["webfold-ai", "Tasmanian-Cloud"];
+
+    /// Organizations that are gone. `Ptyktos` is the archived pre-webfold basis the tag ladder
+    /// migrated off (2026-12, Orca item 426 — `docs/tag-ladder-2026-12.md` records every rung);
+    /// its repositories are frozen, so a pin under it names a basis nobody can update.
+    pub const RETIRED: [&str; 1] = ["Ptyktos"];
+}
+
+/// The GitHub organization a git URL is under, as written in the URL, or `None` when the URL does
+/// not name a GitHub repository. `https://`, `git+https://`, `ssh://` and the scp-like
+/// `git@github.com:org/repo` forms all resolve; a URL on another host does not.
+#[must_use]
+pub fn org_of(url: &str) -> Option<String> {
+    let u = normalize_url(url);
+    let after_scheme = u.split_once("://").map_or(u.as_str(), |(_, r)| r);
+    // The authority ends at the first `/`; at a `:` it ends there too, unless what follows reads
+    // like a port (`host:8443/…`) rather than an scp-like path (`git@github.com:org/repo`).
+    let (authority, path) = match after_scheme.find(['/', ':']) {
+        Some(i) if after_scheme.as_bytes()[i] == b':' => {
+            let after = &after_scheme[i + 1..];
+            let port_like = after
+                .split('/')
+                .next()
+                .is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()));
+            if port_like {
+                let (_, rest) = after.split_once('/')?;
+                (&after_scheme[..i], rest)
+            } else {
+                (&after_scheme[..i], after)
+            }
+        }
+        Some(i) => (&after_scheme[..i], &after_scheme[i + 1..]),
+        None => return None,
+    };
+    let host = authority.rsplit('@').next()?;
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    let org = path.split('/').next().unwrap_or_default();
+    if org.is_empty() {
+        return None;
+    }
+    Some(org.to_owned())
+}
+
+/// Which class of organization `url` belongs to ([`OrgClass::FirstParty`], [`OrgClass::Retired`] or
+/// [`OrgClass::Other`]).
+#[must_use]
+pub fn classify_org(url: &str) -> OrgClass {
+    match org_of(url) {
+        Some(org) if orgs::RETIRED.iter().any(|r| r.eq_ignore_ascii_case(&org)) => {
+            OrgClass::Retired
+        }
+        Some(org) if orgs::FIRST_PARTY.iter().any(|f| f.eq_ignore_ascii_case(&org)) => {
+            OrgClass::FirstParty
+        }
+        _ => OrgClass::Other,
+    }
 }
 
 /// How pins are decided.
@@ -356,14 +469,91 @@ fn promote_to_release(pin: &GitPin, refs: &RemoteRefs, at: Option<&str>) -> Opti
     Some((to, format!("the tip is released as `{tag}`")))
 }
 
+/// The newest stable semver tag on the unscoped release line (`v1.2.3`, `1.2.3`) that names `at`.
+fn unscoped_release_at(refs: &RemoteRefs, at: &str) -> Option<String> {
+    let mut candidates = refs.semver_tags_in("v", false);
+    candidates.extend(refs.semver_tags_in("", false));
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    candidates
+        .into_iter()
+        .rev()
+        .find(|(_, tag)| refs.tags.get(tag).is_some_and(|sha| sha_matches(sha, at)))
+        .map(|(_, tag)| tag)
+}
+
 /// What `pin` should become given what its remote offers. Pure.
+///
+/// The organization decides first: a URL on a retired organization is [`Verdict::RetiredOrg`] whatever
+/// its ref (and even when `exclude` names it — the org is dead, and hiding that is how releases ended
+/// up on the archived basis). Then the usual rules decide by remote; last, a first-party dependency
+/// pinned by `rev` or `branch` becomes [`Verdict::UnreleasedBasis`] wherever the usual rules would
+/// have passed it (`Current` at the tip, `Floating` on a live branch, or `Stale` at a commit that is
+/// not a release).
 #[must_use]
 pub fn decide(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
+    if let OrgClass::Retired = classify_org(&pin.url) {
+        return Verdict::RetiredOrg {
+            org: org_of(&pin.url).unwrap_or_default(),
+        };
+    }
     if is_excluded(pin, policy) {
         return Verdict::Skipped {
             why: "excluded".into(),
         };
     }
+    let verdict = decide_by_remote(pin, refs, policy);
+    // The basis hole: a first-party `rev` at the remote's tip decides `Current` and a live
+    // first-party `branch` decides `Floating` — neither is stale, so both used to pass, and a
+    // release was cut on top of them. A first-party basis is releasable only on a tag. One
+    // exception keeps the fixer working: a `Stale` that already names a release tag IS the fix
+    // (`--prefer-tags` adopts it), so it stands.
+    if matches!(classify_org(&pin.url), OrgClass::FirstParty)
+        && matches!(pin.kind, RefKind::Rev | RefKind::Branch)
+    {
+        match verdict {
+            Verdict::Stale { to, .. } if to.kind == RefKind::Tag => {}
+            Verdict::Current | Verdict::Floating | Verdict::Stale { .. } => {
+                return Verdict::UnreleasedBasis {
+                    fix: basis_fix(pin, refs),
+                };
+            }
+            _ => {}
+        }
+    }
+    verdict
+}
+
+/// The fix a [`Verdict::UnreleasedBasis`] names: the release the pin's tip carries, which
+/// `--prefer-tags` adopts, or "release this repository first" when the tip has none.
+fn basis_fix(pin: &GitPin, refs: &RemoteRefs) -> String {
+    let at = match pin.kind {
+        RefKind::Branch => refs
+            .branches
+            .get(pin.value.as_deref().unwrap_or_default())
+            .map(String::as_str),
+        _ => refs.head.as_deref(),
+    };
+    let Some(at) = at else {
+        return "release this repository first, then pin it by tag".to_owned();
+    };
+    // The same release `--prefer-tags` would adopt: the package's own tag line for a branch pin
+    // (a branch names a package), the unscoped line only for a `rev` (a rev names no package).
+    let tag = match pin.kind {
+        RefKind::Branch => promote_to_release(pin, refs, Some(at)).map(|(to, _)| to.value),
+        _ => unscoped_release_at(refs, at),
+    };
+    if let Some(tag) = tag {
+        format!("pin it to `{tag}`: `caretaker-pins apply --prefer-tags --update-lock`")
+    } else {
+        let branch = refs.head_branch.as_deref().unwrap_or("HEAD");
+        format!(
+            "release this repository first (no release tag sits on the tip of `{branch}`), then pin it by tag"
+        )
+    }
+}
+
+/// What the remote's refs say `pin` should become, before the organization rules apply. Pure.
+fn decide_by_remote(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
     let value = pin.value.as_deref().unwrap_or("");
     match pin.kind {
         RefKind::Floating => {
@@ -438,21 +628,18 @@ pub fn decide(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
             if policy.prefer_tags {
                 // A rev names no package, so only unscoped release tags (`v1.2.3`, `1.2.3`) are
                 // candidates: converting to `foo-v1.2.3` would be a guess about which package.
-                let mut candidates = refs.semver_tags_in("v", false);
-                candidates.extend(refs.semver_tags_in("", false));
-                candidates.sort_by(|a, b| a.0.cmp(&b.0));
-                let at_head = candidates
-                    .into_iter()
-                    .rev()
-                    .find(|(_, tag)| refs.tags.get(tag).is_some_and(|sha| sha_matches(sha, head)));
-                if let Some((v, tag)) = at_head {
+                if let Some(tag) = unscoped_release_at(refs, head) {
+                    let why = match parse_tag(&tag) {
+                        Some(v) => format!("pinned by commit; release {v} is at the tip"),
+                        None => format!("pinned by commit; release {tag} is at the tip"),
+                    };
                     return Verdict::Stale {
                         to: Update {
                             commit: Some(head.to_owned()),
                             kind: RefKind::Tag,
                             value: tag,
                         },
-                        why: format!("pinned by commit; release {v} is at the tip"),
+                        why,
                     };
                 }
                 // No release on the tip. A rev is the one pin that neither floats nor moves, and
@@ -499,7 +686,8 @@ pub async fn resolve(
 ) -> Vec<(GitPin, Verdict)> {
     let urls: std::collections::BTreeSet<&String> = pins
         .iter()
-        .filter(|p| !is_excluded(p, policy))
+        // A retired organization is never contacted: its URL fails whatever the remote would say.
+        .filter(|p| !is_excluded(p, policy) && !matches!(classify_org(&p.url), OrgClass::Retired))
         .map(|p| &p.url)
         .collect();
     let lookups = urls.into_iter().map(|url| async move {
@@ -512,7 +700,11 @@ pub async fn resolve(
         futures::future::join_all(lookups).await.into_iter().collect();
     pins.into_iter()
         .map(|pin| {
-            let verdict = if is_excluded(&pin, policy) {
+            let verdict = if let OrgClass::Retired = classify_org(&pin.url) {
+                Verdict::RetiredOrg {
+                    org: org_of(&pin.url).unwrap_or_default(),
+                }
+            } else if is_excluded(&pin, policy) {
                 Verdict::Skipped {
                     why: "excluded".into(),
                 }
@@ -754,7 +946,11 @@ pub fn reconcile_with_lock(plan: &mut [(GitPin, Verdict)], packages: &[LockPacka
     for (pin, verdict) in plan.iter_mut() {
         if matches!(
             verdict,
-            Verdict::Skipped { .. } | Verdict::Unreachable { .. } | Verdict::Floating
+            Verdict::Skipped { .. }
+                | Verdict::Unreachable { .. }
+                | Verdict::Floating
+                | Verdict::UnreleasedBasis { .. }
+                | Verdict::RetiredOrg { .. }
         ) {
             continue;
         }
@@ -889,6 +1085,24 @@ impl PinAudit {
             .collect()
     }
 
+    /// First-party pins not on a release tag: pinned by `rev` or `branch`.
+    #[must_use]
+    pub fn unreleased(&self) -> Vec<&(GitPin, Verdict)> {
+        self.plan
+            .iter()
+            .filter(|(_, v)| matches!(v, Verdict::UnreleasedBasis { .. }))
+            .collect()
+    }
+
+    /// Pins whose git URL is under a retired organization.
+    #[must_use]
+    pub fn retired(&self) -> Vec<&(GitPin, Verdict)> {
+        self.plan
+            .iter()
+            .filter(|(_, v)| matches!(v, Verdict::RetiredOrg { .. }))
+            .collect()
+    }
+
     /// Pins that are behind but cannot move before another crate in the graph does.
     #[must_use]
     pub fn held(&self) -> Vec<&(GitPin, Verdict)> {
@@ -904,11 +1118,16 @@ impl PinAudit {
         self.duplicates.iter().map(|(_, d)| d.len()).sum()
     }
 
-    /// The `caretaker-pins check` exit code for this audit: `1` stale, `2` unreachable, `4`
-    /// duplicate source, `0` clean. Held pins do not count (they cannot move yet).
+    /// The `caretaker-pins check` exit code for this audit: `8` when the first-party basis is not
+    /// released (a first-party pin by `rev`/`branch`, or a URL on a retired organization) — checked
+    /// first, because a tree with a broken basis is not releasable whatever else is wrong; `1`
+    /// stale, `2` unreachable, `4` duplicate source, `0` clean. Held pins do not count (they cannot
+    /// move yet).
     #[must_use]
     pub fn exit_code(&self) -> u8 {
-        if !self.stale().is_empty() {
+        if !self.unreleased().is_empty() || !self.retired().is_empty() {
+            8
+        } else if !self.stale().is_empty() {
             1
         } else if !self.unreachable().is_empty() {
             2
@@ -1364,6 +1583,21 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_with_no_head_is_still_judged_by_its_organization() {
+        // The basis verdicts do not need the remote: an org that decides the pin is dead decides
+        // without one, and a first-party pin is unreleased whatever the remote turns out to be.
+        let empty = RemoteRefs::default();
+        let retired = GitPin {
+            url: "https://github.com/Ptyktos/relayfold".into(),
+            ..pin(RefKind::Rev, Some("abc"))
+        };
+        assert!(matches!(
+            decide(&retired, &empty, &Policy::default()),
+            Verdict::RetiredOrg { .. }
+        ));
+    }
+
+    #[test]
     fn a_package_scoped_tag_pin_never_moves_onto_another_packages_release() {
         let mut r = refs();
         r.tags.clear();
@@ -1590,6 +1824,276 @@ mod tests {
         assert!(pkgs[0].source.is_none() && pkgs[1].source.is_some());
         // Not above the stop directory.
         assert!(lockfile_for(&member, Some(&tmp.path().join("crates"))).is_none());
+    }
+
+    // ---------------------------------------------------------------- the first-party basis
+
+    fn party_pin(org: &str, repo: &str, kind: RefKind, value: Option<&str>) -> GitPin {
+        GitPin {
+            manifest: "Cargo.toml".into(),
+            path: vec!["dependencies".into(), repo.into()],
+            dep: repo.into(),
+            package: repo.into(),
+            url: format!("https://github.com/{org}/{repo}"),
+            kind,
+            value: value.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn org_of_parses_every_github_url_form() {
+        assert_eq!(
+            org_of("https://github.com/webfold-ai/apeiron").as_deref(),
+            Some("webfold-ai")
+        );
+        assert_eq!(
+            org_of("git+https://github.com/Tasmanian-Cloud/kleis.git").as_deref(),
+            Some("Tasmanian-Cloud")
+        );
+        assert_eq!(
+            org_of("ssh://git@github.com/Ptyktos/relayfold").as_deref(),
+            Some("Ptyktos")
+        );
+        assert_eq!(
+            org_of("git@github.com:webfold-ai/wirefold.git").as_deref(),
+            Some("webfold-ai")
+        );
+        assert_eq!(
+            org_of("https://github.com/webfold-ai/caretaker?rev=abc#def").as_deref(),
+            Some("webfold-ai")
+        );
+        assert_eq!(org_of("https://gitlab.com/webfold-ai/x"), None, "another host");
+        assert_eq!(org_of("https://github.com/"), None, "no org segment");
+        assert_eq!(org_of("file:///tmp/remote"), None, "not a URL with a host");
+    }
+
+    #[test]
+    fn the_org_class_is_matched_case_insensitively() {
+        assert_eq!(
+            classify_org("https://github.com/WEBFOLD-AI/x"),
+            OrgClass::FirstParty
+        );
+        assert_eq!(
+            classify_org("https://github.com/tasmanian-cloud/x"),
+            OrgClass::FirstParty
+        );
+        assert_eq!(classify_org("https://github.com/ptyktos/x"), OrgClass::Retired);
+        assert_eq!(
+            classify_org("https://github.com/someone-else/x"),
+            OrgClass::Other
+        );
+        assert_eq!(classify_org("https://github.com/webfold-ai.evil.example/x"), OrgClass::Other);
+    }
+
+    #[test]
+    fn a_first_party_rev_at_the_remote_tip_is_an_unreleased_basis() {
+        // At the tip the usual rules say Current — that is the hole this verdict closes.
+        let p = party_pin(
+            "webfold-ai",
+            "wirefold",
+            RefKind::Rev,
+            Some("1111111111111111111111111111111111111111"),
+        );
+        match decide(&p, &refs(), &Policy::default()) {
+            Verdict::UnreleasedBasis { fix } => {
+                assert!(fix.contains("v0.2.0"), "the release at the tip is the fix: {fix}");
+                assert!(fix.contains("--prefer-tags"), "{fix}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_first_party_rev_on_a_tip_without_a_release_says_release_first() {
+        let mut r = refs();
+        r.tags.remove("v0.2.0");
+        let p = party_pin(
+            "Tasmanian-Cloud",
+            "relayfold",
+            RefKind::Rev,
+            Some("1111111111111111111111111111111111111111"),
+        );
+        match decide(&p, &r, &Policy::default()) {
+            Verdict::UnreleasedBasis { fix } => {
+                assert!(fix.contains("release this repository first"), "{fix}");
+                assert!(fix.contains("main"), "names the default branch: {fix}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_first_party_rev_behind_the_tip_is_not_reported_stale() {
+        // `92a8863` is behind the tip: the old rules said Stale and offered another commit hash.
+        // The fix is the release, not another rev.
+        let p = party_pin(
+            "webfold-ai",
+            "wirefold",
+            RefKind::Rev,
+            Some("92a88636ab0e59ffe366ace07c019cd1f35a0bfa"),
+        );
+        match decide(&p, &refs(), &Policy::default()) {
+            Verdict::UnreleasedBasis { fix } => assert!(fix.contains("v0.2.0"), "{fix}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_first_party_branch_pin_is_an_unreleased_basis() {
+        // `release` exists and is not a work branch: the old rules said Floating. So does `main`.
+        for b in ["release", "main"] {
+            let p = party_pin("webfold-ai", "wirefold", RefKind::Branch, Some(b));
+            assert!(
+                matches!(decide(&p, &refs(), &Policy::default()), Verdict::UnreleasedBasis { .. }),
+                "{b}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_party_tag_pin_passes() {
+        let p = party_pin("webfold-ai", "wirefold", RefKind::Tag, Some("v0.2.0"));
+        assert_eq!(decide(&p, &refs(), &Policy::default()), Verdict::Current);
+    }
+
+    #[test]
+    fn a_non_first_party_rev_still_passes_at_the_tip() {
+        let p = party_pin(
+            "someone-else",
+            "their-lib",
+            RefKind::Rev,
+            Some("1111111111111111111111111111111111111111"),
+        );
+        assert_eq!(decide(&p, &refs(), &Policy::default()), Verdict::Current);
+    }
+
+    #[test]
+    fn a_retired_org_url_fails_whatever_the_ref() {
+        for (kind, value) in [
+            (RefKind::Rev, Some("1111111111111111111111111111111111111111")),
+            (RefKind::Rev, Some("92a8863")),
+            (RefKind::Branch, Some("main")),
+            (RefKind::Tag, Some("v0.2.0")),
+            (RefKind::Floating, None),
+        ] {
+            let p = party_pin("Ptyktos", "relayfold", kind, value);
+            match decide(&p, &refs(), &Policy::default()) {
+                Verdict::RetiredOrg { org } => assert_eq!(org, "Ptyktos", "{kind:?}"),
+                other => panic!("{kind:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_retired_org_verdict_survives_exclude() {
+        let p = party_pin("Ptyktos", "relayfold", RefKind::Rev, Some("92a8863"));
+        let policy = Policy {
+            exclude: vec!["relayfold".into()],
+            ..Policy::default()
+        };
+        assert!(matches!(
+            decide(&p, &refs(), &policy),
+            Verdict::RetiredOrg { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_retired_org_url_is_reported_without_its_remote_mattering() {
+        // The org decides; whether the remote could be read does not. (The lookup is skipped for a
+        // retired URL entirely.)
+        let pins = vec![party_pin("Ptyktos", "relayfold", RefKind::Rev, Some("92a8863"))];
+        let plan = resolve(pins, &GitRefDatasource::new(), &Policy::default()).await;
+        match &plan[0].1 {
+            Verdict::RetiredOrg { org } => assert_eq!(org, "Ptyktos"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn prefer_tags_still_offers_the_release_to_a_first_party_rev() {
+        // The fixer must keep working: with --prefer-tags and a release at the tip, the pin is
+        // Stale to the tag and `caretaker-pins apply` rewrites it.
+        let policy = Policy {
+            prefer_tags: true,
+            ..Policy::default()
+        };
+        let p = party_pin(
+            "webfold-ai",
+            "wirefold",
+            RefKind::Rev,
+            Some("92a88636ab0e59ffe366ace07c019cd1f35a0bfa"),
+        );
+        match decide(&p, &refs(), &policy) {
+            Verdict::Stale { to, .. } => {
+                assert_eq!((to.kind, to.value.as_str()), (RefKind::Tag, "v0.2.0"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_first_party_pin_without_a_release_at_the_tip_is_not_moved_onto_a_branch() {
+        // No release at the tip: the old `--prefer-tags` path moved the rev onto the default
+        // branch; now the basis verdict says what is actually missing — a release.
+        let mut r = refs();
+        r.tags.remove("v0.2.0");
+        let policy = Policy {
+            prefer_tags: true,
+            ..Policy::default()
+        };
+        let p = party_pin(
+            "webfold-ai",
+            "wirefold",
+            RefKind::Rev,
+            Some("92a88636ab0e59ffe366ace07c019cd1f35a0bfa"),
+        );
+        assert!(matches!(decide(&p, &r, &policy), Verdict::UnreleasedBasis { .. }));
+    }
+
+    #[test]
+    fn an_unreleased_basis_fails_the_exit_code_before_anything_else() {
+        let audit = PinAudit {
+            plan: vec![
+                (
+                    party_pin(
+                        "webfold-ai",
+                        "wirefold",
+                        RefKind::Rev,
+                        Some("1111111111111111111111111111111111111111"),
+                    ),
+                    Verdict::UnreleasedBasis { fix: "x".into() },
+                ),
+                (
+                    party_pin("webfold-ai", "apeiron", RefKind::Rev, Some("92a8863")),
+                    Verdict::Unreachable { detail: "x".into() },
+                ),
+            ],
+            duplicates: vec![(
+                PathBuf::from("Cargo.lock"),
+                vec![DuplicateSource {
+                    url: "https://github.com/webfold-ai/apeiron".into(),
+                    commits: vec!["a".into(), "b".into()],
+                }],
+            )],
+        };
+        assert_eq!(audit.exit_code(), 8, "the basis failure is checked first");
+        assert_eq!(audit.unreleased().len(), 1);
+        assert_eq!(audit.retired().len(), 0);
+    }
+
+    #[test]
+    fn a_retired_org_url_fails_the_exit_code_too() {
+        let audit = PinAudit {
+            plan: vec![(
+                party_pin("Ptyktos", "relayfold", RefKind::Tag, Some("v0.1.0")),
+                Verdict::RetiredOrg {
+                    org: "Ptyktos".into(),
+                },
+            )],
+            duplicates: Vec::new(),
+        };
+        assert_eq!(audit.exit_code(), 8);
+        assert_eq!(audit.retired().len(), 1);
     }
 }
 
