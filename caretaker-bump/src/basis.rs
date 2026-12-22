@@ -327,9 +327,19 @@ third_party = { git = "https://github.com/someone-else/their-lib", rev = "abc123
             value: Some("abc".into()),
         };
         let text = "[dependencies.first]\ngit = \"https://github.com/webfold-ai/wirefold\"\nrev = \"abc\"\n\n[dependencies.second]\ngit = \"https://github.com/webfold-ai/telos\"\n";
-        assert_eq!(manifest_line(text, &pin("first", "https://github.com/webfold-ai/wirefold")), 1);
-        assert_eq!(manifest_line(text, &pin("second", "https://github.com/webfold-ai/telos")), 5);
-        let multi = "wirefold = {\n  git = \"https://github.com/webfold-ai/wirefold\",\n  rev = \"abc\",\n}\n";
-        assert_eq!(manifest_line(multi, &pin("wirefold", "https://github.com/webfold-ai/wirefold")), 1);
+        assert_eq!(
+            manifest_line(text, &pin("first", "https://github.com/webfold-ai/wirefold")),
+            1
+        );
+        assert_eq!(
+            manifest_line(text, &pin("second", "https://github.com/webfold-ai/telos")),
+            5
+        );
+        let multi =
+            "wirefold = {\n  git = \"https://github.com/webfold-ai/wirefold\",\n  rev = \"abc\",\n}\n";
+        assert_eq!(
+            manifest_line(multi, &pin("wirefold", "https://github.com/webfold-ai/wirefold")),
+            1
+        );
     }
 }

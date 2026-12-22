@@ -225,12 +225,8 @@ pub fn org_of(url: &str) -> Option<String> {
 #[must_use]
 pub fn classify_org(url: &str) -> OrgClass {
     match org_of(url) {
-        Some(org) if orgs::RETIRED.iter().any(|r| r.eq_ignore_ascii_case(&org)) => {
-            OrgClass::Retired
-        }
-        Some(org) if orgs::FIRST_PARTY.iter().any(|f| f.eq_ignore_ascii_case(&org)) => {
-            OrgClass::FirstParty
-        }
+        Some(org) if orgs::RETIRED.iter().any(|r| r.eq_ignore_ascii_case(&org)) => OrgClass::Retired,
+        Some(org) if orgs::FIRST_PARTY.iter().any(|f| f.eq_ignore_ascii_case(&org)) => OrgClass::FirstParty,
         _ => OrgClass::Other,
     }
 }
@@ -1878,11 +1874,11 @@ mod tests {
             OrgClass::FirstParty
         );
         assert_eq!(classify_org("https://github.com/ptyktos/x"), OrgClass::Retired);
+        assert_eq!(classify_org("https://github.com/someone-else/x"), OrgClass::Other);
         assert_eq!(
-            classify_org("https://github.com/someone-else/x"),
+            classify_org("https://github.com/webfold-ai.evil.example/x"),
             OrgClass::Other
         );
-        assert_eq!(classify_org("https://github.com/webfold-ai.evil.example/x"), OrgClass::Other);
     }
 
     #[test]
@@ -1944,7 +1940,10 @@ mod tests {
         for b in ["release", "main"] {
             let p = party_pin("webfold-ai", "wirefold", RefKind::Branch, Some(b));
             assert!(
-                matches!(decide(&p, &refs(), &Policy::default()), Verdict::UnreleasedBasis { .. }),
+                matches!(
+                    decide(&p, &refs(), &Policy::default()),
+                    Verdict::UnreleasedBasis { .. }
+                ),
                 "{b}"
             );
         }
@@ -1991,10 +1990,7 @@ mod tests {
             exclude: vec!["relayfold".into()],
             ..Policy::default()
         };
-        assert!(matches!(
-            decide(&p, &refs(), &policy),
-            Verdict::RetiredOrg { .. }
-        ));
+        assert!(matches!(decide(&p, &refs(), &policy), Verdict::RetiredOrg { .. }));
     }
 
     #[tokio::test]
