@@ -506,7 +506,7 @@ pub fn decide(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
     if matches!(classify_org(&pin.url), OrgClass::FirstParty)
         && matches!(pin.kind, RefKind::Rev | RefKind::Branch)
     {
-        match verdict {
+        match &verdict {
             Verdict::Stale { to, .. } if to.kind == RefKind::Tag => {}
             Verdict::Current | Verdict::Floating | Verdict::Stale { .. } => {
                 return Verdict::UnreleasedBasis {
