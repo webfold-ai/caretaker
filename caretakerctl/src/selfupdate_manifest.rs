@@ -253,6 +253,25 @@ mod tests {
     }
 
     #[test]
+    fn the_compiled_key_entry_refuses_while_the_anchor_is_a_placeholder() {
+        const ANCHOR_SET: bool = option_env!("CARETAKER_UPDATE_ANCHOR_PUBKEY").is_some();
+        if ANCHOR_SET {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let candidate = published(dir.path(), "0.6.1");
+        let spy = SpyWriter::new();
+        let error = apply_published(&candidate, SemVer::new(0, 6, 0), &GuardVerdict::bless(), &spy)
+            .expect_err("no anchor, no update");
+        assert_eq!(
+            error.downcast_ref::<ManifestRefusal>(),
+            Some(&ManifestRefusal::AnchorPlaceholder),
+            "{error:#}"
+        );
+        assert_eq!(spy.writes.get(), 0);
+    }
+
+    #[test]
     fn the_manifest_is_verified_before_the_version_law() {
         // Installed 9.0.0 would be a Downgrade if the law ran; the unsigned manifest must be
         // the refusal, proving the manifest comes first.
