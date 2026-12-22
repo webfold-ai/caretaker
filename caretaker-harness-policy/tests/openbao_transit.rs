@@ -570,3 +570,22 @@ fn an_unsigned_envelope_is_refused() {
     let verdict = verify::verify_record(&signed, &trusted, 1);
     assert!(matches!(verdict, RecordVerdict::Unsigned { .. }), "{verdict}");
 }
+
+#[test]
+fn raw_bytes_signed_through_transit_verify_under_the_key() {
+    // The update manifest is a document, not an evidence event: it uses the same transit key
+    // through the raw form of the same call. The signature verifies under the key's public half
+    // and a byte changed after signing is refused.
+    let Some((address, token)) = dev("raw_bytes_signed_through_transit") else {
+        return;
+    };
+    let endpoint = endpoint(&address, &unique("raw-bytes"));
+    openbao::create_transit_key(&endpoint, token.clone()).unwrap();
+    let signer = OpenBaoTransit::connect(endpoint, token).unwrap();
+    let message = b"caretaker update manifest: canonical bytes";
+    let signature = hex::decode(signer.sign_bytes(message).unwrap()).unwrap();
+    caretaker_evidence::verify_bytes(&signer.public_key(), message, &signature).unwrap();
+    assert!(
+        caretaker_evidence::verify_bytes(&signer.public_key(), b"edited after signing", &signature).is_err()
+    );
+}
