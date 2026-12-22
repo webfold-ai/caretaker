@@ -1,8 +1,8 @@
-# The 2026-12 tag ladder (rounds 1-10)
+# The 2026-12 tag ladder (rounds 1-11)
 
 The rule in [git-pins.md](git-pins.md) - a repository that releases is consumed by `tag = "vX.Y.Z"`,
 never by a `rev` - was applied to the fleet's crates bottom-up in December 2026 (Orca item 426).
-Thirty releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 + 1 + 1 rows), with the two consumer
+Thirty-one releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 + 1 + 1 + 1 rows), with the two consumer
 re-pins round 6 made beside its second release. Rounds 1-6 were each cut with
 `caretakers-bump`: `plan` recorded, `apply --no-sign` (the owner's ruling: unsigned annotated tags
 until a signing key exists; the evidence key is generated per bump and not kept, so each receipt
@@ -25,6 +25,12 @@ patch 0.4.1 -> 0.4.2 - the rung that carries the item 633 fix (the split-K flash
 rung whose repository declares crate release targets, so it waited at the registry guard until the tool made the crate
 publish conditional (caretaker PR #127, Orca item 647); the apply then took the guard's recorded allowance and the publish
 was deferred in the release body. v0.4.1 is unmoved; the gate added the four 633 device rows to the usual full-tree count.
+Round 11 (webfold's v0.3.0) needed no force either, but its expectation was wrong: the lane set out for the patch
+v0.2.2 and the tool planned the minor 0.2.0 -> 0.3.0 over 28 commits, because webfold's v0.2.1 tag had never bumped
+the manifest; the plan was accepted on the tool's words. The registry guard failed closed on the five freighter
+targets the previous commit on main had declared, and the apply took the guard's recorded allowance, as in
+round 10. It is the first rung whose release commit reached main by a merge commit (webfold PR #315) rather than a
+direct push. v0.2.1 and v0.2.0 are unmoved.
 
 ## Rounds 1-3
 
@@ -197,6 +203,57 @@ worst |dev| 0.615 over row scale 35.46 (as at v0.4.1).
 |---|---|---|---|---|---|---|
 | apeiron | 0.4.1 | **0.4.2** | v0.4.2 (20fb82d8 -> f7ae7eadf0662df4de944a1e79530d44fb028949 = main f7ae7ead) | 2a6c4c17 (v0.4.1 derefs f9969a86, unmoved; v0.4.0 derefs 921ee002, unmoved) | f7ae7ead `release(apeiron): bump 0.4.1 → 0.4.2 [caretakers-bump]` | `plan` read 0.4.1 -> 0.4.2 (patch, 2 commits: PR 89 2a6c4c1, the registry chore b4f8dba), no force; the tag is annotated and unsigned per the ladder's owner ruling; `registry-unverified allowed` and `crate publish deferred: no credential provider` recorded in the release body; full gate at 2a6c4c17 1,528 / 6 / 123 over 134 binaries plus doc-tests 9 / 2 / 5, no new failure class; the four 633 device rows green on the build box's GPU |
 
+## Round 11
+
+webfold, seated at main c79c3f48 (`registry: the webfold crates publish to freighter, never crates.io`, the
+commit that declared the five crate release targets on the owner's item 534 order). The lane's brief expected
+the patch v0.2.2; its first attempt stopped at the plan on the rung's own rule (verbatim below), and the
+coordinator answered both stops on the tool's words (Orca item 697 comment e17852). `plan` read
+`current version: 0.2.0 / next version: 0.3.0 / bump: minor / commits: 28`: 28 first-parent commits since
+v0.2.1's 7895b876 - three `feat`, two `refactor`, six `deps`, the rest chores, as the CHANGELOG section the
+tool wrote groups them - with the version read from `Cargo.toml`, which said 0.2.0 at v0.2.1 and still said it
+at main, because v0.2.1 was never a bump. So the minor was the tool's right answer and the PATCH expectation
+the error: accepted verbatim, no force. The registry guard read `registry-unverified` for all five freighter
+targets (`private/webfold-core`, `private/webfold-view`, `private/webfold-auth`, `private/webfold`,
+`private/webfold-seo` - freighter's Cargo index is not configured on the build box, and the guard never passes
+an unreadable registry), so the apply took the tool's own recorded allowance (`--allow-unverified-registry`,
+item 426's ruling, as round 10), the reason written into the release commit body, the tag message and the
+signed `evidence.jsonl` verdict, with the crate publish deferred in the body (`crate publish deferred: no
+credential provider`).
+The full-tree gate ran first, at the release tree c79c3f48, in the item's seat clone on the build box
+`nervous-system-twn` (rustc 1.97.0, 4 jobs under `nice -n 10`): `cargo build --locked --workspace` rc 0 with no
+warning, then `cargo test --locked --workspace --no-run` and each of the 136 test binaries on its own under
+`--test-threads=4`, 5,250 passed / 29 failed / 31 ignored, plus doc-tests 0 / 1 / 0 over 6 result lines. Counted
+per package, the four member suites are round 6's webfold row exactly - webfold-core 341 / 0 / 0, webfold-seo
+1,790 / 0 / 4, webfold-wizard 56 / 0 / 0, webfold-view 614 / 1 / 3, its one failure the `totp` doc-test - and the
+root crate reads 2,264 / 29 / 16 over its 112 binaries plus the doc-test line - 113 result lines, as in round 6 - against
+round 6's 2,246 / 27 / 16 at ea1b0f77: 18 more passing, two more failing, the ignored count the same. The 29 sit in
+seven review binaries: 22
+`browser_acquisition_review` rows (`browser tier unavailable: no CDP endpoint configured`), two `saas_boundary`
+rows (an `--offline` dependency check that cannot download `bon v3.10.1`, and `net_policy.rs` found under
+`src/crates/webfold-core/src/` where the test expects `src/`), and one each in `capability_manifest_review`
+(`evidence path src/acquisition/browser.rs does not resolve`), `cli_document_defects` (an OCR assertion),
+`cli_ergonomics` (`unknown command: "sink"`), `protos_perf` (`dispatch regressed: 43395 ms vs baseline 21199 ms`)
+and `render_determinism` (a path not found) - no new failure class (e17852); which two of them round 6's 27 did
+not count cannot be read from its row, which names no failing test. The only commit on main between the two heads,
+c79c3f4, moved no external dependency and left the lock untouched: it added `publish = ["freighter"]` to the five
+crate manifests and gave the five intra-workspace path dependencies their versions.
+The apply then ran in one session with a delta gate: one alignment commit, 1e2f16a2 `chore(release): align the
+intra-workspace caret requirements for the 0.3.0 rung` (the root package's own version and those five carets
+0.2.0 -> 0.3.0 - the round 1 and round 5 shape, travelling with the release and never pushed alone); the apply
+`--no-sign` cutting the release commit 52d92f6a (`[workspace.package]` 0.2.0 -> 0.3.0, the six member versions
+in the lock, the CHANGELOG's 0.3.0 section and `evidence.jsonl`); the changed crates `webfold`, `webfold-view`
+and `webfold-seo` built and tested at that commit under a refusal to push on any failure outside the full gate's
+set (its counts stayed in the seat's logs on the box); then the tag pushed. This is the first rung whose release
+commit reached main by a merge rather than a direct push: webfold PR #315 (`release/webfold-v0.3.0-697`) merged it
+as 2fe8f5f at 06:15:37Z so v0.3.0 keeps pointing at a commit on main, and main has moved one commit since
+(348bf1d, a bench doc). The older tags were read before the push (v0.1.0 6736c134, v0.2.0 96ae0799, v0.2.1
+7895b876) and again by `git ls-remote` on 2026-12-22: unmoved.
+
+| repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
+|---|---|---|---|---|---|---|
+| webfold | 0.2.0 (tag v0.2.1 existed, never bumped) | **0.3.0** | v0.3.0 (017a459e -> 52d92f6a9bb66b8da94076a3e8cd1ed083992f9e; on main through PR #315's merge 2fe8f5f) | c79c3f48 (v0.2.1 derefs 7895b876, unmoved; v0.2.0, a lightweight tag, at 96ae0799, unmoved) | 52d92f6a `release(webfold): bump 0.2.0 → 0.3.0 [caretakers-bump]` | `plan` read 0.2.0 -> 0.3.0 (minor, 28 commits: the version from `Cargo.toml`, 0.2.0 at v0.2.1), the lane's PATCH expectation withdrawn on the tool's words, no force; `registry-unverified` on the five freighter targets, allowed through the tool's own recorded path (`--allow-unverified-registry`, the reason in the release body, the tag message and `evidence.jsonl`) and `crate publish deferred: no credential provider`; the tag is annotated and unsigned per the ladder's owner ruling; one alignment commit 1e2f16a2 travelling with the release; full gate at c79c3f48 5,250 / 29 / 31 over 136 binaries plus doc-tests 0 / 1 / 0 over 6 result lines, the four member suites round 6's counts exactly, no new failure class (e17852); a delta gate at 52d92f6a over the changed crates, scripted to refuse the push on any failure outside the full gate's set |
+
 ## Refusals, verbatim
 
 - Round 1, transport: `bump failed at step refresh Cargo.lock: rewrite error: cargo update: cargo update failed for transport 0.2.0` - the workspace members did not share one version; fixed in round 2 by one workspace version, then released.
@@ -210,6 +267,7 @@ worst |dev| 0.615 over row scale 35.46 (as at v0.4.1).
 - Round 6, caretaker (the lock refresh, resolved in the same session): `error: specification `wirefold` is ambiguous` - four wirefold 0.1.0 revision sources in the lock; the changed manifests force wirefold's re-resolution, so `cargo update -p iotadb` alone was the refresh.
 - Round 6, the gate's user (an environment finding, recorded so no lane re-learns it): run as root, iotadb's two blob GC review rows report `this row needs a non-root user: the directory permission did not stop a write` and the codeindex tests' scratch root is left owned by root (`create scratch: Os { code: 13, kind: PermissionDenied, message: "Permission denied" }`); every round-6 gate ran as a non-root user, and both read as they do in CI (lib 1,491 / 0 / 9, codeindex 13 / 0).
 - Round 10, apeiron (the registry guard: the first attempt held, the tool was fixed, the second applied): `Error: registry-unverified: could not verify one or more configured registries (registry-unverified: private/apeiron-derive: registry adapter mismatch for freighter/cargo/apeiron-derive: private registry `freighter` has no Cargo index configured; set CARETAKERS_BUMP_REGISTRY_FREIGHTER_INDEX_URL; registry-unverified: private/apeiron: ... the same words for apeiron); pass --allow-unverified-registry <reason> to record an explicit allowance on apply`. The two crate targets apeiron declared after v0.4.1 made the guard read freighter, which is not configured on the build box, and the tool of the time would have published both crates before the tag - at the workspace version for both, wrong for apeiron-derive 0.1.0. Nothing was forced or hand-cut: the rung waited (ruling D) with its gate and device rows recorded, caretaker PR #127 (Orca item 647) made the publish conditional on a credential provider and per-target, and the apply then took the guard's own recorded allowance (`--allow-unverified-registry`, the reason in the release body) with the publish deferred in the body. The freighter publish is a later rung (item 534, on the owner's registry credential, item 629).
+- Round 11, webfold (the plan and the registry guard: the first attempt stopped on the rung's own rule, both stops were answered, the second applied): `Error: registry-unverified: could not verify one or more configured registries (registry-unverified: private/webfold-core: registry adapter mismatch for freighter/cargo/webfold-core: private registry `freighter` has no Cargo index configured; set CARETAKERS_BUMP_REGISTRY_FREIGHTER_INDEX_URL; ... the same words for private/webfold-view, private/webfold, private/webfold-seo and private/webfold-auth); pass --allow-unverified-registry <reason> to record an explicit allowance on apply`, after `plan` had printed `current version: 0.2.0 / next version: 0.3.0 / bump: minor / commits: 28`. The lane's brief expected the patch 0.2.1 -> 0.2.2; the tool reads the version from `Cargo.toml` (0.2.0 - v0.2.1 was never a bump) and the 28 commits since v0.2.1 include three `feat` merges, so the minor is its right answer and the coordinator accepted it verbatim (Orca item 697 comment e17852). Nothing was forced or hand-cut: the guard's allowance is the tool's own recorded path, as round 10's.
 
 ## What the ladder left, and why
 
