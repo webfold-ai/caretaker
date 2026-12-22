@@ -1,0 +1,25 @@
+Vulnrichment test fixtures
+=========================
+
+Source:  cisagov/vulnrichment, https://github.com/cisagov/vulnrichment
+Licence: CC0-1.0 (public domain dedication). No attribution is required; this
+         notice records the provenance anyway.
+Snapshot: 2026-12-22, upstream commit
+          068417f26b6d3d582bf94bfdeb23b355c88002f2 (branch develop).
+
+The CVE-*.json files are real CVE_RECORD (CVE JSON 5.x) documents fetched once
+from that snapshot and stored verbatim; they are never re-fetched by the tests.
+They are a small subset chosen for the shapes the reader handles:
+
+  CVE-2026-106004.json  SSVC (Exploitation none) + CWE, no KEV
+  CVE-2020-1002.json    SSVC (Exploitation none), no CWE, no KEV
+  CVE-2024-25522.json   SSVC (Exploitation poc) + CWE, no KEV
+  CVE-2024-4947.json    SSVC (Exploitation active) + KEV + CWE + CVSS
+  CVE-2015-5119.json    SSVC (Exploitation active) + KEV + CWE
+  CVE-2024-7999.json    REJECTED, no ADP container: neither SSVC nor KEV
+
+malformed.jsonl is not upstream data: it is a test input of broken lines
+(invalid JSON, a JSON array, a missing CVE id, an invalid CVE id, a malformed
+SSVC block, a malformed KEV date, a JSON null, and one blank line) that proves
+the lenient reader skips a bad line with a warning instead of aborting the
+batch.

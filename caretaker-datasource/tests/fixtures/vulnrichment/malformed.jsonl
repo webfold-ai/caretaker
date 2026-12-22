@@ -1,0 +1,9 @@
+{"cveMetadata": {"cveId": "CVE-2026-0001", "state": "PUBLISHED"}, "containers": {"adp": [
+not json at all
+[]
+{"cveMetadata": {"state": "PUBLISHED"}, "containers": {}}
+{"cveMetadata": {"cveId": "CVE-BAD-1"}, "containers": {}}
+{"cveMetadata": {"cveId": "CVE-2026-0002"}, "containers": {"adp": [{"title": "CISA ADP Vulnrichment", "metrics": [{"other": {"type": "ssvc", "content": {"options": "not-an-array"}}}]}]}}
+{"cveMetadata": {"cveId": "CVE-2026-0003"}, "containers": {"adp": [{"title": "CISA ADP Vulnrichment", "metrics": [{"other": {"type": "kev", "content": {"dateAdded": "not-a-date"}}}]}]}}
+
+null
