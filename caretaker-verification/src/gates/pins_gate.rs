@@ -518,7 +518,12 @@ mod tests {
         let mut p = pin("relayfold", "c8ffabe");
         p.url = "https://github.com/Ptyktos/relayfold".into();
         let audit = PinAudit {
-            plan: vec![(p, Verdict::RetiredOrg { org: "Ptyktos".into() })],
+            plan: vec![(
+                p,
+                Verdict::RetiredOrg {
+                    org: "Ptyktos".into(),
+                },
+            )],
             duplicates: Vec::new(),
         };
         let text = pins_failure(Path::new("/w"), &audit).unwrap();

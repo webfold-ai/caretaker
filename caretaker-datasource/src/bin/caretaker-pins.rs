@@ -446,7 +446,13 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
 }
 
 /// The `check` exit code from the audit's counts, mirroring [`caretaker_datasource::pins::PinAudit::exit_code`].
-fn audit_exit_code(stale: usize, unreachable: usize, unreleased: usize, retired: usize, duplicates: usize) -> u8 {
+fn audit_exit_code(
+    stale: usize,
+    unreachable: usize,
+    unreleased: usize,
+    retired: usize,
+    duplicates: usize,
+) -> u8 {
     if unreleased + retired > 0 {
         8
     } else if stale > 0 {
