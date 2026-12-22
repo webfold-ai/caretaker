@@ -1046,7 +1046,7 @@ mod tests {
         assert_eq!(refusal, ManifestRefusal::Unsigned);
         // A signature that is present but made by another key is refused as a bad signature.
         let (mut signed, _, _) = read_published(dir.path());
-        let other = anchor(&("00".repeat(31) + "08"));
+        let other = Signer::from_seed_hex(&("00".repeat(31) + "08")).unwrap();
         let message = signed.manifest.message().unwrap();
         signed.signature = hex::encode(other.sign_bytes(&message).unwrap());
         assert!(matches!(
