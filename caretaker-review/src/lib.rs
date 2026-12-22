@@ -28,8 +28,8 @@ pub mod model;
 pub mod proof;
 pub mod queue;
 pub mod routing;
-pub mod talon;
 pub mod store;
+pub mod talon;
 
 pub use caretaker_domain::review::ReviewRun as ReviewResult;
 pub use caretaker_domain::review::{FormalVerificationReport, FormalVerificationStatus};
