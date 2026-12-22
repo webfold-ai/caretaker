@@ -2,7 +2,7 @@
 
 The rule in [git-pins.md](git-pins.md) - a repository that releases is consumed by `tag = "vX.Y.Z"`,
 never by a `rev` - was applied to the fleet's crates bottom-up in December 2026 (Orca item 426).
-Thirty-one releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 + 1 + 1 + 1 rows), with the two consumer
+Thirty-two releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 + 1 + 2 + 1 rows), with the two consumer
 re-pins round 6 made beside its second release. Rounds 1-6 were each cut with
 `caretakers-bump`: `plan` recorded, `apply --no-sign` (the owner's ruling: unsigned annotated tags
 until a signing key exists; the evidence key is generated per bump and not kept, so each receipt
@@ -25,6 +25,13 @@ patch 0.4.1 -> 0.4.2 - the rung that carries the item 633 fix (the split-K flash
 rung whose repository declares crate release targets, so it waited at the registry guard until the tool made the crate
 publish conditional (caretaker PR #127, Orca item 647); the apply then took the guard's recorded allowance and the publish
 was deferred in the release body. v0.4.1 is unmoved; the gate added the four 633 device rows to the usual full-tree count.
+Round 10 also cut telos's v0.2.0, at 03:58Z that day, before apeiron's v0.4.2 (10:30Z): the plan read the minor
+0.1.0 -> 0.2.0 with no force - the v0.1.1 tag had never bumped the manifest, so the tool planned from 0.1.0 - and the gate
+was the full workspace suite judged against main's known failures by name. v0.1.0 and v0.1.1 are unmoved. Its row was
+lost: the PR carrying it (#125) merged `main`, where apeiron's row had already taken the Round 10 heading, and the merge
+resolution dropped every telos addition, so the squash landed with no file change; the row is restored below from the
+rung lane's own commit, with what could be re-read from the repositories on 2026-12-22 and the gate figures attributed
+to its record.
 Round 11 (webfold's v0.3.0) needed no force either, but its expectation was wrong: the lane set out for the patch
 v0.2.2 and the tool planned the minor 0.2.0 -> 0.3.0 over 28 commits, because webfold's v0.2.1 tag had never bumped
 the manifest; the plan was accepted on the tool's words. The registry guard failed closed on the five freighter
@@ -202,6 +209,35 @@ worst |dev| 0.615 over row scale 35.46 (as at v0.4.1).
 | repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
 |---|---|---|---|---|---|---|
 | apeiron | 0.4.1 | **0.4.2** | v0.4.2 (20fb82d8 -> f7ae7eadf0662df4de944a1e79530d44fb028949 = main f7ae7ead) | 2a6c4c17 (v0.4.1 derefs f9969a86, unmoved; v0.4.0 derefs 921ee002, unmoved) | f7ae7ead `release(apeiron): bump 0.4.1 → 0.4.2 [caretakers-bump]` | `plan` read 0.4.1 -> 0.4.2 (patch, 2 commits: PR 89 2a6c4c1, the registry chore b4f8dba), no force; the tag is annotated and unsigned per the ladder's owner ruling; `registry-unverified allowed` and `crate publish deferred: no credential provider` recorded in the release body; full gate at 2a6c4c17 1,528 / 6 / 123 over 134 binaries plus doc-tests 9 / 2 / 5, no new failure class; the four 633 device rows green on the build box's GPU |
+
+telos, cut in the same round at 2026-12-18T03:58:05Z, before apeiron's v0.4.2 (10:30Z), and seated at main 2b416fc0
+(`docs: record agentvfs consolidation state and conduit exclude list`). This entry is a restoration: the rung lane wrote
+it in caretaker commit dbc4b23d, but that PR (#125) merged `main` after apeiron's row had taken this heading and the
+resolution dropped every telos addition, so the squash landed with no file change; the text below keeps the lane's
+facts, re-read against the repositories on 2026-12-22 where they can be, and names the gate figures as its record.
+`plan` read 0.1.0 -> 0.2.0 (minor) with no force: the manifest said 0.1.0 at v0.1.1 and at main, because v0.1.1 was a
+re-tag of v0.1.0's own commit (da069f1e) and never a bump. The plan counted 31 commits; the range da069f1e..2b416fc0
+reads 32 on the first-parent line - 31 without its one merge (dcfabd7, PR #16) - and 33 in all. The release commit
+moved `[workspace.package]` 0.1.0 -> 0.2.0 and the eight members that inherit it in the lock (telos-client, telos-gate,
+telos-harness, telos-injection, telos-policy, telos-receipt, telos-signature, telos-workorder), and wrote the
+CHANGELOG's 0.2.0 section; its `evidence.jsonl` verdict reads `allow`, `from 0.1.0 to 0.2.0 (minor)`, under an Ed25519
+key (`ed25519:3f7a0c017ed19a93`) - the webfold rung's verdict the next day is under ml-dsa-87. The tag is annotated
+and unsigned per the ladder's owner ruling. The release commit sits on main's first-parent line; main has moved 15
+commits since (to 42e7f459). The gate, as the rung lane recorded it: the full workspace suite in a container at the
+release tree, `cargo build --locked --workspace` rc 0, `cargo test --locked --workspace --no-run` rc 0, each test
+binary on its own under a per-binary timeout - 1,975 passed / 4 ignored, plus the named failures the gate letter
+allowed (telos-hook's five table-drift rows, telos-harness lib's five, the box-run/R-H table rows; their count is not
+stated in the record); the bwrap sandbox rows green in an ephemeral container with bubblewrap installed
+(pipeline_stages 6/6, telos-runtime 107/107, telos-agent's sandbox row); the extra gates the letter required - wasm32
+400/400 kept, 4/4 redacted, 0 traps; the doc gate rc 0; policy_reader 13/13. `clippy -D warnings` and `rustfmt
+--check`, which the letter also required, were red at the base (main) itself - 26 clippy errors, all in telos-harness,
+and 923 rustfmt diffs - pre-existing, recorded and flagged, not introduced by the rung. None of these gate figures can
+be read again in public: telos has no CI workflows, the gate logs stayed on the build box, and the record states no
+failed count; they stand as the rung lane's record.
+
+| repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
+|---|---|---|---|---|---|---|
+| telos | 0.1.0 (tags v0.1.0 and v0.1.1 existed, both at da069f1e, never a bump) | **0.2.0** | v0.2.0 (c564c73d -> 5a8cc01ad9c9155b6cf102c418375246a08024c4 = main at the push; 15 commits behind main on 2026-12-22) | 2b416fc0 (v0.1.0 and v0.1.1 deref da069f1e, unmoved) | 5a8cc01a `release(telos-core): bump 0.1.0 → 0.2.0 [caretakers-bump]` | `plan` read 0.1.0 -> 0.2.0 (minor, 31 commits by its count; the range reads 32 first-parent, 31 without its one merge, 33 in all), no force; the tag is annotated and unsigned per the ladder's owner ruling; `[workspace.package]` 0.1.0 -> 0.2.0 and the eight members that inherit it, the CHANGELOG's 0.2.0 section, the `evidence.jsonl` verdict under an Ed25519 key; full gate per the rung lane's record 1,975 passed / 4 ignored plus the named failures, no figure re-readable in public; clippy (26 errors) and rustfmt (923 diffs) red at the base itself, pre-existing and flagged per the gate letter; the tag is what the four consumers re-pinned by - peregrine-agent-api #61, ai-gateway #57, caretaker #126 and peregrine-sre #56, all merged on 2026-12-18 |
 
 ## Round 11
 
