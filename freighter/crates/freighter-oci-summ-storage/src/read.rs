@@ -153,6 +153,12 @@ pub trait BlobSource: Send + Sync + 'static {
 pub type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>;
 
 impl Blob {
+    /// Serve a verified snapshot through the same positioned reads as local blobs.
+    /// The descriptor pins the bytes even when the file has no directory entry.
+    pub fn from_snapshot(file: File, size: u64) -> Self {
+        Self::new(file, size, crate::DEFAULT_READ_CHUNK_SIZE)
+    }
+
     pub(crate) fn new(file: File, size: u64, chunk_size: usize) -> Self {
         Self {
             kind: BlobKind::File {

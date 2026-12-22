@@ -3392,7 +3392,6 @@ dependencies = [
  "freighter-oci-summ-storage",
  "futures-util",
  "reqwest 0.13.5",
- "serde_json",
  "sha2 0.11.0",
  "tempfile",
  "tokio",

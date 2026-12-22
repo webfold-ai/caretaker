@@ -4,6 +4,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum SummError {
+    #[error("blob backend rejected the credential")]
+    BlobCredentialRejected,
+    #[error("blob backend unreachable")]
+    BlobUnavailable,
     #[error("storage error: {0}")]
     Storage(String),
     #[error("not found")]

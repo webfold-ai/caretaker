@@ -204,6 +204,7 @@ impl OryAuthProvider {
             )));
         }
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .build()
             .map_err(|e| AuthError::ServiceError(e.into()))?;
@@ -260,6 +261,12 @@ impl OryAuthProvider {
             .send()
             .await?
             .error_for_status()?;
+        // error_for_status accepts 3xx. Never parse a redirect body as the issuer's keys.
+        anyhow::ensure!(
+            response.status().is_success(),
+            "unexpected JWKS status: {}",
+            response.status()
+        );
         // Defence in depth, not the guard: the streamed cap below already stops an oversized body, declared length or not, so removing
         // this check changes no outcome (a mutant that drops it survives by design). It only saves reading a body we will refuse.
         if let Some(declared) = response.content_length() {
@@ -970,6 +977,42 @@ mod tests {
             auth.advance_clock(Duration::from_mins(55));
             assert!(auth.verify(&token).await.is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn a_jwks_redirect_is_refused_without_contacting_the_target_or_loading_its_body() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::net::TcpListener;
+
+        let key = Signer::generate("redirect");
+        let good = Issuer::start(&[&key]).await;
+        let body = reqwest::get(&good.url).await.unwrap().text().await.unwrap();
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let auth = OryAuthProvider::new(config(&format!(
+            "http://{}",
+            endpoint.local_addr().unwrap()
+        )))
+        .unwrap();
+        let location = target.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut conn, _) = endpoint.accept().await.unwrap();
+            let mut buf = [0; 2048];
+            assert!(conn.read(&mut buf).await.unwrap() > 0);
+            let reply = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{location}/keys\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            conn.write_all(reply.as_bytes()).await.unwrap();
+        });
+        tokio::select! {
+            _ = target.accept() => panic!("the JWKS client followed the redirect"),
+            result = auth.healthcheck() => {
+                assert!(result.unwrap_err().to_string().contains("307"));
+            }
+        }
+        server.await.unwrap();
+        assert!(auth.keys.read().await.keys.is_empty());
     }
 
     // ---------- JWKS body cap ----------

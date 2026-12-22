@@ -146,6 +146,20 @@ pub fn method_not_allowed(allow: &'static str) -> ApiError {
 /// spec's set.
 pub fn ops_error(err: OpsError) -> ApiError {
     match err {
+        OpsError::BlobCredentialRejected => {
+            let id = uuid::Uuid::new_v4().to_string();
+            let Ok(value) = HeaderValue::from_str(&id) else {
+                return ApiError::internal("invalid generated request ID");
+            };
+            tracing::warn!(request_id = %id, "blob backend rejected the credential");
+            ApiError::new(ErrorCode::Denied)
+                .with_message("blob backend rejected the credential")
+                .with_detail(format!("request_id={id}"))
+                .with_header(HeaderName::from_static("x-request-id"), value)
+        }
+        OpsError::BlobUnavailable => ApiError::new(ErrorCode::Unsupported)
+            .with_status(StatusCode::SERVICE_UNAVAILABLE)
+            .with_message("blob backend unreachable"),
         OpsError::RepoUnknown => ApiError::new(ErrorCode::NameUnknown),
         OpsError::ManifestUnknown => ApiError::new(ErrorCode::ManifestUnknown),
         OpsError::BlobUnknown => ApiError::new(ErrorCode::BlobUnknown),

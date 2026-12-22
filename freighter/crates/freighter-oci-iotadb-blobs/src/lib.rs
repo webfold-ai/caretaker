@@ -2,7 +2,7 @@
 //!
 //! This implements [`summ_storage::BlobBackend`] against the client contract in iotaDB's `docs/BLOB.md` (pin: iotadb main `33ca3fa9`; the contract
 //! text was read at that commit). The face is a separate HTTP/1.1 listener (`IOTADB_BLOB_PORT`); the subset used is `PUT /blob/<name>` (one whole
-//! blob, with `Content-Length` and `X-Content-Sha256`), `HEAD`, `GET` (with `Range`) and `DELETE`, all with `Authorization: Bearer <kleis key>`.
+//! blob, with `Content-Length` and `X-Content-Sha256`), `HEAD`, whole-object `GET` and `DELETE`, all with `Authorization: Bearer <kleis key>`.
 //!
 //! How an OCI blob maps onto it:
 //! - the name is `oci/blobs/sha256-<64 lowercase hex>` (the native chunk key is BLAKE3, so the SHA-256 is the name and the face verifies it while
@@ -11,36 +11,30 @@
 //!   not have): `create_upload`, `resume_upload`, `rehash_upload` and `cancel_upload` are the filesystem store's, in `staging_dir`;
 //! - **commit** verifies the staged bytes against the client's digest locally (a wrong digest never leaves the machine), then makes ONE streaming
 //!   `PUT` with `X-Content-Sha256` set to that verified digest and `Content-Length` set (the face refuses chunked requests), then removes the
-//!   staged file only once the face has acknowledged the blob (on any failure it stays, so the upload survives exactly as it does after a digest
-//!   mismatch and can be finished again without sending the bytes twice). Nothing is visible at the face unless its `201` came back;
-//! - `stat` is a HEAD, `open_blob` is a HEAD (so an absent blob is `NotFound` at open, not on the first read) plus ranged GETs read as the body is
-//!   consumed (memory is one network buffer, not the blob). A body that ends short or runs long is an error, never a short success;
+//!   staged file only after a matching HEAD and a full read-back with the expected SHA-256. Failed commits retain staged bytes for retry.
+//! - `stat` is a HEAD. `open_blob` verifies a full GET into an anonymous staging file before exposing any bytes. A range is served from that
+//!   same descriptor, since a partial response cannot prove a whole-object digest.
 //! - a blob mount is registry metadata and needs nothing here.
 //!
 //! Stated limits: `delete_blob` removes the NAME only (the face frees no disk until its offline collector `iotadb-blob-gc` runs with the server
-//! stopped); there are no resumable server-side sessions; the face has one listener per data directory and no replication; a blob deleted between
-//! `open_blob` and the body's GET fails that transfer; the bearer key is read from an owner-only file, sent only to the configured address, never
+//! stopped); there are no resumable server-side sessions; the face has one listener per data directory and no replication.
+//! The bearer key is read from an owner-only file, sent only to the configured address, never
 //! through a proxy and never to a redirect target (the client is built without proxy support and does not follow redirects).
 //!
 //! Startup is deliberately independent of the face: `open` validates the address and reads the key file but makes no request, so the two services
-//! can start in either order; while the face is down, or the key is wrong, every request that needs a blob answers a 5xx and the staging directory
-//! keeps no committed upload (a `401` or `403` from the face is logged as a warning with its status, never with the key).
+//! can start in either order. A refused key is distinct from an unreachable face. Neither error includes the face's response body.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures_util::{Stream, StreamExt as _, TryStreamExt as _};
+use futures_util::{Stream, StreamExt as _};
+use sha2::{Digest as _, Sha256};
 use summ_core::{Digest, Result, SummError};
-use summ_storage::{
-    Blob, BlobBackend, BlobSource, BlobStore, ByteStream, DigestAlgorithm, Upload, UploadId,
-};
-use tokio::io::AsyncReadExt as _;
+use summ_storage::{Blob, BlobBackend, BlobStore, DigestAlgorithm, Upload, UploadId};
+use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 /// What the backend is configured with.
 #[derive(Debug, Clone)]
@@ -210,20 +204,31 @@ fn storage(what: &str, e: impl fmt::Display) -> SummError {
     SummError::Storage(format!("iotadb blob face: {what}: {e}"))
 }
 
-/// What the face answered, as a message: the status and its error code, never the request or a key. A `401`/`403` is a configuration problem and is logged.
-async fn describe(what: &str, resp: reqwest::Response) -> String {
-    let status = resp.status();
+// Never read an untrusted error body, even a field labelled "error".
+fn face_error(what: &str, status: reqwest::StatusCode) -> SummError {
     if matches!(status.as_u16(), 401 | 403) {
-        tracing::warn!(%status, operation = what, "the iotaDB blob face refused the registry's key: every blob operation will fail until the key file is fixed");
+        tracing::warn!(%status, operation = what, "blob backend rejected the credential");
+        SummError::BlobCredentialRejected
+    } else {
+        storage(what, status)
     }
-    let body = resp.bytes().await.unwrap_or_default();
-    let code = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| v.get("error").and_then(|c| c.as_str().map(str::to_owned)));
-    match code {
-        Some(code) => format!("{status} ({code})"),
-        None => status.to_string(),
+}
+
+fn check_headers(resp: &reqwest::Response, hex: &str) -> Result<()> {
+    for (name, expected) in [
+        ("x-content-sha256", hex.to_owned()),
+        ("etag", format!("\"{hex}\"")),
+    ] {
+        if resp
+            .headers()
+            .get_all(name)
+            .iter()
+            .any(|value| value.as_bytes() != expected.as_bytes())
+        {
+            return Err(storage("verification", "digest header mismatch"));
+        }
     }
+    Ok(())
 }
 
 #[async_trait]
@@ -239,9 +244,10 @@ impl BlobBackend for IotaDbBlobBackend {
             .timeout(SHORT_REQUEST)
             .send()
             .await
-            .map_err(|e| storage("HEAD", e))?;
+            .map_err(|_| SummError::BlobUnavailable)?;
         match resp.status().as_u16() {
             200 => {
+                check_headers(&resp, hex_of(digest).as_deref().ok_or(SummError::NotFound)?)?;
                 let len = resp
                     .headers()
                     .get("content-length")
@@ -252,19 +258,20 @@ impl BlobBackend for IotaDbBlobBackend {
             }
             // the status decides first: the face's HEAD 404 carries a Content-Length that is not the size of anything
             404 => Ok(None),
-            _ => Err(storage("HEAD", describe("HEAD", resp).await)),
+            _ => Err(face_error("HEAD", resp.status())),
         }
     }
 
     async fn open_blob(&self, digest: &Digest) -> Result<Blob> {
         let size = self.stat(digest).await?.ok_or(SummError::NotFound)?;
-        let name = blob_name(digest).ok_or(SummError::NotFound)?;
-        Ok(Blob::from_source(Arc::new(RemoteBlob {
-            client: self.client.clone(),
-            url: self.url(&name),
-            auth: self.auth(),
-            size,
-        })))
+        let root = self.staging.root().to_owned();
+        let file = tokio::task::spawn_blocking(move || tempfile::tempfile_in(root))
+            .await
+            .map_err(|e| storage("starting snapshot", e))?
+            .map_err(|e| storage("creating snapshot", e))?;
+        let mut snapshot = tokio::fs::File::from_std(file);
+        self.verify_get(digest, size, &mut snapshot).await?;
+        Ok(Blob::from_snapshot(snapshot.into_std().await, size))
     }
 
     async fn delete_blob(&self, digest: &Digest) -> Result<bool> {
@@ -278,11 +285,11 @@ impl BlobBackend for IotaDbBlobBackend {
             .timeout(SHORT_REQUEST)
             .send()
             .await
-            .map_err(|e| storage("DELETE", e))?;
+            .map_err(|_| SummError::BlobUnavailable)?;
         match resp.status().as_u16() {
             204 => Ok(true),
             404 => Ok(false),
-            _ => Err(storage("DELETE", describe("DELETE", resp).await)),
+            _ => Err(face_error("DELETE", resp.status())),
         }
     }
 
@@ -311,13 +318,16 @@ impl BlobBackend for IotaDbBlobBackend {
                 "this blob backend stores sha256 blobs only".to_owned(),
             ));
         };
-        let name = blob_name(expected).expect("sha256");
-        // verified here first: a wrong digest never leaves the machine (and the staged file is dropped by the seal)
+        let name = format!("oci/blobs/sha256-{hex}");
+        // A wrong client digest never leaves the machine.
         let sealed = self.staging.seal_upload(upload, expected).await?;
         let size = sealed.size();
-        // The staged file is removed only once the face has acknowledged the blob. On any failure it stays, so the session survives exactly as it does
-        // for a digest mismatch and the client (or the next attempt) can finish it again without sending the bytes twice.
         self.put(&name, &hex, sealed.path(), size).await?;
+        if self.stat(expected).await? != Some(size) {
+            return Err(storage("post-PUT HEAD", "missing blob or length mismatch"));
+        }
+        self.verify_get(expected, size, &mut tokio::io::sink())
+            .await?;
         sealed.discard().await?;
         Ok(size)
     }
@@ -359,114 +369,63 @@ impl IotaDbBlobBackend {
             .body(reqwest::Body::wrap_stream(stream))
             .send()
             .await
-            .map_err(|e| storage("PUT", e))?;
+            .map_err(|_| SummError::BlobUnavailable)?;
         match resp.status().as_u16() {
-            201 => Ok(()),
+            201 => check_headers(&resp, hex),
             // the staged bytes were verified against this digest a moment ago, so a refusal here is the face's or the disk's fault, not the client's
-            _ => Err(storage("PUT", describe("PUT", resp).await)),
+            _ => Err(face_error("PUT", resp.status())),
         }
     }
-}
 
-/// A blob read from the face with ranged GETs, as the body is consumed.
-struct RemoteBlob {
-    client: reqwest::Client,
-    url: String,
-    auth: String,
-    size: u64,
-}
-
-impl BlobSource for RemoteBlob {
-    fn size(&self) -> u64 {
-        self.size
+    /// Verify the bytes themselves, including the empty object. A successful HEAD is only metadata.
+    async fn verify_get(
+        &self,
+        digest: &Digest,
+        size: u64,
+        out: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<()> {
+        let name = blob_name(digest).ok_or(SummError::NotFound)?;
+        let resp = self
+            .client
+            .get(self.url(&name))
+            .header("authorization", self.auth())
+            .send()
+            .await
+            .map_err(|_| SummError::BlobUnavailable)?;
+        if resp.status() != reqwest::StatusCode::OK {
+            return Err(face_error("GET", resp.status()));
+        }
+        check_headers(&resp, hex_of(digest).as_deref().ok_or(SummError::NotFound)?)?;
+        Self::verify_body(resp.bytes_stream(), digest, size, out).await
     }
 
-    fn read(&self, start: u64, len: u64) -> ByteStream {
-        if len == 0 {
-            return Box::pin(futures_util::stream::empty());
+    async fn verify_body(
+        mut stream: impl Stream<Item = std::result::Result<Bytes, reqwest::Error>> + Unpin,
+        digest: &Digest,
+        size: u64,
+        out: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<()> {
+        let mut remaining = size;
+        let mut hash = Sha256::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| storage("GET", "incomplete body"))?;
+            remaining = remaining
+                .checked_sub(chunk.len() as u64)
+                .ok_or_else(|| storage("GET", "body too long"))?;
+            hash.update(&chunk);
+            out.write_all(&chunk)
+                .await
+                .map_err(|e| storage("writing snapshot", e))?;
         }
-        let (client, url, auth, size) = (
-            self.client.clone(),
-            self.url.clone(),
-            self.auth.clone(),
-            self.size,
-        );
-        let whole = start == 0 && len == size;
-        let first = futures_util::stream::once(async move {
-            let mut request = client.get(url).header("authorization", auth);
-            if !whole {
-                request = request.header("range", format!("bytes={start}-{}", start + len - 1));
-            }
-            let resp = request.send().await.map_err(std::io::Error::other)?;
-            let status = resp.status().as_u16();
-            let ok = if whole {
-                status == 200 || status == 206
-            } else {
-                status == 206
-            };
-            if !ok {
-                let shown = describe("GET", resp).await;
-                return Err(std::io::Error::other(format!(
-                    "iotadb blob face: GET answered {shown}"
-                )));
-            }
-            Ok(resp.bytes_stream().map_err(std::io::Error::other))
-        });
-        Box::pin(Exact {
-            inner: Box::pin(first.try_flatten()),
-            expect: len,
-            seen: 0,
-            done: false,
-        })
-    }
-}
-
-/// Passes chunks through and turns a body that ends short, or runs long, into an error: a short body is never wrong bytes.
-struct Exact {
-    inner: ByteStream,
-    expect: u64,
-    seen: u64,
-    done: bool,
-}
-
-impl Stream for Exact {
-    type Item = std::io::Result<Bytes>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.done {
-            return Poll::Ready(None);
+        if remaining != 0 {
+            return Err(storage("GET", "body too short"));
         }
-        match self.inner.poll_next_unpin(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Some(Ok(chunk))) => {
-                self.seen += chunk.len() as u64;
-                if self.seen > self.expect {
-                    self.done = true;
-                    return Poll::Ready(Some(Err(std::io::Error::other(
-                        "iotadb blob face: the body is longer than the range",
-                    ))));
-                }
-                Poll::Ready(Some(Ok(chunk)))
-            }
-            Poll::Ready(Some(Err(e))) => {
-                self.done = true;
-                Poll::Ready(Some(Err(e)))
-            }
-            Poll::Ready(None) => {
-                self.done = true;
-                if self.seen == self.expect {
-                    Poll::Ready(None)
-                } else {
-                    Poll::Ready(Some(Err(std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        format!(
-                            "iotadb blob face: the body ended after {} of {} bytes",
-                            self.seen, self.expect
-                        ),
-                    ))))
-                }
-            }
+        if Digest::Sha256(hash.finalize().into()) != *digest {
+            return Err(storage("GET", "digest mismatch"));
         }
+        out.flush()
+            .await
+            .map_err(|e| storage("flushing snapshot", e))
     }
 }
 
@@ -501,42 +460,27 @@ mod tests {
             assert!(check_url(bad).is_err(), "{bad}");
         }
     }
-
     #[tokio::test]
     async fn a_body_that_ends_short_or_runs_long_is_an_error_never_wrong_bytes() {
-        let chunks = |parts: Vec<&'static [u8]>| -> ByteStream {
-            Box::pin(futures_util::stream::iter(
-                parts.into_iter().map(|p| Ok(Bytes::from_static(p))),
-            ))
-        };
-        let collect = |s: Exact| async move { s.collect::<Vec<_>>().await };
-        let ok = collect(Exact {
-            inner: chunks(vec![b"abc", b"de"]),
-            expect: 5,
-            seen: 0,
-            done: false,
-        })
-        .await;
-        assert!(ok.iter().all(std::result::Result::is_ok) && ok.len() == 2);
-        let short = collect(Exact {
-            inner: chunks(vec![b"abc"]),
-            expect: 5,
-            seen: 0,
-            done: false,
-        })
-        .await;
-        assert_eq!(short.len(), 2);
-        assert_eq!(
-            short[1].as_ref().unwrap_err().kind(),
-            std::io::ErrorKind::UnexpectedEof
-        );
-        let long = collect(Exact {
-            inner: chunks(vec![b"abc", b"defg"]),
-            expect: 5,
-            seen: 0,
-            done: false,
-        })
-        .await;
-        assert!(long.last().unwrap().is_err());
+        let digest = Digest::Sha256(Sha256::digest(b"abcde").into());
+        for (last, reason) in [
+            ("de", None),
+            ("", Some("body too short")),
+            ("defg", Some("body too long")),
+        ] {
+            let chunks = futures_util::stream::iter([
+                Ok(Bytes::from_static(b"abc")),
+                Ok(Bytes::from_static(last.as_bytes())),
+            ]);
+            let mut output = Vec::new();
+            let result = IotaDbBlobBackend::verify_body(chunks, &digest, 5, &mut output).await;
+            if let Some(reason) = reason {
+                assert!(result.unwrap_err().to_string().contains(reason));
+                assert_eq!(output, b"abc");
+            } else {
+                result.unwrap();
+                assert_eq!(output, b"abcde");
+            }
+        }
     }
 }
