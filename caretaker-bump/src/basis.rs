@@ -224,10 +224,6 @@ third_party = { git = "https://github.com/someone-else/their-lib", rev = "abc123
         tmp
     }
 
-    fn offenders_of(tmp: &tempfile::TempDir) -> Vec<Offender> {
-        unreleased_basis(tmp.path()).expect("the manifests read")
-    }
-
     /// The plan path runs this first; the refusal must name the manifest, the line and the fix.
     #[test]
     fn plan_refuses_a_rev_pinned_first_party_basis_naming_each_manifest_line() {
