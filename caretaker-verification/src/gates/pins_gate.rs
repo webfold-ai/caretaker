@@ -18,7 +18,7 @@ use tracing::instrument;
 
 use caretaker_cargo::runner::CargoRunner;
 use caretaker_datasource::gitref::GitRefDatasource;
-use caretaker_datasource::pins::{self, PinAudit, Policy, Verdict};
+use caretaker_datasource::pins::{self, PinAudit, Policy, RefKind, Verdict};
 use caretaker_domain::{
     evaluation::EvaluationSubject,
     evidence::{Evidence, EvidenceKind, EvidenceStatus},
