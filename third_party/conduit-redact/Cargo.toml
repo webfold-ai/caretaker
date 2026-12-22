@@ -19,7 +19,7 @@ serde_json = "1"
 # deterministic passes are used - `default-features = false` keeps the GLiNER
 # NER model (ONNX, gline-rs) out of this crate's graph. The same rev and
 # feature set iotadb already resolves, so one pii-core serves the graph.
-pii-core = { git = "https://github.com/webfold-ai/terredactal", rev = "b9ec6403f0b2a8a18a170f82af8bee12bfb35b55", package = "pii-core", default-features = false }
+pii-core = { git = "https://github.com/webfold-ai/terredactal", tag = "v0.1.2", package = "pii-core", default-features = false }
 
 [dev-dependencies]
 # The KSUID control builds its ids the way the LangWatch fork does: a timestamp,
