@@ -18,7 +18,7 @@ A `rev` is the form that neither floats nor moves, so it is the one to reach for
 | pin | when | what moves it |
 |---|---|---|
 | `tag = "vX.Y.Z"` | the repository releases | `caretaker-pins`, to the newest stable semver tag in the same namespace; a stable pin is never downgraded |
-| `branch = "main"` | it does not release yet | nothing, by default — it floats, and `Cargo.lock` holds the commit, so `--locked` builds are reproducible. `caretaker-pins` reports it `Floating`, and the Pins gate fails only on `Stale`, `Unreachable` or a duplicate source. **With `--prefer-tags`** it is promoted to the newest stable tag that names the *same commit*, which is how a fleet leaves branch pins behind once releases start landing |
+| `branch = "main"` | a dependency **outside the first-party orgs** does not release yet | nothing, by default — it floats, and `Cargo.lock` holds the commit, so `--locked` builds are reproducible. `caretaker-pins` reports it `Floating`. **With `--prefer-tags`** it is promoted to the newest stable tag that names the *same commit*, which is how a fleet leaves branch pins behind once releases start landing. A **first-party** dependency may not be pinned by a branch at all — see [the first-party basis](#the-first-party-basis-item-772) below |
 | `rev = "<sha>"` | a deliberate, temporary exception, with the reason beside it | a person, or a fleet pass. **With `--prefer-tags`** it is promoted to the release tag at its tip, or to `branch = "<default>"` when no release is there — so `--prefer-tags` is how a fleet leaves `rev` pins behind |
 
 Measured, 2026-11-25: ten of twelve fleet crates had never been tagged, every consumer held a
@@ -29,6 +29,28 @@ tag nor `branch = "main"` would have needed any of them.
 A change of pin kind is made across the fleet in one pass, never one repository at a time: a `rev`
 source and a `branch` source of the same repository are two sources to Cargo, which compiles the crate
 twice (see “One copy of every git source” below).
+
+## The first-party basis (item 772)
+
+An organization decides what a pin may say (`caretaker-datasource/src/pins.rs`, module `orgs`):
+
+- **first-party** — `github.com/webfold-ai/*` and `github.com/Tasmanian-Cloud/*`: the fleet's own code.
+  A first-party dependency is releasable only when pinned by `tag`. Pinned by `rev` or `branch`, it is
+  `Verdict::UnreleasedBasis` — including a `rev` at the remote tip (previously `Current`, which is how a
+  tag came to be cut on a rev-pinned main) and a live branch (previously `Floating`). One exception
+  keeps the fixer working: a `Stale` that already names a release tag stands, because adopting that
+  release **is** the fix (`--prefer-tags`).
+- **retired** — `github.com/Ptyktos/*`, the archived pre-webfold basis the 2026-12 tag ladder migrated
+  off: `Verdict::RetiredOrg` whatever the ref, even under `--exclude`, and the remote is never contacted.
+- **other** — every third-party pin keeps the policy it always had; a `rev` there is still allowed.
+
+`caretaker-pins check` exits `8` when either basis verdict is present (before the stale/unreachable/
+duplicate codes, because a tree with a broken basis is not releasable whatever else is wrong), and each
+row prints its fix: the release at the dependency's tip to adopt via `caretaker-pins apply --prefer-tags
+--update-lock`, or "release this repository first" when the tip has none. The Pins gate fails on both
+verdicts. `caretakers-bump plan` and `apply` refuse the release naming every offending manifest line and
+the fix, with no override flag (the owner's order, 2026-12-22). `scripts/audit-fleet-basis.sh` measures
+the whole fleet read-only over the GitHub API.
 
 ## `caretaker-pins`
 
