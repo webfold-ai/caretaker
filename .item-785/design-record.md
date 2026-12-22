@@ -185,13 +185,19 @@ the pre-release stack, and Tasmanian-Cloud/rustpatcher's `main` is byte-identica
    carries. The lock therefore holds rustpatcher 0.2.1 on the iroh 0.92 line of the same pre-release
    stack; the boundary is identical.
 
-**Cargo-deny picture.** `cargo deny check advisories` is red on main itself, inherited: git2 0.21
-(RUSTSEC-2026-0706, unsound, via caretaker-bump), rsa 0.9.10 (RUSTSEC-2023-0071, Marvin) and
-rustls-pemfile 2.2.0 (RUSTSEC-2025-0134, unmaintained). This lane adds exactly ONE new advisory —
-curve25519-dalek (RUSTSEC-2026-0620, AVX-512 backend) — through the test-only ed25519-dalek 2.x dev
-dependency (4.1.3, the signature-law double) and the unbuildable optional rustpatcher tree
-(5.0.0-pre.1); no shipped binary compiles either. It is ignored in `deny.toml` with that reasoning,
-per the house pattern, so this PR's deny verdict is exactly main's.
+**Cargo-deny and cargo-audit picture.** `cargo deny check advisories` is red on main itself, inherited:
+git2 0.21 (RUSTSEC-2026-0706, unsound, via caretaker-bump), rsa 0.9.10 (RUSTSEC-2023-0071, Marvin) and
+rustls-pemfile 2.2.0 (RUSTSEC-2025-0134, unmaintained). The optional rustpatcher tree adds no NEW
+advisory that any shipped binary could reach — its crates are never compiled while the feature is off
+and the tree cannot compile anyway — but the lock carries them, so both scanners see them: deny flags
+the curve25519-dalek AVX-512 advisory (RUSTSEC-2026-0620) plus crypto-bigint 0.5.5 and seventeen
+hickory-proto 0.25.2 DNS/DNSSEC advisories (no fix inside the parents' reqs — hickory's fixes are
+0.26.0-beta, crypto-bigint's is 0.7.6), and cargo audit adds unmaintained/unsound warnings for
+atomic-polyfill, instant, paste, lru 0.13/0.16.4 and heapless 0.7.17 on top. All are ignored in
+`deny.toml` and `.cargo/audit.toml` with that reasoning and a shared removal condition, per the house
+pattern (the freighter lift did the same); the licences the locked-but-uncompiled wasm-side deps bring
+(Unlicense ×3, MPL-2.0 ×1) are added to the allow list with the same note. This PR's scanner verdicts
+are exactly main's.
 
 **What this means for the slice.** The feature's default-off state is complete, compiling and
 behaviour-tested; the version law is complete, compiling and tested in the default build (real

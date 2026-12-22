@@ -28,6 +28,31 @@ ignore = [
     # AVX-512 backend is never built. Removal: rustpatcher on the stable dalek stack, at which
     # point the dev double re-pins with it.
     "RUSTSEC-2026-0620", # curve25519-dalek (self-update lane: test-only dev dep + unbuildable optional tree)
+    # Added 2026-12-22 with the self-update lane (Orca item 785): the rustpatcher 0.2 optional tree
+    # (iroh 0.92 + distributed-topic-tracker 0.2.8) carries hickory-proto 0.25.2 (the DHT's DNS
+    # discovery) and crypto-bigint 0.5.5. These 18 advisories have no fix inside the parents' reqs
+    # (hickory's fixes are 0.26.0-beta; crypto-bigint's fix is 0.7.6), and the whole tree is
+    # UNBUILDABLE today — see .item-785/design-record.md, "Resolution boundary" — so no default
+    # build compiles any of it. Removal: rustpatcher on the stable dalek stack (the req bump in
+    # caretakerctl), at which point hickory/crypto-bigint re-resolve with it.
+    "RUSTSEC-2026-0387", # crypto-bigint 0.5.5 (uncompiled optional rustpatcher tree)
+    "RUSTSEC-2026-0118", # hickory-proto 0.25.2 (uncompiled optional rustpatcher tree)
+    "RUSTSEC-2026-0119", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0487", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0489", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0490", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0491", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0504", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0505", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0511", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0512", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0514", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0530", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0531", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0532", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0549", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0550", # hickory-proto 0.25.2
+    "RUSTSEC-2026-0551", # hickory-proto 0.25.2
 ]
 
 [licenses]
@@ -44,6 +69,13 @@ allow = [
     "Zlib",
     "CDLA-Permissive-2.0",
     "CC0-1.0",
+    # Added 2026-12-22 with the self-update lane (Orca item 785): the locked-but-uncompiled
+    # wasm-side transport deps of the iroh 0.92 tree (async_io_stream, pharos, ws_stream_wasm) are
+    # Unlicense; attohttpc (netwatch's HTTP probe) is MPL-2.0, file-level copyleft. None is
+    # compiled into a shipped binary while the rustpatcher feature is off. Removal: rustpatcher on
+    # the stable dalek stack, or these crates drop out of the resolution.
+    "Unlicense",
+    "MPL-2.0",
 ]
 confidence-threshold = 0.8
 # No exceptions. (`indymilter`, GPL-3.0-or-later, used to come in through `talon`'s milter adapter,
