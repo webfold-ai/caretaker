@@ -35,8 +35,10 @@
 //! SUMM_STRESS_SECS=60 SUMM_STRESS_WIDTH=16 cargo test --test concurrency -- --nocapture
 //! ```
 //!
-//! `SUMM_STRESS_SECS` is the per-scenario budget in seconds (default 0.5),
-//! `SUMM_STRESS_WIDTH` the number of concurrent readers (default 6), and
+//! `SUMM_STRESS_SECS` is the per-scenario budget in seconds (default 0.5).
+//! S1–S5 keep racing past that budget if needed to observe two rounds.
+//! A separate timeout bounds the entire scenario, including setup and joins.
+//! `SUMM_STRESS_WIDTH` sets the number of concurrent readers (default 6), and
 //! `SUMM_STRESS_SEED` seeds the jitter that decides interleavings (default
 //! fixed, so an ordinary run is reproducible). `--nocapture` is worth having:
 //! several tests print what they observed as well as what they assert, because
@@ -64,6 +66,7 @@ use summ_server::config::{PurgeConfig, ServerConfig};
 use summ_server::counters::PullCounters;
 use summ_server::{router, AppState};
 use tempfile::TempDir;
+use tokio::sync::Barrier;
 use tower::ServiceExt;
 
 // ------------------------------------------------------------------ knobs --
@@ -117,6 +120,66 @@ impl Rng {
             1 => tokio::time::sleep(Duration::from_micros(self.next() % 200)).await,
             _ => {}
         }
+    }
+}
+
+/// Bound even a barrier or an operation that never completes. The ordinary
+/// observation budget is independent of this allowance for slow storage.
+async fn bounded(scenario: impl std::future::Future<Output = ()>) {
+    tokio::time::timeout(budget() + Duration::from_secs(30), scenario)
+        .await
+        .expect("concurrency scenario stalled before completing its checks");
+}
+
+/// One writer and a stream of readers (S1, S2, S4). Keep the readers running
+/// through the last write, even when the first write outlasts the budget.
+struct ReaderRace {
+    ready: Barrier,
+    reads: AtomicU64,
+    done: AtomicBool,
+}
+
+impl ReaderRace {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            ready: Barrier::new(width() + 1),
+            reads: AtomicU64::new(0),
+            done: AtomicBool::new(false),
+        })
+    }
+
+    async fn writer(&self) -> Writer<'_> {
+        self.ready.wait().await;
+        Writer {
+            race: self,
+            until: Instant::now() + budget(),
+            reads: self.reads.load(Ordering::Relaxed),
+            observed: 0,
+        }
+    }
+}
+
+struct Writer<'a> {
+    race: &'a ReaderRace,
+    until: Instant,
+    reads: u64,
+    observed: u64,
+}
+
+impl Writer<'_> {
+    /// Count only rounds in which a reader completed a request. A 404 while
+    /// racing an upload or deletion is also an observation.
+    fn finish_round(&mut self) -> bool {
+        let reads = self.race.reads.load(Ordering::Relaxed);
+        if reads != self.reads {
+            self.observed += 1;
+            self.reads = reads;
+        }
+        if self.observed >= 2 && Instant::now() >= self.until {
+            self.race.done.store(true, Ordering::Relaxed);
+            return true;
+        }
+        false
     }
 }
 
@@ -397,6 +460,10 @@ fn report(name: &str, findings: Findings) {
 /// finds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_tag_repoint_is_never_seen_out_of_order() {
+    bounded(tag_repoint()).await;
+}
+
+async fn tag_repoint() {
     let dir = TempDir::new().expect("tempdir");
     let h = Harness::open(dir.path());
 
@@ -420,19 +487,20 @@ async fn a_tag_repoint_is_never_seen_out_of_order() {
         StatusCode::CREATED
     );
 
-    let deadline = Deadline::new();
+    let race = ReaderRace::new();
     let mut tasks = Vec::new();
 
     for reader in 0..width() {
         let h = h.clone();
         let rounds = rounds.clone();
-        let deadline = deadline.clone();
+        let race = race.clone();
         let mut rng = Rng(seed() ^ reader as u64);
         tasks.push(tokio::spawn(async move {
             let mut findings = Findings::new();
             let mut pulls = 0u64;
             let mut seen = 0u64;
-            while deadline.live() {
+            race.ready.wait().await;
+            while !race.done.load(Ordering::Relaxed) {
                 rng.jitter().await;
                 // Alternate the two lookup paths so a divergence between them
                 // shows up in one reader's own ordering.
@@ -442,6 +510,7 @@ async fn a_tag_repoint_is_never_seen_out_of_order() {
                 } else {
                     h.get("/v2/race/repoint/manifests/live").await
                 };
+                race.reads.fetch_add(1, Ordering::Relaxed);
                 pulls += 1;
 
                 if reply.status != StatusCode::OK {
@@ -505,11 +574,12 @@ async fn a_tag_repoint_is_never_seen_out_of_order() {
     let writer = {
         let h = h.clone();
         let rounds = rounds.clone();
-        let deadline = deadline.clone();
+        let race = race.clone();
         let mut rng = Rng(seed() ^ 0xA5A5);
         tokio::spawn(async move {
             let mut round = 0u64;
-            while deadline.live() {
+            let mut writer = race.writer().await;
+            loop {
                 round += 1;
                 let body = stamped(round);
                 rounds.lock().unwrap().insert(sha256_hex(&body), round);
@@ -520,8 +590,10 @@ async fn a_tag_repoint_is_never_seen_out_of_order() {
                     "repointing the tag in round {round}"
                 );
                 rng.jitter().await;
+                if writer.finish_round() {
+                    break;
+                }
             }
-            deadline.halt();
             round
         })
     };
@@ -566,6 +638,10 @@ async fn a_tag_repoint_is_never_seen_out_of_order() {
 /// which is the direction the rule forbids.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_blob_is_never_visible_as_a_partial_body() {
+    bounded(blob_visibility()).await;
+}
+
+async fn blob_visibility() {
     let dir = TempDir::new().expect("tempdir");
     let h = Harness::open(dir.path());
     assert_eq!(
@@ -576,18 +652,19 @@ async fn a_blob_is_never_visible_as_a_partial_body() {
     // The blob the readers are chasing: announced before its upload opens, so
     // every reader is racing an upload rather than reading a settled store.
     let inflight: Arc<Mutex<Option<(String, usize)>>> = Arc::new(Mutex::new(None));
-    let deadline = Deadline::new();
+    let race = ReaderRace::new();
     let mut tasks = Vec::new();
 
     for reader in 0..width() {
         let h = h.clone();
         let inflight = inflight.clone();
-        let deadline = deadline.clone();
+        let race = race.clone();
         let mut rng = Rng(seed() ^ (0xB10B + reader as u64));
         tasks.push(tokio::spawn(async move {
             let mut findings = Findings::new();
             let mut hits = 0u64;
-            while deadline.live() {
+            race.ready.wait().await;
+            while !race.done.load(Ordering::Relaxed) {
                 rng.jitter().await;
                 let Some((digest, len)) = inflight.lock().unwrap().clone() else {
                     continue;
@@ -609,6 +686,7 @@ async fn a_blob_is_never_visible_as_a_partial_body() {
                     h.get(&uri).await
                 };
 
+                race.reads.fetch_add(1, Ordering::Relaxed);
                 match reply.status {
                     StatusCode::NOT_FOUND => {}
                     StatusCode::OK | StatusCode::PARTIAL_CONTENT => {
@@ -642,11 +720,12 @@ async fn a_blob_is_never_visible_as_a_partial_body() {
     let writer = {
         let h = h.clone();
         let inflight = inflight.clone();
-        let deadline = deadline.clone();
+        let race = race.clone();
         tokio::spawn(async move {
             let mut findings = Findings::new();
             let mut round = 0u64;
-            while deadline.live() {
+            let mut writer = race.writer().await;
+            loop {
                 round += 1;
                 // A layer big enough that the write is not instantaneous, and
                 // unique per round so each one is genuinely a fresh upload.
@@ -680,8 +759,10 @@ async fn a_blob_is_never_visible_as_a_partial_body() {
                         ));
                     }
                 }
+                if writer.finish_round() {
+                    break;
+                }
             }
-            deadline.halt();
             (findings, round)
         })
     };
@@ -724,6 +805,10 @@ async fn a_blob_is_never_visible_as_a_partial_body() {
 /// not something to fail a release on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_push_racing_a_blob_delete_never_corrupts_the_store() {
+    bounded(push_and_delete()).await;
+}
+
+async fn push_and_delete() {
     let dir = TempDir::new().expect("tempdir");
     let h = Harness::open(dir.path());
     assert_eq!(
@@ -755,7 +840,7 @@ async fn a_push_racing_a_blob_delete_never_corrupts_the_store() {
     };
     let spread = (probe.as_micros() as u64 * 2).max(50);
 
-    let deadline = Deadline::new();
+    let until = Instant::now() + budget();
     // The outcome classes, tallied rather than asserted. Which of them a run
     // lands in depends on where the delete fell relative to the push's plan and
     // its apply, so the tally is what says whether a run probed the window at
@@ -767,7 +852,7 @@ async fn a_push_racing_a_blob_delete_never_corrupts_the_store() {
     let mut rounds = 0u64;
     let mut rng = Rng(seed() ^ 0xDE1E);
 
-    while deadline.live() {
+    while rounds < 2 || Instant::now() < until {
         rounds += 1;
         let layer: Vec<u8> = format!("racy layer {rounds}").into_bytes();
         let digest = sha256_hex(&layer);
@@ -891,10 +976,14 @@ async fn a_push_racing_a_blob_delete_never_corrupts_the_store() {
 /// repository is gone, nothing may tell it otherwise.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn reads_racing_a_repository_delete_never_5xx() {
+    bounded(repository_delete()).await;
+}
+
+async fn repository_delete() {
     let dir = TempDir::new().expect("tempdir");
     let h = Harness::open(dir.path());
 
-    let deadline = Deadline::new();
+    let race = ReaderRace::new();
     let mut tasks = Vec::new();
 
     // Readers chase whichever generation the writer is on. A generation is a
@@ -905,13 +994,14 @@ async fn reads_racing_a_repository_delete_never_5xx() {
     for reader in 0..width() {
         let h = h.clone();
         let generation = generation.clone();
-        let deadline = deadline.clone();
+        let race = race.clone();
         let mut rng = Rng(seed() ^ (0x5EEB + reader as u64));
         tasks.push(tokio::spawn(async move {
             let mut findings = Findings::new();
             let mut vanished: Option<u64> = None;
             let mut reads = 0u64;
-            while deadline.live() {
+            race.ready.wait().await;
+            while !race.done.load(Ordering::Relaxed) {
                 rng.jitter().await;
                 let gen = generation.load(Ordering::Relaxed);
                 if gen == 0 {
@@ -924,6 +1014,7 @@ async fn reads_racing_a_repository_delete_never_5xx() {
                     _ => format!("/api/v1/manifests/{repo}@live"),
                 };
                 let reply = h.get(&uri).await;
+                race.reads.fetch_add(1, Ordering::Relaxed);
                 reads += 1;
 
                 if reply.status.is_server_error() {
@@ -957,11 +1048,12 @@ async fn reads_racing_a_repository_delete_never_5xx() {
     let writer = {
         let h = h.clone();
         let generation = generation.clone();
-        let deadline = deadline.clone();
+        let race = race.clone();
         tokio::spawn(async move {
             let mut findings = Findings::new();
             let mut gen = 0u64;
-            while deadline.live() {
+            let mut writer = race.writer().await;
+            loop {
                 gen += 1;
                 let repo = format!("race/gone{gen}");
                 assert_eq!(h.push_blob(&repo, CONFIG).await.status, StatusCode::CREATED);
@@ -985,8 +1077,10 @@ async fn reads_racing_a_repository_delete_never_5xx() {
                 if let Err(e) = h.backend.sweep_dead_repos().await {
                     findings.push(format!("generation {gen}: sweep failed: {e}"));
                 }
+                if writer.finish_round() {
+                    break;
+                }
             }
-            deadline.halt();
             (findings, gen)
         })
     };
@@ -1041,6 +1135,10 @@ async fn reads_racing_a_repository_delete_never_5xx() {
 /// exact, and a shortfall is a lost write.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn writers_racing_one_tag_leave_exactly_one_tag_edge() {
+    bounded(tag_contention()).await;
+}
+
+async fn tag_contention() {
     let dir = TempDir::new().expect("tempdir");
     let h = Harness::open(dir.path());
     assert_eq!(
@@ -1082,18 +1180,20 @@ async fn writers_racing_one_tag_leave_exactly_one_tag_edge() {
         "a sequential repoint retracts the `G` edge it displaced"
     );
 
-    let deadline = Deadline::new();
     let writers = width().max(2);
+    let ready = Arc::new(Barrier::new(writers));
     let mut tasks = Vec::new();
 
     for writer in 0..writers {
         let h = h.clone();
-        let deadline = deadline.clone();
+        let ready = ready.clone();
         let mut rng = Rng(seed() ^ (0xC0FF + writer as u64));
         tasks.push(tokio::spawn(async move {
             let mut pushed = Vec::new();
             let mut round = 0u64;
-            while deadline.live() {
+            ready.wait().await;
+            let until = Instant::now() + budget();
+            while round < 2 || Instant::now() < until {
                 round += 1;
                 // Unique across writers and rounds, so every push is its own
                 // digest and every history event its own key.
@@ -1107,17 +1207,10 @@ async fn writers_racing_one_tag_leave_exactly_one_tag_edge() {
         }));
     }
 
-    // The first writer to finish stops the rest, so the run ends at a point
-    // nobody is mid-push.
+    // Let every writer finish its own rounds before inspecting the settled tag.
     let mut all = Vec::new();
-    let mut first = true;
     for task in tasks {
-        let pushed = task.await.expect("a writer task");
-        if first {
-            deadline.halt();
-            first = false;
-        }
-        all.extend(pushed);
+        all.extend(task.await.expect("a writer task"));
     }
 
     let resolved = h.get("/v2/race/contend/manifests/live").await;
