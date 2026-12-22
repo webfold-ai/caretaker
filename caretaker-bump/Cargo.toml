@@ -19,8 +19,12 @@ path = "src/main.rs"
 
 [dependencies]
 caretaker-evidence = { path = "../caretaker-evidence" }
-# The ONE redaction function; release notes are an emission seam.
+# The one redaction function; release notes are an emission seam.
 caretaker-domain = { path = "../caretaker-domain" }
+# The publish seam signs its update manifest with the ML-DSA-87 anchor through
+# OpenBao transit - the item-654 path, no new credential.
+caretaker-harness-policy = { path = "../caretaker-harness-policy" }
+aws-lc-rs = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
@@ -37,6 +41,9 @@ git2 = { version = "0.21", default-features = false, features = ["vendored-libgi
 blake3 = "1.5"
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The carrier public half is printed in the encoding rustpatcher's embed wants
+# (z-base-32) as well as the manifest layer's hex.
+z32 = "1"
 
 [dev-dependencies]
 tempfile = "3"

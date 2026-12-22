@@ -80,6 +80,15 @@ pub async fn run_verb(args: SelfUpdateArgs) -> Result<()> {
                  CARETAKER_OWNER_UPDATE_PUBKEY on the release build (.item-785/design-record.md (d))"
             );
         }
+        // The owner's ruling (item 785 slice 2) puts the ML-DSA-87 anchor first and the Ed25519
+        // key in the carrier role. Both embedded public halves must be real before anything runs:
+        // a placeholder is a refusal, never a skipped check.
+        if let Err(refusal) = crate::selfupdate_manifest::embedded_anchor_public_key() {
+            bail!("self-update refused: {refusal}");
+        }
+        if let Err(refusal) = crate::selfupdate_manifest::embedded_carrier_public_key() {
+            bail!("self-update refused: {refusal}");
+        }
         let installed = Version::current()
             .context("self-update refused: the running binary carries no readable version")?;
         tracing::info!(%installed, "self-update: watching for a newer owner-signed release");

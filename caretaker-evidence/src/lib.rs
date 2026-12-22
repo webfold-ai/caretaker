@@ -386,6 +386,20 @@ impl Signer {
         signed
     }
 
+    /// Sign arbitrary bytes with the same ML-DSA-87 key, with no evidence envelope: the
+    /// update manifest (item 785 slice 2) is a document, not an event, and it is verified by
+    /// [`verify_bytes`] under the anchor's public half. The signature is the raw FIPS 204
+    /// signature bytes; a caller that records it hex-encodes it.
+    pub fn sign_bytes(&self, message: &[u8]) -> Result<Vec<u8>, EvidenceError> {
+        let mut sig = vec![0u8; aws_lc_rs::signature::ML_DSA_87_SIGNING.signature_len()];
+        let len = self
+            .key_pair
+            .sign(message, &mut sig)
+            .map_err(|_| EvidenceError::Internal("ml-dsa-87 signing failed".to_owned()))?;
+        sig.truncate(len);
+        Ok(sig)
+    }
+
     /// Verify a signed event against a raw ML-DSA-87 public key. Used by auditors
     /// and by `caretakerctl evidence verify`. A record whose key id names another
     /// algorithm is refused by name: an Ed25519 record never verifies as ML-DSA.
@@ -430,6 +444,23 @@ impl Signer {
     pub fn signing_key_id(&self) -> &str {
         &self.signing_key_id
     }
+}
+
+/// Verify arbitrary bytes under a raw ML-DSA-87 public key: the counterpart of
+/// [`Signer::sign_bytes`]. The key length is checked first (a truncated anchor is refused by
+/// name, never tried), then the FIPS 204 signature. There is no algorithm downgrade: this
+/// function only ever verifies ML-DSA-87.
+pub fn verify_bytes(public_key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), EvidenceError> {
+    let expected = aws_lc_rs::signature::ML_DSA_87_SIGNING.public_key_len();
+    if public_key.len() != expected {
+        return Err(EvidenceError::BadPublicKeyLength {
+            expected,
+            actual: public_key.len(),
+        });
+    }
+    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ML_DSA_87, public_key)
+        .verify(message, signature)
+        .map_err(|_| EvidenceError::SignatureMismatch)
 }
 
 /// Errors raised by the evidence crate. All errors are non-fatal;
@@ -1466,6 +1497,36 @@ mod tests {
         assert!(!signed.signing_key_id.is_empty(), "key id should be present");
         // Verify with the signer's public key.
         assert!(Signer::verify(&signed, &signer.public_key()).is_ok());
+    }
+
+    #[test]
+    fn raw_bytes_round_trip_under_the_same_key_and_refuse_tampering() {
+        let signer = Signer::from_seed_hex(&("00".repeat(31) + "07")).unwrap();
+        let message = b"caretaker update manifest: version 0.6.1, artifact sha256:...";
+        let signature = signer.sign_bytes(message).unwrap();
+        assert!(!signature.is_empty());
+        verify_bytes(&signer.public_key(), message, &signature).expect("the signer's own key verifies");
+
+        // A byte changed after signing is refused.
+        let mut tampered = message.to_vec();
+        tampered[0] ^= 1;
+        assert!(matches!(
+            verify_bytes(&signer.public_key(), &tampered, &signature),
+            Err(EvidenceError::SignatureMismatch)
+        ));
+        // Another key is refused.
+        let other = Signer::from_seed_hex(&("00".repeat(31) + "08")).unwrap();
+        assert!(matches!(
+            verify_bytes(&other.public_key(), message, &signature),
+            Err(EvidenceError::SignatureMismatch)
+        ));
+        // A signature of the wrong shape is refused, never panicking.
+        assert!(verify_bytes(&signer.public_key(), message, b"short").is_err());
+        // A truncated anchor is refused by name before any verification.
+        assert!(matches!(
+            verify_bytes(&signer.public_key()[..32], message, &signature),
+            Err(EvidenceError::BadPublicKeyLength { .. })
+        ));
     }
 
     #[test]

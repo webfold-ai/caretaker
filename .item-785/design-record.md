@@ -302,3 +302,109 @@ default-off behaviour tests run against the real binary), and `cargo deny check 
 exactly main's inherited red; delta zero after the reasoned ignore above). The feature-on check fails
 inside curve25519-dalek as proven above — it is not a gate this PR can pass, and the design record
 says so. Branch `yokoszn/rustpatcher-785`, DCO sign-off, PR against `main`.
+
+---
+
+# Item 785 slice 2 — the publish seam + the PQ signature layer
+
+Status: slice 2. The owner's ruling **`ml-DSA/kem pls`** (item 785, e20510) closes the key-law
+question in (d): **Ed25519 is not the owner's signing identity.** The release carries an
+ML-DSA-87 (FIPS 204) signed update manifest under the existing item-654 anchor; rustpatcher's
+Ed25519 signature stays inside the transport as a carrier-level integrity check under a key pair
+the publish seam owns. The updater verifies the ML-DSA manifest **first**, then the carrier
+signature, then the version law.
+
+## The manifest schema (`caretaker.update-manifest/v1`)
+
+Canonical JSON is `serde_json::to_vec` of this struct (field order as written, no whitespace); the
+anchor signs `b"caretaker-update-manifest-v1\0" || canonical`.
+
+```json
+{
+  "schema": "caretaker.update-manifest/v1",
+  "version": "0.6.1",
+  "platform": "linux-x86_64",
+  "artifact_sha256": "<64 hex>",
+  "bundle_sha256": "<64 hex>",
+  "anchor_key_id": "ml-dsa-87:<digest>",
+  "carrier_key_id": "ed25519:<8 hex>"
+}
+```
+
+The signed envelope on disk (`update-manifest.json`) is
+`{"schema": "caretaker.signed-update-manifest/v1", "manifest": {…}, "signature": "<ML-DSA-87 hex>"}`.
+The other artefacts are `update-bundle.bin` (the carrier container: magic `CTUB1\n`, a u32-LE
+descriptor length, the descriptor JSON naming version/platform/artifact digest/delta base digest,
+then the artifact bytes) and `update-carrier.sig` (Ed25519 over
+`b"caretaker-update-bundle-v1\0" || bundle`, hex).
+
+The rustpatcher patch encoding is the transport's own and is upstream-blocked here (the
+"Resolution boundary" above). The container is the carrier payload the manifest and the carrier
+signature bind; when the patch builder compiles in this workspace it replaces the bundle's
+artifact member, not the manifest layer.
+
+## The keys
+
+* **The owner's identity: ML-DSA-87, the item-654 anchor.** No new owner key is created for the
+  manifest. The publish seam signs through the same OpenBao transit key and the same policy path
+  the harness-policy records use (`CARETAKER_POLICY_SIGNING_KEY`, `OPENBAO_TOKEN_FILE` /
+  `OPENBAO_TOKEN`): no second credential. The updater embeds the anchor's **public** half as
+  `CARETAKER_UPDATE_ANCHOR_PUBKEY` (hex, 2,592 bytes). OpenBao unreachable ⇒ the seam refuses;
+  there is no unsigned-manifest fallback.
+* **The carrier: Ed25519, seam-owned, never the owner's identity.** Its public half is embedded as
+  `CARETAKER_CARRIER_UPDATE_PUBKEY` (hex); the same key pair's z-base-32 encoding is what
+  rustpatcher's `#[public_key]` embed takes. The private half lives only in an owner-only slot
+  (mode 0400, symlinks refused, checked before the bytes are read).
+
+## The owner's one command (his own session; the pack's keygen text)
+
+The ML-DSA anchor already exists from item 654 (`caretakerctl policy keygen --transit …`); there
+is **no new owner key for the manifest**. The only new key is the carrier's, generated once:
+
+```sh
+# in your own session, on your own machine:
+caretakers-bump carrier-keygen --key-file ~/.config/caretaker/update-carrier.key
+# prints the public half (hex and z-base-32) and the key id; the private half never leaves the slot
+
+# on the release build, embed the PUBLIC halves:
+CARETAKER_UPDATE_ANCHOR_PUBKEY=<item-654 anchor public key, hex> \
+CARETAKER_CARRIER_UPDATE_PUBKEY=<carrier public key, hex> \
+CARETAKER_OWNER_UPDATE_PUBKEY=<carrier public key, z-base-32> \
+cargo build --release --features self-update
+```
+
+## The order (the updater)
+
+`caretakerctl self-update` (feature `self-update`, default off) refuses while any embedded key is a
+placeholder, then, per candidate: (1) the ML-DSA manifest under the anchor, (2) the carrier
+signature over the bundle, (3) the version law (guard dissent, then installed ordering), (4) the
+write. `caretakerctl/src/selfupdate_manifest.rs` holds the layer; the manifest and carrier
+verifiers are `caretaker_bump::publish_seam`'s, the same code the publish side reads its own
+artefacts back with.
+
+## The publish seam
+
+`caretakers-bump apply --publish-seam` (default off) checks its prerequisites **before** cutting
+the release (artifact readable, carrier slot owner-only, anchor reachable), and after apply:
+builds the bundle, writes the manifest, has the anchor sign it, has the carrier sign the bundle,
+re-verifies the artefacts with the updater's verifier, and writes the three files under
+`<repo>/target/caretaker-update-evidence/v<version>/` (or `--update-evidence-dir`). A failure
+leaves an unsigned release that cannot be published, the `image-tag` recovery shape.
+
+## Tests
+
+Publish seam (`caretaker-bump`, default build, real ML-DSA-87 and Ed25519 keys generated in-test):
+the manifest schema round-trips; the bundle round-trips and is deterministic; the published
+manifest verifies under the anchor and carrier; a tampered artifact digest fails; an unsigned
+manifest is refused; the carrier signature verifies only against its own public key; a manifest
+naming another carrier is refused; the anchor signature is checked before the carrier; the seam
+refuses when the anchor is unreachable and writes nothing; a loose or symlinked carrier slot is
+refused; keygen writes once and never overwrites; the carrier placeholder is the identity point
+and is inert.
+
+Updater (`caretakerctl`, default build through `cfg(test)`): the manifest is verified before the
+version law; a tampered artifact digest fails; the carrier signature is checked before the law;
+a downgrade and guard dissent are the law's refusals after the manifest verifies; the bless path
+writes exactly once; a wrong carrier key is refused before the law; the compiled keys are
+placeholders until the build sets them; a manifest version component that does not fit is
+malformed.
