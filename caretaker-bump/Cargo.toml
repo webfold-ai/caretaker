@@ -18,6 +18,7 @@ name = "caretakers-bump"
 path = "src/main.rs"
 
 [dependencies]
+caretaker-datasource = { path = "../caretaker-datasource" }
 caretaker-evidence = { path = "../caretaker-evidence" }
 # The ONE redaction function; release notes are an emission seam.
 caretaker-domain = { path = "../caretaker-domain" }

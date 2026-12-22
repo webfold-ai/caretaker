@@ -14,6 +14,7 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 
 use caretaker_bump::apply::{apply, ApplyRequest, RegistryGuardOptions};
+use caretaker_bump::basis::refuse_unreleased_basis;
 use caretaker_bump::commit::ConventionalCommit;
 use caretaker_bump::crates::CrateReleaseOptions;
 use caretaker_bump::history::{git_log, latest_tag, release_range};
@@ -194,6 +195,9 @@ fn main() -> Result<()> {
             range,
             json,
         } => {
+            // The basis is judged before anything else: a release whose first-party dependencies
+            // are not on release tags is not a ladder rung (item 772), and no override exists.
+            refuse_unreleased_basis(&cli.repo)?;
             let from_version = match from_version {
                 Some(v) => Some(SemVer::parse(v.trim_start_matches('v'))?),
                 None => latest_tag(&cli.repo)?,
@@ -287,6 +291,10 @@ fn main() -> Result<()> {
                      with the release. To control where it is signed from, set --signing-key-file"
                 );
             }
+            // The basis is judged before anything is read or written (item 772): `apply` refuses
+            // again inside the library, so `caretakerctl bump` and the release workflow get the
+            // same refusal; no override exists.
+            refuse_unreleased_basis(&cli.repo)?;
             // The rules are checked before anything is read or written.
             let note = forced_bump_note(force.as_deref(), reason.as_deref())?;
             validate_unverified_allowance(allow_unverified_registry.as_deref())?;
