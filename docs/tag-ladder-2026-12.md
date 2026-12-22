@@ -1,9 +1,9 @@
-# The 2026-12 tag ladder (rounds 1-11)
+# The 2026-12 tag ladder (rounds 1-12)
 
 The rule in [git-pins.md](git-pins.md) - a repository that releases is consumed by `tag = "vX.Y.Z"`,
 never by a `rev` - was applied to the fleet's crates bottom-up in December 2026 (Orca item 426).
-Thirty-two releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 + 1 + 2 + 1 rows), with the two consumer
-re-pins round 6 made beside its second release. Rounds 1-6 were each cut with
+Forty-four releases are recorded below (5 + 5 + 7 + 6 + 1 + 2 + 1 + 1 + 1 + 2 + 1 + 12 rows), with the two consumer
+re-pins round 6 made beside its second release and the 772 chain's consumer re-pins in round 12. Rounds 1-6 were each cut with
 `caretakers-bump`: `plan` recorded, `apply --no-sign` (the owner's ruling: unsigned annotated tags
 until a signing key exists; the evidence key is generated per bump and not kept, so each receipt
 says it cannot be verified), gated in a fresh build container before the push (`cargo build
@@ -289,6 +289,42 @@ as 2fe8f5f at 06:15:37Z so v0.3.0 keeps pointing at a commit on main, and main h
 | repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
 |---|---|---|---|---|---|---|
 | webfold | 0.2.0 (tag v0.2.1 existed, never bumped) | **0.3.0** | v0.3.0 (017a459e -> 52d92f6a9bb66b8da94076a3e8cd1ed083992f9e; on main through PR #315's merge 2fe8f5f) | c79c3f48 (v0.2.1 derefs 7895b876, unmoved; v0.2.0, a lightweight tag, at 96ae0799, unmoved) | 52d92f6a `release(webfold): bump 0.2.0 → 0.3.0 [caretakers-bump]` | `plan` read 0.2.0 -> 0.3.0 (minor, 28 commits: the version from `Cargo.toml`, 0.2.0 at v0.2.1), the lane's PATCH expectation withdrawn on the tool's words, no force; `registry-unverified` on the five freighter targets, allowed through the tool's own recorded path (`--allow-unverified-registry`, the reason in the release body, the tag message and `evidence.jsonl`) and `crate publish deferred: no credential provider`; the tag is annotated and unsigned per the ladder's owner ruling; one alignment commit 1e2f16a2 travelling with the release; full gate at c79c3f48 5,250 / 29 / 31 over 136 binaries plus doc-tests 0 / 1 / 0 over 6 result lines, the four member suites round 6's counts exactly, no new failure class (e17852); a delta gate at 52d92f6a over the changed crates, scripted to refuse the push on any failure outside the full gate's set |
+
+## Round 12 - the 772 chain
+
+The 772 chain (Orca item 772) is the follow-up pass over the same fleet: eleven rungs released
+guardfold, relayfold, telos, biota, caretaker, autofold, modelfold, verdict, talon twice, worktrunk
+and apeiron, the consumers re-pinned each, and the gateway closed on one source per first-party
+crate. Each release was cut with `caretakers-bump` (`plan` recorded, `apply --no-sign` - the
+annotated tag unsigned per the ladder's owner ruling - and gated in a disposable container before
+the push). Every tag, deref, release commit and main sha below was re-read from the repositories
+with `git ls-remote` and the GitHub API on 2026-12-22; the gate figures are the rung reports', not
+re-run in this docs-only lane, and the re-read notes after the table name every figure that differs.
+
+| repo | before | after | tag (deref) | main before the release | release commit (the tag) | what moved |
+|---|---|---|---|---|---|---|
+| guardfold | 0.1.1 | **0.1.2** | v0.1.2 (e3bcf09c -> 8cda03e3 = `master`, the default branch) | fa38d30d `fix(deps): re-pin verdict-consult wirefold to v0.2.1` | 8cda03e3 `release(guardfold): bump 0.1.1 → 0.1.2 [caretakers-bump]` | `plan` read 0.1.1 -> 0.1.2 verbatim; the tag is annotated and unsigned; gate build rc 0 and test 39 / 0 / 0 in a disposable container destroyed after the run (the teardown route recorded); lock 159 packages, wirefold and apeiron one source each (1 -> 1) [split 8cda03e3]. The record's note that v0.1.1 had been tagged on a child of `master` is corrected by the re-read below. |
+| relayfold | 0.2.0 | **0.3.0** | v0.3.0 (6cedb81b -> 4066c1e1 = main) | b9a73711 (PR 26, one workspace version; PR 25 8ea8516f pinned by tag on the webfold v0.3.0 basis with the lock committed) | 4066c1e1 `release(relayfold): bump 0.2.0 → 0.3.0 [caretakers-bump]` | `plan` read the minor over 31 commits verbatim; gate 152 / 0 / 0 like-for-like against main's 152 / 0 / 0; the sole 0.3.0 CHANGELOG section is the tool's; v0.2.0, v0.1.1 and v0.1.0 unmoved [split 4066c1e1]. |
+| telos | 0.2.0 | **0.3.0** | v0.3.0 (5d44afab -> 5169bcfa) | c7924fde (PR 53: telos-policy pins apeiron, transport and wirefold by tag, the PSP header via `FromStr`, the PSP test, the leak fix) | 5169bcfa `release(telos-core): bump 0.2.0 → 0.3.0 [caretakers-bump]` | `plan` read the minor over 18 commits verbatim; gate 2,048 / 42 / 6 against main's 2,046 / 44 / 6 - no new failure; no registry target. The worktrunk rev pin (telos-harness, optional) was the named exception and telos PR 56 closed it [split 5169bcfa]. |
+| biota | 0.1.0 | **0.2.0** (first tag) | v0.2.0 (c81ad987 -> 9ad536f7) | 6df52f27 `docs(biota): retire the old name from the readme (#14)` | 9ad536f7 `release(biota-serve): bump 0.1.0 → 0.2.0 [caretakers-bump]` | `plan` read the minor over 81 commits verbatim, no force (the forced-initial path was not needed); gate build rc 0 (74 crates) and 287 / 0 / 2 over 33 suites; no registry target (`publish = false`); PR 15 (ruler by tag) merged after the release as main 741fb9aa. |
+| caretaker | 0.6.0 | **0.7.0** | v0.7.0 (54b1f2a9 -> 72c0a6f7) | a3877385 (PR 146: pii-core by tag) | 72c0a6f7 `release(caretaker): bump 0.6.0 → 0.7.0 [caretakers-bump]` | `plan` read the minor over 31 commits verbatim; gate 3,314 / 24 / 13 over 269 results - the 24 are all Docker-backed tests in a container with no Docker daemon, identical at main in the same container; the gate container was destroyed after the run (the teardown route recorded); no release targets, nothing published. Main has moved three commits since, to 22ff39b. |
+| autofold | 0.1.1 | **0.1.2** | v0.1.2 (a1742fc9 -> 7ddad68a = main) | d630b40a (PR 21: guardfold by tag) | 7ddad68a `release(autofold): bump 0.1.1 → 0.1.2 [caretakers-bump]` | the tag is the release commit and main; v0.1.1 (309bca5f) and v0.1.0 (ec3e30e2) unmoved. |
+| modelfold | 0.1.2 | **0.1.3** | v0.1.3 (bfbe1cfc -> 73221c1b = main) | 4348c84b (PR 56: guardfold by tag) | 73221c1b `release(modelfold): bump 0.1.2 → 0.1.3 [caretakers-bump]` | the tag is the release commit and main; v0.1.2 (dbdd12ce) and v0.1.1 (cf96ebf4) unmoved. |
+| verdict | 0.1.1 | **0.1.2** | v0.1.2 (185afda7 -> 1e6f54ce = main) | 79e31245 `fix(deps): autofold pinned by tag v0.1.2, guardfold v0.1.2 through it` | 1e6f54ce `release(verdict): bump 0.1.1 → 0.1.2 [caretakers-bump]` | the tag is the release commit and main; v0.1.1 (d7212ed0) unmoved. |
+| talon | 0.1.3 | **0.2.0** | v0.2.0 (aa23fcbd -> d1c12bca) | b8206fdb (PR 60: the mechanical clippy cleanup at main, no behaviour change) | d1c12bca `release(talon): bump 0.1.3 → 0.2.0 [caretakers-bump]` | preconditions PR 61 (README and action text) eb6c0931 and PR 62 (the explicit version) 9e3c7d58; main is now 42fe9c0f, the v0.2.1 release. |
+| talon | 0.2.0 | **0.2.1** | v0.2.1 (a1291426 -> 42fe9c0f = main) | 9e3c7d58 (PR 62) | 42fe9c0f `release(talon): bump 0.2.0 → 0.2.1 [caretakers-bump]` | a forced patch, because PR 61 was a `docs:` squash of a default fix; the forced-patch reason is recorded in the release. |
+| worktrunk | 0.83.0 | **1.0.0** | v1.0.0 (c3124d30 -> 6d509db7 = main) | dbd8a605 (PR 3: the declared MSRV corrected to 1.96, the suite proven identical under both toolchains) | 6d509db7 `release(worktrunk): bump 0.83.0 → 1.0.0 [caretakers-bump]` | the last previous tag was v0.9.5 (13ce6a5d); the version the tool bumped is the manifest's 0.83.0, not that tag's. |
+| apeiron | 0.4.2 | **0.5.0** | v0.5.0 (fd7b8d6d -> 5d25d4a8 = main) | adea8d81 (PR 147: the Q5_K pin fix) | 5d25d4a8 `release(apeiron): bump 0.4.2 → 0.5.0 [caretakers-bump]` | `plan` read the minor verbatim, no force (registry-unverified allowed, publish deferred); the proof `regen --check` passed under the 48G rig (peak 11.4 GiB, 0 OOM kills); the full-tree gate 1,654 / 21 / 172 over 122 binaries plus doc-tests - all 21 in the known no-`glslc` and no-Vulkan environment classes, no new failure class; every older tag unmoved. |
+| ai-gateway | first-party pins split across revision and tag sources | **one source id per first-party crate, by tag** | consumed (the gateway has no tag of its own) | PR 70 b6be2c64, then PR 71 36112e7f | PR 72 c44e07e9 = main | PRs 70, 71 and 72, each merged on an independent MERGE-READY: every git source is webfold-ai and tag-pinned (0 revision, 0 retired-org); lock 861 at the base d88f8c70 -> 851 (PR 70) -> 847 (PR 71) -> 846 (PR 72), so the record's 851 -> 846 and 847 -> 846 are both real at their scopes [split 36112e7f vs c2466fb, like-for-like on one split]. The record's 22 first-party crate names and the lock's 23 are named in the re-read below. |
+
+**Re-read on 2026-12-22 (this lane, from the repositories with `git ls-remote` and the GitHub API):**
+
+- Every tag and deref in the table matches. The older tags named in the rows are unmoved: guardfold v0.1.1 8388e4e1 and v0.1.0 9f23aeab; telos v0.2.0 5a8cc01a, v0.1.1 and v0.1.0 both da069f1e; apeiron v0.4.2 f7ae7ead, v0.4.1 f9969a86, v0.4.0 921ee002, v0.3.0 b1113637, v0.2.0 e98d525f.
+- guardfold's default branch is `master` (8cda03e3). `main` is 8388e4e1, v0.1.1's deref, two commits behind `master` - so v0.1.1 reads as an ancestor of master's tip, not a child of it.
+- Each "main before the release" is the release commit's parent, read from the GitHub API. Where the record names a consumer sha it is that parent: relayfold b9a73711 (PR 26), caretaker a3877385 (PR 146), autofold d630b40a (PR 21), modelfold 4348c84b (PR 56), verdict 79e31245, talon 9e3c7d58 (PR 62). talon 42fe9c0f is v0.2.1 and main; ai-gateway c44e07e9 is PR 72 and main.
+- telos 3ac0ca81 (PR 56) is main, two commits ahead of the v0.3.0 release: it pins telos-harness's optional worktrunk at tag v1.0.0, closing the named rev exception. biota 741fb9aa (PR 15, ruler by tag) is main, one commit after the v0.2.0 release (whose parent is 6df52f27).
+- apeiron's release was cut from main adea8d81 (PR 147); the release commit 5d25d4a8 is now main, so the record's "main adea8d81" is the pre-release main.
+- The gateway lock, re-read at four commits: 861 at d88f8c70, 851 at b6be2c64, 847 at 36112e7f, 846 at c44e07e9. At c44e07e9 every git source is webfold-ai and tag-pinned (23 packages, 0 revision, 0 retired-org); the record counts 22 first-party crate names and the lock lists 23, a difference that cannot be resolved from the lock alone.
 
 ## Refusals, verbatim
 
