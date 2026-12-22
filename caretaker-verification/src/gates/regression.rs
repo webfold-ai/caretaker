@@ -40,15 +40,17 @@ pub enum TestOutcome {
     Passed,
     Failed,
     Ignored,
+    Measured,
 }
 
 impl TestOutcome {
-    /// Failed beats ignored beats passed, so a duplicate key can only hide a pass, never a failure.
+    /// Keep the less favorable result when a duplicate makes the inventory inconsistent.
     fn severity(self) -> u8 {
         match self {
             Self::Passed => 0,
-            Self::Ignored => 1,
-            Self::Failed => 2,
+            Self::Measured => 1,
+            Self::Ignored => 2,
+            Self::Failed => 3,
         }
     }
 }
@@ -138,6 +140,44 @@ fn parse_totals(line: &str) -> Option<Totals> {
 
 const SLOW_TEST: &str = " has been running for over ";
 
+fn benchmark_number(number: &str) -> bool {
+    fn digits(text: &str) -> bool {
+        !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+    }
+
+    let integer = if let Some((whole, fraction)) = number.split_once('.') {
+        if !digits(fraction) {
+            return false;
+        }
+        whole
+    } else {
+        number
+    };
+    let Some((first, rest)) = integer.split_once(',') else {
+        return digits(integer);
+    };
+    digits(first)
+        && first.len() <= 3
+        && rest.split(',').all(|group| group.len() == 3 && digits(group))
+}
+
+fn complete_benchmark(result: &str) -> bool {
+    let Some((median, tail)) = result.trim_start().split_once(" ns/iter (+/- ") else {
+        return false;
+    };
+    let Some((deviation, throughput)) = tail.split_once(')') else {
+        return false;
+    };
+    benchmark_number(median)
+        && benchmark_number(deviation)
+        && (throughput.is_empty()
+            || throughput
+                .strip_prefix(" = ")
+                .and_then(|value| value.strip_suffix(" MB/s"))
+                .and_then(decimal)
+                .is_some())
+}
+
 struct Target<'a> {
     context: String,
     announced: Option<usize>,
@@ -177,9 +217,12 @@ impl<'a> Target<'a> {
                 self.rows.ignored += 1;
                 TestOutcome::Ignored
             }
-            s if s.starts_with("bench: ") => {
+            s if s.starts_with("bench:") => {
+                if !s.strip_prefix("bench: ").is_some_and(complete_benchmark) {
+                    return Err("incomplete benchmark measurement");
+                }
                 self.rows.measured += 1;
-                TestOutcome::Passed
+                TestOutcome::Measured
             }
             _ => return Err("unknown test outcome"),
         };
@@ -328,6 +371,7 @@ pub fn build_failed(exit_code: Option<i32>, output: &str, run: &LibtestRun) -> b
 pub enum Now {
     Failed,
     Ignored,
+    Measured,
     Removed,
 }
 
@@ -385,6 +429,10 @@ pub fn diff_tests(
                 test: name.clone(),
                 now: Now::Ignored,
             }),
+            Some(TestOutcome::Measured) => report.regressed.push(Regression {
+                test: name.clone(),
+                now: Now::Measured,
+            }),
             None => report.regressed.push(Regression {
                 test: name.clone(),
                 now: Now::Removed,
@@ -427,6 +475,7 @@ pub fn regression_summary(base_label: &str, report: &RegressionReport) -> String
                 match r.now {
                     Now::Failed => "now FAILED",
                     Now::Ignored => "now ignored",
+                    Now::Measured => "now a benchmark measurement",
                     Now::Removed => "REMOVED",
                 }
             )
@@ -831,6 +880,37 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ";
 
     const NOTICE: &str = "test keep has been running for over 60 seconds";
+
+    #[test]
+    fn incomplete_benchmarks_cannot_complete_a_target() {
+        let footer = "test result: ok. 1 passed; 0 failed; 0 ignored; 1 measured; 0 filtered out; finished in 0.01s";
+        for sample in ["", "42", "5.00 ns/iter (+/- 1.00", "1,2 ns/iter (+/- 0)"] {
+            let output = format!(
+                "Running unittests src/lib.rs (target/debug/deps/demo)\nrunning 2 tests\n\
+                 test other ... ok\n{NOTICE}\ntest keep ... bench: {sample}\n{footer}\n"
+            );
+            let run = parse_libtest(&output);
+            let reason = check_consistent(&run).unwrap_err();
+            assert!(reason.contains("incomplete benchmark measurement"), "{reason}");
+            assert_eq!(run.parsed.passed, 1);
+            assert_eq!(run.parsed.measured, 0);
+        }
+    }
+
+    #[test]
+    fn benchmark_measurement_does_not_preserve_a_prior_pass() {
+        let measured = PASS
+            .replace("test keep ... ok", &format!("{NOTICE}\ntest keep ... bench: 1,234.50 ns/iter (+/- 0.20) = 8 MB/s"))
+            .replace("1 passed; 0 failed; 0 ignored; 0 measured", "0 passed; 0 failed; 0 ignored; 1 measured");
+        let run = parse_libtest(&measured);
+        check_consistent(&run).unwrap();
+        assert_eq!(run.parsed.passed, 0);
+        assert_eq!(run.parsed.measured, 1);
+        let report = diff_tests(&parse_libtest(PASS).tests, &run.tests);
+        assert_eq!(report.head_passed, 0);
+        assert_eq!(report.regressed.len(), 1);
+        assert!(regression_summary("base", &report).contains("benchmark measurement"));
+    }
 
     #[test]
     fn slow_test_notice_counts_only_the_final_outcome() {
