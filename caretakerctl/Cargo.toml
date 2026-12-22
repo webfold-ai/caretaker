@@ -28,6 +28,15 @@ caretaker-ml = { path = "../caretaker-ml" }
 caretaker-policy = { path = "../caretaker-policy" }
 caretaker-harness-policy = { path = "../caretaker-harness-policy" }
 
+# The self-update path (item 785 slice 1): rustpatcher from crates.io, pinned by version req,
+# never a rev. Optional: a default build compiles none of it (see selfupdate.rs and
+# .item-785/design-record.md — the feature's build is upstream-blocked; the design record holds
+# the four resolution proofs). The exact ed25519 pin is what rustpatcher 0.2.2's tree is built
+# against; its loose req would resolve the stable 3.0.0, whose rand_core bump breaks
+# distributed-topic-tracker.
+rustpatcher = { version = "0.2", optional = true }
+ed25519-dalek = { version = "=3.0.0-pre.1", features = ["serde"], optional = true }
+
 clap = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }
@@ -43,3 +52,12 @@ chrono = { workspace = true }
 caretaker-dashboard = { path = "../caretaker-dashboard" }
 axum = { workspace = true }
 tempfile = "3"
+# The version law's test double builds real ed25519 signatures per rustpatcher 0.2.2's own
+# Patch::verify construction — on the STABLE 2.x stack, which compiles everywhere; the glue's
+# pre-release 3.0.0-pre.1 above stays a separate, feature-gated node.
+ed25519-dalek = "2.2"
+sha2 = "0.10"
+z32 = "1"
+
+[features]
+self-update = ["dep:rustpatcher", "dep:ed25519-dalek"]
