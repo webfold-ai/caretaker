@@ -8,7 +8,7 @@ a `releases not checked: <reason>` note and judge on git tags alone. The note is
 
 | Gate (`ProfileCommand`) | Profile | Fails when |
 |---|---|---|
-| `Pins` | `rust-fast`, first | a git pin is behind its remote's default tip or on a leftover work branch; a remote is unreachable; `Cargo.lock` holds more than one commit of one git source. Fix: `caretaker-pins apply --update-lock` |
+| `Pins` | `rust-fast`, first | a git pin is behind its remote's default tip or on a leftover work branch; a remote is unreachable; `Cargo.lock` holds more than one commit of one git source; a first-party dependency (`webfold-ai`, `Tasmanian-Cloud`) is pinned by `rev` or `branch`, or a git URL names a retired org (`Ptyktos`) — neither is a basis a release may sit on (exit 8, the item 772 class). Fix: `caretaker-pins apply --prefer-tags --update-lock`, or release the dependency repository first; a retired org is repointed by hand |
 | `BaseFresh` | `rust-fast`, second | `git fetch --quiet origin` fails, or the base tip (`CARETAKER_BASE`, else `origin/HEAD`, `origin/main`, `origin/master`) is not an ancestor of `HEAD`. Fix: `git rebase origin/main` (the message gives the exact command and the commits-behind count) |
 | `NoRegression` | `rust-standard`, last | a test that passed at the base commit fails, is `#[ignore]`d or disappears at `HEAD`; a new test fails; `HEAD` does not compile. The base is built in a worktree under `.caretaker/base-worktree`. When `HEAD` is the base and the tree is clean it passes vacuously and says `VACUOUS` |
 | `ReleaseConfig` | `rust-release` (opt-in) | `Cargo.toml` is below the highest `vX.Y.Z` git tag or the highest published GitHub release (`gh release list`, drafts and prereleases ignored); `release-plz.toml` is not valid TOML or a `git_release_body` names no workspace package; a packaging workflow names a `.tar.gz` with no tag/version variable, or builds archives with no `SHA256SUMS`. When the release lookup cannot run it passes with `releases not checked: <reason>` and judges on tags alone. Nothing to check passes and says `VACUOUS` |
@@ -34,16 +34,20 @@ over-ride convention everywhere else.
 - **webfold-ai dependency style.** `talon` (the `talon` repo), `telos-policy` and the rest come from
   `git = https://github.com/webfold-ai/…`. What the pin says, in this order of preference:
 
-  1. **`tag = "vX.Y.Z"`** once the repository releases. `caretaker-pins` moves it to the newest stable
-     semver tag in the same namespace and never downgrades a stable pin.
-  2. **`branch = "main"`** while it does not. It floats; `Cargo.lock` holds the commit, so `--locked`
-     builds stay reproducible, and `caretaker-pins` leaves it alone because there is nothing stale
-     about it (`caretaker-datasource/src/pins.rs`: a `branch` pin that is not a work branch and still
-     exists is `Verdict::Floating`). The Pins gate fails only on `Stale`, `Unreachable` or a duplicate
-     source, so it passes.
+  1. **`tag = "vX.Y.Z"`** — the only acceptable pin for a **first-party** dependency. `caretaker-pins`
+     moves it to the newest stable semver tag in the same namespace and never downgrades a stable pin.
+  2. **`branch = "main"`** only for a dependency outside the first-party orgs, while it does not
+     release. It floats; `Cargo.lock` holds the commit, so `--locked` builds stay reproducible.
   3. **`rev`** only as a deliberate, temporary exception, with the reason written in the manifest next
-     to it. A `rev` is the one form that neither floats nor moves: it is what turns a one-line fix in a
-     dependency into a hand-edit in every consumer.
+     to it — and never for a first-party dependency. A `rev` is the one form that neither floats nor
+     moves: it is what turns a one-line fix in a dependency into a hand-edit in every consumer.
+
+  **First-party orgs are `webfold-ai` and `Tasmanian-Cloud`; `Ptyktos` is retired** (the archived
+  pre-webfold basis the 2026-12 tag ladder migrated off). A first-party dependency pinned by `rev` or
+  `branch` is `Verdict::UnreleasedBasis` and fails `caretaker-pins check` (exit 8), the Pins gate, and
+  `caretakers-bump plan`/`apply` with no override: a tag on a rev- or branch-pinned basis is not a
+  ladder rung (the item 772 class — owner's order, 2026-12-22: "I never want to have this class of issue
+  on any repo ever in Tasmanian cloud or webfold"). A git URL under `Ptyktos` fails whatever its ref.
 
   Do **not** mix git and path sources for the same crate — Cargo would compile two copies. (A `rev`
   source and a `branch` source of the same repository are also two sources; `Cargo.lock` shows which
@@ -127,7 +131,7 @@ a `releases not checked: <reason>` note and judge on git tags alone. The note is
 
 | Gate (`ProfileCommand`) | Profile | Fails when |
 |---|---|---|
-| `Pins` | `rust-fast`, first | a git pin is behind its remote's default tip or on a leftover work branch; a remote is unreachable; `Cargo.lock` holds more than one commit of one git source. Fix: `caretaker-pins apply --update-lock` |
+| `Pins` | `rust-fast`, first | a git pin is behind its remote's default tip or on a leftover work branch; a remote is unreachable; `Cargo.lock` holds more than one commit of one git source; a first-party dependency (`webfold-ai`, `Tasmanian-Cloud`) is pinned by `rev` or `branch`, or a git URL names a retired org (`Ptyktos`) — neither is a basis a release may sit on (exit 8, the item 772 class). Fix: `caretaker-pins apply --prefer-tags --update-lock`, or release the dependency repository first; a retired org is repointed by hand |
 | `BaseFresh` | `rust-fast`, second | `git fetch --quiet origin` fails, or the base tip (`CARETAKER_BASE`, else `origin/HEAD`, `origin/main`, `origin/master`) is not an ancestor of `HEAD`. Fix: `git rebase origin/main` (the message gives the exact command and the commits-behind count) |
 | `NoRegression` | `rust-standard`, last | a test that passed at the base commit fails, is `#[ignore]`d or disappears at `HEAD`; a new test fails; `HEAD` does not compile. The base is built in a worktree under `.caretaker/base-worktree`. When `HEAD` is the base and the tree is clean it passes vacuously and says `VACUOUS` |
 | `ReleaseConfig` | `rust-release` (opt-in) | `Cargo.toml` is below the highest `vX.Y.Z` git tag or the highest published GitHub release (`gh release list`, drafts and prereleases ignored); `release-plz.toml` is not valid TOML or a `git_release_body` names no workspace package; a packaging workflow names a `.tar.gz` with no tag/version variable, or builds archives with no `SHA256SUMS`. When the release lookup cannot run it passes with `releases not checked: <reason>` and judges on tags alone. Nothing to check passes and says `VACUOUS` |

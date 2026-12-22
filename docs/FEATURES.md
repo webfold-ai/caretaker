@@ -258,6 +258,7 @@ security audit; [`qa-checks.md`](qa-checks.md) is the QA checklist.
 | `assert_evidence_jsonl_valid.sh` | validate the evidence stream | CI |
 | `assert_policy_digest_stable.sh` | policy digests are unchanged | CI |
 | `check-qa-migration.sh`, `qa-migration-smoke.sql` | the QA store migration | CI |
+| `audit-fleet-basis.sh` | read-only fleet audit over the GitHub API: every repo of webfold-ai and Tasmanian-Cloud at its default branch — tags, lock tracked, first-party pin lines by crate and kind, retired-org URLs | a person, the release lane (its table is filed on the Operately task) |
 | `test-fleet-update.sh`, `test-fleet-update-job.sh`, `test-fleet-release.sh` | end-to-end checks of the pipeline on throwaway repositories | a person, CI |
 
 ## Pages
