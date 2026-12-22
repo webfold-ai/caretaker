@@ -190,6 +190,12 @@ impl Snapshot {
 }
 
 pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
+    // The first-party basis is judged before a single byte is written and before any remote is
+    // contacted: a release whose first-party dependencies are not on release tags is not a ladder
+    // rung (item 772), and the refusal has no override (the owner's order, 2026-12-22). The CLI
+    // subcommands run this check first too; this is the path `caretakerctl bump` and the release
+    // workflow take.
+    crate::basis::refuse_unreleased_basis(req.repo_root)?;
     // Check the registry guard before a single byte is written: a registry holding a version or
     // tag that history never earned refuses the release even before touching the checkout.
     validate_unverified_allowance(req.registry.allow_unverified_reason)?;
@@ -857,6 +863,10 @@ pub enum ApplyError {
     /// Refused by the registry release guard before anything was written.
     #[error(transparent)]
     RegistryGuard(#[from] RegistryGuardError),
+    /// Refused before anything was written: the release's first-party dependency basis is not on
+    /// release tags (item 772), or the manifests could not be read. No override exists.
+    #[error(transparent)]
+    UnreleasedBasis(#[from] crate::basis::BasisRefusal),
     /// Could not load `.caretaker/release-targets.toml` or read remote git tags.
     #[error(transparent)]
     RegistrySetup(#[from] RegistryCheckSetupError),

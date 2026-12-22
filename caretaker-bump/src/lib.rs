@@ -47,6 +47,7 @@
 extern crate self as caretaker_bump;
 
 pub mod apply;
+pub mod basis;
 pub mod changelog;
 pub mod commit;
 pub mod crates;
@@ -59,6 +60,7 @@ pub mod registry;
 pub mod rewrite;
 pub mod version;
 
+pub use basis::{unreleased_basis, BasisRefusal, Offender};
 pub use commit::{parse_log_range, CommitKind, ConventionalCommit};
 pub use crates::{
     cargo_registry_env, credential_provider_env, dirty_allowance, has_crate_targets, index_env,
