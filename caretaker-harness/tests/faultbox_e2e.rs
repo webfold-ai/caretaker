@@ -58,6 +58,8 @@ async fn attach_latency_slows_the_proxy_and_detach_by_kind_restores_it() {
         move || {
             std::process::Command::new("curl")
                 .args(["-fsS", "-X", "POST", "-d", &format!(r#"{{"name":"bench","listen":"127.0.0.1:{listen}","upstream":"127.0.0.1:{echo_port}"}}"#), &format!("{url}/proxies")])
+                // The response has no newline and would run into libtest's next record.
+                .stdout(std::process::Stdio::null())
                 .status()
                 .unwrap()
         }

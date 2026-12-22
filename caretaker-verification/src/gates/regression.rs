@@ -12,7 +12,7 @@
 //!
 //! There is no waiver flag, no allow-list and no `--skip` option.
 
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -40,15 +40,17 @@ pub enum TestOutcome {
     Passed,
     Failed,
     Ignored,
+    Measured,
 }
 
 impl TestOutcome {
-    /// Failed beats ignored beats passed, so a duplicate key can only hide a pass, never a failure.
+    /// Keep the less favorable result when a duplicate makes the inventory inconsistent.
     fn severity(self) -> u8 {
         match self {
             Self::Passed => 0,
-            Self::Ignored => 1,
-            Self::Failed => 2,
+            Self::Measured => 1,
+            Self::Ignored => 2,
+            Self::Failed => 3,
         }
     }
 }
@@ -64,10 +66,10 @@ pub struct Totals {
 
 impl Totals {
     fn add(&mut self, other: Totals) {
-        self.passed += other.passed;
-        self.failed += other.failed;
-        self.ignored += other.ignored;
-        self.measured += other.measured;
+        self.passed = self.passed.saturating_add(other.passed);
+        self.failed = self.failed.saturating_add(other.failed);
+        self.ignored = self.ignored.saturating_add(other.ignored);
+        self.measured = self.measured.saturating_add(other.measured);
     }
 }
 
@@ -83,6 +85,8 @@ pub struct LibtestRun {
     pub reported: Totals,
     /// How many `test result:` lines there were (one per test binary and doc-test run).
     pub result_lines: usize,
+    /// First structural error, retained even if the aggregate totals balance.
+    problem: Option<String>,
 }
 
 fn binary_stem(path: &str) -> &str {
@@ -107,74 +111,224 @@ fn context_of(line: &str) -> Option<String> {
         .map(|krate| format!("{} (doc-tests)", krate.trim()))
 }
 
+fn decimal(s: &str) -> Option<usize> {
+    if !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
 fn parse_totals(line: &str) -> Option<Totals> {
-    let rest = line.trim().strip_prefix("test result:")?;
-    let (_, counts) = rest.split_once(". ")?;
-    let mut totals = Totals::default();
-    for part in counts.split(';') {
-        let mut words = part.split_whitespace();
-        let (Some(n), Some(label)) = (words.next(), words.next()) else {
-            continue;
+    // `test result::...` is an ordinary test, even if its name contains ". ".
+    let (status, counts) = line.strip_prefix("test result: ")?.split_once(". ")?;
+    let (counts, seconds) = counts.split_once("; finished in ")?;
+    let (whole, fraction) = seconds.strip_suffix('s')?.split_once('.')?;
+    decimal(whole)?;
+    decimal(fraction)?;
+    let mut parts = counts.split("; ");
+    let mut count = |label: &str| decimal(parts.next()?.strip_suffix(label)?);
+    let totals = Totals {
+        passed: count(" passed")?,
+        failed: count(" failed")?,
+        ignored: count(" ignored")?,
+        measured: count(" measured")?,
+    };
+    count(" filtered out")?;
+    let expected = if totals.failed == 0 { "ok" } else { "FAILED" };
+    (parts.next().is_none() && status == expected).then_some(totals)
+}
+
+const SLOW_TEST: &str = " has been running for over ";
+
+fn benchmark_number(number: &str) -> bool {
+    fn digits(text: &str) -> bool {
+        !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+    }
+
+    let integer = if let Some((whole, fraction)) = number.split_once('.') {
+        if !digits(fraction) {
+            return false;
+        }
+        whole
+    } else {
+        number
+    };
+    let Some((first, rest)) = integer.split_once(',') else {
+        return digits(integer);
+    };
+    digits(first)
+        && first.len() <= 3
+        && rest.split(',').all(|group| group.len() == 3 && digits(group))
+}
+
+fn complete_benchmark(result: &str) -> bool {
+    let Some((median, tail)) = result.trim_start().split_once(" ns/iter (+/- ") else {
+        return false;
+    };
+    let Some((deviation, throughput)) = tail.split_once(')') else {
+        return false;
+    };
+    benchmark_number(median)
+        && benchmark_number(deviation)
+        && (throughput.is_empty()
+            || throughput
+                .strip_prefix(" = ")
+                .and_then(|value| value.strip_suffix(" MB/s"))
+                .and_then(decimal)
+                .is_some())
+}
+
+struct Target<'a> {
+    context: String,
+    announced: Option<usize>,
+    rows: Totals,
+    pending: BTreeSet<&'a str>,
+}
+
+impl<'a> Target<'a> {
+    fn record(
+        &mut self,
+        body: &'a str,
+        tests: &mut BTreeMap<String, TestOutcome>,
+    ) -> Result<(), &'static str> {
+        let Some((name, result)) = body.split_once(" ... ") else {
+            // Parallel libtest emits one warning per slow test. Only its later result counts.
+            let Some((name, "60 seconds")) = body.split_once(SLOW_TEST) else {
+                return Err("incomplete test record");
+            };
+            if name.is_empty() || name != name.trim() || !self.pending.insert(name) {
+                return Err("invalid or repeated slow test notice");
+            }
+            return Ok(());
         };
-        let Ok(n) = n.parse::<usize>() else { continue };
-        match label {
-            "passed" => totals.passed = n,
-            "failed" => totals.failed = n,
-            "ignored" => totals.ignored = n,
-            "measured" => totals.measured = n,
-            _ => {}
+        if name.is_empty() || name != name.trim() || name.contains(SLOW_TEST) || result.contains(" ... ") {
+            return Err("ambiguous test record");
+        }
+        let outcome = match result {
+            "ok" => {
+                self.rows.passed += 1;
+                TestOutcome::Passed
+            }
+            "FAILED" => {
+                self.rows.failed += 1;
+                TestOutcome::Failed
+            }
+            s if s == "ignored" || s.starts_with("ignored, ") => {
+                self.rows.ignored += 1;
+                TestOutcome::Ignored
+            }
+            s if s.starts_with("bench:") => {
+                if !s.strip_prefix("bench: ").is_some_and(complete_benchmark) {
+                    return Err("incomplete benchmark measurement");
+                }
+                self.rows.measured += 1;
+                TestOutcome::Measured
+            }
+            _ => return Err("unknown test outcome"),
+        };
+        // Pretty results append the test mode, while the warning prints only TestDesc.name.
+        // Keep the full result identity for comparison.
+        if !self.pending.is_empty() && !self.pending.remove(name) {
+            if let Some((bare, "should panic" | "compile fail" | "compile")) = name.rsplit_once(" - ") {
+                self.pending.remove(bare);
+            }
+        }
+        let key = format!("{} :: {name}", self.context);
+        match tests.entry(key) {
+            Entry::Vacant(entry) => {
+                entry.insert(outcome);
+                Ok(())
+            }
+            Entry::Occupied(mut entry) => {
+                if outcome.severity() > entry.get().severity() {
+                    entry.insert(outcome);
+                }
+                Err("duplicate test identity")
+            }
         }
     }
-    Some(totals)
 }
 
 /// Parse `cargo test` output (stdout and stderr in one stream, in order). Pure.
 ///
-/// Reads libtest's pretty lines: `test <name> ... ok|FAILED|ignored[, reason]|bench: …`, and tracks
-/// the `Running …` / `Doc-tests …` line before them so the same test name in two binaries stays
-/// two tests. Nothing is dropped: an `ignored` test is recorded as ignored.
+/// Each Cargo target must announce its size, emit unique pretty records and finish with its
+/// own matching libtest summary. Call [`check_consistent`] before comparing the inventories.
 #[must_use]
 pub fn parse_libtest(output: &str) -> LibtestRun {
     let mut run = LibtestRun::default();
-    let mut context = String::from("?");
-    for raw in output.lines() {
-        let line = raw.trim_end_matches('\r');
-        if let Some(c) = context_of(line) {
-            context = c;
-            continue;
-        }
-        if let Some(t) = parse_totals(line) {
-            run.reported.add(t);
+    let mut target: Option<Target<'_>> = None;
+    for (i, line) in output.lines().enumerate() {
+        let mut reject = |reason: &str| {
+            run.problem
+                .get_or_insert_with(|| format!("line {}: {reason}", i + 1));
+        };
+        if let Some(context) = context_of(line) {
+            if target.is_some() {
+                reject("new target before previous summary");
+            }
+            target = Some(Target {
+                context,
+                announced: None,
+                rows: Totals::default(),
+                pending: BTreeSet::new(),
+            });
+        } else if let Some(rest) = line.strip_prefix("running ") {
+            let Some(t) = target.as_mut() else {
+                reject("test announcement without a Cargo target");
+                continue;
+            };
+            let count = rest
+                .strip_suffix(" tests")
+                .or_else(|| rest.strip_suffix(" test"))
+                .and_then(decimal);
+            if t.announced.is_some() || count.is_none() {
+                reject("invalid or repeated test announcement");
+            }
+            t.announced = count;
+        } else if line.starts_with("test result: ") {
+            let Some(t) = target.take() else {
+                reject("summary without a Cargo target");
+                continue;
+            };
+            run.parsed.add(t.rows);
+            let Some(totals) = parse_totals(line) else {
+                reject("incomplete or contradictory libtest summary");
+                continue;
+            };
             run.result_lines += 1;
-            continue;
+            run.reported.add(totals);
+            if let Some(name) = t.pending.first() {
+                reject(&format!("missing result for slow test {name}"));
+            }
+            let n = t.rows.passed + t.rows.failed + t.rows.ignored + t.rows.measured;
+            if t.announced != Some(n) || t.rows != totals {
+                reject(
+                    "target's test records do not match its announcement and summary (do not pass --quiet)",
+                );
+            }
+        } else if let Some(body) = line.strip_prefix("test ") {
+            let Some(t) = target.as_mut() else {
+                reject("test record without a Cargo target");
+                continue;
+            };
+            if t.announced.is_none() {
+                reject("test record before announcement");
+            }
+            if let Err(reason) = t.record(body, &mut run.tests) {
+                reject(reason);
+            }
+        } else if line.contains("test ")
+            && (line.contains(" ...") || line.contains("test result: ") || line.contains(SLOW_TEST))
+        {
+            // No prefix, even valid JSON, authenticates the name following it. Do not
+            // silently drop a noisy real row and let another printed row take its place.
+            reject("ambiguous prefixed libtest record");
         }
-        let Some(body) = line.strip_prefix("test ") else {
-            continue;
-        };
-        let Some((name, result)) = body.rsplit_once(" ... ") else {
-            continue;
-        };
-        let result = result.trim();
-        let outcome = if result == "ok" {
-            run.parsed.passed += 1;
-            TestOutcome::Passed
-        } else if result.starts_with("FAILED") {
-            run.parsed.failed += 1;
-            TestOutcome::Failed
-        } else if result == "ignored" || result.starts_with("ignored,") {
-            run.parsed.ignored += 1;
-            TestOutcome::Ignored
-        } else if result.starts_with("bench:") {
-            run.parsed.measured += 1;
-            TestOutcome::Passed
-        } else {
-            continue;
-        };
-        let key = format!("{context} :: {}", name.trim());
-        let entry = run.tests.entry(key).or_insert(outcome);
-        if outcome.severity() > entry.severity() {
-            *entry = outcome;
-        }
+    }
+    if let Some(t) = target {
+        run.parsed.add(t.rows);
+        run.problem
+            .get_or_insert_with(|| format!("missing summary for {}", t.context));
     }
     run
 }
@@ -182,33 +336,34 @@ pub fn parse_libtest(output: &str) -> LibtestRun {
 /// Why a parsed run cannot be trusted, if it cannot.
 ///
 /// # Errors
-/// A reason when the test lines do not add up to libtest's own `test result:` totals (for example
-/// `--quiet`, which prints dots, or interleaved output).
+/// A reason when a target's records are incomplete, ambiguous or inconsistent.
 pub fn check_consistent(run: &LibtestRun) -> Result<(), String> {
-    if run.parsed == run.reported {
-        Ok(())
-    } else {
-        Err(format!(
-            "the `test … ok` lines ({} passed, {} failed, {} ignored, {} measured) do not add up to libtest's totals \
-             ({} passed, {} failed, {} ignored, {} measured); the output is not in libtest's pretty format \
-             (do not pass --quiet), so the run cannot be compared",
-            run.parsed.passed,
-            run.parsed.failed,
-            run.parsed.ignored,
-            run.parsed.measured,
-            run.reported.passed,
-            run.reported.failed,
-            run.reported.ignored,
-            run.reported.measured
-        ))
+    if let Some(reason) = &run.problem {
+        return Err(reason.clone());
     }
+    if run.result_lines == 0 {
+        return Err("no complete libtest summary found".to_owned());
+    }
+    if run.parsed != run.reported {
+        return Err("test records do not match libtest totals".to_owned());
+    }
+    Ok(())
 }
 
-/// Whether a cargo run failed to build rather than failed its tests: it exited non-zero and either
-/// says so or never reached a single `test result:` line.
+const COMPILE_ERROR: &str = "error: could not compile `";
+
+/// Only Cargo's explicit compilation failure before any test evidence qualifies.
+/// A missing summary, a signal or an unsupported command cannot establish a broken base.
 #[must_use]
 pub fn build_failed(exit_code: Option<i32>, output: &str, run: &LibtestRun) -> bool {
-    exit_code != Some(0) && (output.contains("could not compile") || run.result_lines == 0)
+    exit_code == Some(101)
+        && run.result_lines == 0
+        && run.problem.is_none()
+        && output.lines().any(|line| {
+            line.strip_prefix(COMPILE_ERROR)
+                .and_then(|rest| rest.split_once('`'))
+                .is_some_and(|(package, reason)| !package.is_empty() && reason.contains(" due to "))
+        })
 }
 
 /// What became of a test that passed at the base.
@@ -216,6 +371,7 @@ pub fn build_failed(exit_code: Option<i32>, output: &str, run: &LibtestRun) -> b
 pub enum Now {
     Failed,
     Ignored,
+    Measured,
     Removed,
 }
 
@@ -273,6 +429,10 @@ pub fn diff_tests(
                 test: name.clone(),
                 now: Now::Ignored,
             }),
+            Some(TestOutcome::Measured) => report.regressed.push(Regression {
+                test: name.clone(),
+                now: Now::Measured,
+            }),
             None => report.regressed.push(Regression {
                 test: name.clone(),
                 now: Now::Removed,
@@ -315,6 +475,7 @@ pub fn regression_summary(base_label: &str, report: &RegressionReport) -> String
                 match r.now {
                     Now::Failed => "now FAILED",
                     Now::Ignored => "now ignored",
+                    Now::Measured => "now a benchmark measurement",
                     Now::Removed => "REMOVED",
                 }
             )
@@ -406,6 +567,23 @@ struct SuiteRun {
     output: String,
     parsed: LibtestRun,
     build_failed: bool,
+}
+
+impl SuiteRun {
+    fn check(&self) -> Result<(), String> {
+        check_consistent(&self.parsed)?;
+        let expected = if self.parsed.reported.failed == 0 { 0 } else { 101 };
+        if self.exit != Some(expected) {
+            return Err(format!(
+                "cargo test exited {:?}, expected {expected} for {} failed test(s)",
+                self.exit, self.parsed.reported.failed
+            ));
+        }
+        if self.output.lines().any(|line| line.starts_with(COMPILE_ERROR)) {
+            return Err("compiler error alongside test results".to_owned());
+        }
+        Ok(())
+    }
 }
 
 async fn run_suite(
@@ -515,26 +693,29 @@ impl NoRegressionDriver {
         let head = run_suite(runner, workdir, &args, &logs.join("head-test.log")).await?;
         if head.build_failed {
             return Err(format!(
-                "HEAD did not compile (or run any tests); `{}` exited {:?}. Last output:\n{}",
+                "HEAD did not compile; `{}` exited {:?}. Last output:\n{}",
                 self.command,
                 head.exit,
                 tail(&head.output, 25)
             ));
         }
-        check_consistent(&head.parsed).map_err(|e| format!("HEAD run: {e}"))?;
+        head.check().map_err(|e| format!("HEAD run: {e}"))?;
 
         let worktree = BaseWorktree::create(workdir, &merge_base).await?;
         let base_run = run_suite(runner, &worktree.path, &args, &logs.join("base-test.log")).await;
         drop(worktree);
         let base_run = base_run.map_err(|e| format!("base run ({label}): {e}"))?;
         if base_run.build_failed {
+            if head.parsed.reported.failed != 0 {
+                return Err(format!("base {label} does not build and HEAD has failing tests"));
+            }
             return Ok(format!(
                 "base {label} does not build, so no test passed there and none can regress; \
                  HEAD builds and runs {} test(s)",
                 head.parsed.tests.len()
             ));
         }
-        check_consistent(&base_run.parsed).map_err(|e| format!("base run ({label}): {e}"))?;
+        base_run.check().map_err(|e| format!("base run ({label}): {e}"))?;
 
         let report = diff_tests(&base_run.parsed.tests, &head.parsed.tests);
         if report.is_regression() {
@@ -671,6 +852,238 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 1 measured; 0 filtered out; fini
     }
 
     #[test]
+    fn joined_json_and_result_module_keep_exact_names_and_outcomes() {
+        let joined = PASS.replace("test keep", r#"{"note":"}test fake ... ok"}test keep"#);
+        assert!(check_consistent(&parse_libtest(&joined)).is_err());
+        let clean = PASS.replace("keep", "result::tests::round_trip");
+        let base = parse_libtest(&clean);
+        check_consistent(&base).unwrap();
+        assert_eq!(
+            base.tests["a (tests/a.rs) :: result::tests::round_trip"],
+            TestOutcome::Passed
+        );
+        let head = parse_libtest(
+            &clean
+                .replace("... ok", "... FAILED")
+                .replace("ok. 1 passed; 0 failed", "FAILED. 0 passed; 1 failed"),
+        );
+        check_consistent(&head).unwrap();
+        let report = diff_tests(&base.tests, &head.tests);
+        assert_eq!(report.regressed[0].now, Now::Failed);
+    }
+
+    const PASS: &str = "\
+Running tests/a.rs (target/debug/deps/a-0123456789abcdef)
+running 1 test
+test keep ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+";
+
+    const NOTICE: &str = "test keep has been running for over 60 seconds";
+
+    #[test]
+    fn incomplete_benchmarks_cannot_complete_a_target() {
+        let footer = "test result: ok. 1 passed; 0 failed; 0 ignored; 1 measured; 0 filtered out; finished in 0.01s";
+        for sample in ["", "42", "5.00 ns/iter (+/- 1.00", "1,2 ns/iter (+/- 0)"] {
+            let output = format!(
+                "Running unittests src/lib.rs (target/debug/deps/demo)\nrunning 2 tests\n\
+                 test other ... ok\n{NOTICE}\ntest keep ... bench: {sample}\n{footer}\n"
+            );
+            let run = parse_libtest(&output);
+            let reason = check_consistent(&run).unwrap_err();
+            assert!(reason.contains("incomplete benchmark measurement"), "{reason}");
+            assert_eq!(run.parsed.passed, 1);
+            assert_eq!(run.parsed.measured, 0);
+        }
+    }
+
+    #[test]
+    fn benchmark_measurement_does_not_preserve_a_prior_pass() {
+        let measured = PASS
+            .replace("test keep ... ok", &format!("{NOTICE}\ntest keep ... bench: 1,234.50 ns/iter (+/- 0.20) = 8 MB/s"))
+            .replace("1 passed; 0 failed; 0 ignored; 0 measured", "0 passed; 0 failed; 0 ignored; 1 measured");
+        let run = parse_libtest(&measured);
+        check_consistent(&run).unwrap();
+        assert_eq!(run.parsed.passed, 0);
+        assert_eq!(run.parsed.measured, 1);
+        let report = diff_tests(&parse_libtest(PASS).tests, &run.tests);
+        assert_eq!(report.head_passed, 0);
+        assert_eq!(report.regressed.len(), 1);
+        assert!(regression_summary("base", &report).contains("benchmark measurement"));
+    }
+
+    #[test]
+    fn slow_test_notice_counts_only_the_final_outcome() {
+        let slow = PASS.replace("test keep", &format!("{NOTICE}\ntest keep"));
+        let pass = parse_libtest(&slow);
+        assert_eq!(pass, parse_libtest(PASS));
+        let failed = slow
+            .replace("... ok", "... FAILED")
+            .replace("ok. 1 passed; 0 failed", "FAILED. 0 passed; 1 failed");
+        let fail = parse_libtest(&failed);
+        check_consistent(&fail).unwrap();
+        assert_eq!(fail.parsed.failed, 1);
+        assert_eq!(diff_tests(&pass.tests, &fail.tests).regressed[0].now, Now::Failed);
+        for (output, parsed, exit) in [(slow, pass, 101), (failed, fail, 0)] {
+            let run = SuiteRun {
+                output,
+                parsed,
+                exit: Some(exit),
+                build_failed: false,
+            };
+            assert!(run.check().is_err());
+        }
+    }
+
+    #[test]
+    fn concurrent_slow_tests_can_finish_in_reverse_order() {
+        let two = PASS.replace("1 test", "2 tests").replace("1 passed", "2 passed");
+        for mode in ["should panic", "compile fail", "compile"] {
+            let output = two.replace(
+                "test keep ... ok",
+                &format!(
+                    "{NOTICE}\ntest other has been running for over 60 seconds\n\
+                 test other - {mode} ... ok\ntest keep ... ok"
+                ),
+            );
+            let run = parse_libtest(&output);
+            check_consistent(&run).unwrap();
+            assert_eq!(
+                run.tests[&format!("a (tests/a.rs) :: other - {mode}")],
+                TestOutcome::Passed
+            );
+            assert_eq!(run.tests.len(), 2);
+        }
+    }
+
+    #[test]
+    fn slow_test_needs_a_later_result_in_its_own_target() {
+        let wrong = PASS.replace("test keep", &format!("{NOTICE}\ntest other"));
+        let next = PASS.replace("a.rs", "b.rs");
+        let cut = PASS.split_once("test keep").unwrap().0;
+        for output in [
+            format!("{cut}{NOTICE}"),
+            format!("{cut}{NOTICE}\ntest keep ... FA"),
+            PASS.replace("test keep ... ok", NOTICE),
+            PASS.replace("test keep", NOTICE),
+            format!("{wrong}{next}"),
+            wrong,
+            PASS.replace("test result:", &format!("{NOTICE}\ntest result:")),
+            PASS.replace("test keep", &format!("{NOTICE}\n{NOTICE}\ntest keep")),
+            PASS.replace("test keep", &format!("{NOTICE}\ntest keep ... ok\ntest keep"))
+                .replace("1 test", "2 tests")
+                .replace("1 passed", "2 passed"),
+        ] {
+            assert!(check_consistent(&parse_libtest(&output)).is_err(), "{output}");
+        }
+        assert!(parse_libtest(&format!("{cut}{NOTICE}")).tests.is_empty());
+    }
+
+    #[test]
+    fn slow_test_notices_require_exact_format_and_an_announcement() {
+        for notice in [
+            "test keep has been running for over 60 second",
+            "test keep has been running for over 61 seconds",
+            "test  has been running for over 60 seconds",
+            "test keep ... FAILED has been running for over 60 seconds",
+            "test keep has been running for over 60 seconds extra",
+            "{}test keep has been running for over 60 seconds",
+        ] {
+            let output = PASS.replace("test keep", &format!("{notice}\ntest keep"));
+            assert!(check_consistent(&parse_libtest(&output)).is_err(), "{output}");
+        }
+        for output in [
+            PASS.replace("running 1 test", &format!("{NOTICE}\nrunning 1 test")),
+            format!("{PASS}{NOTICE}\n"),
+        ] {
+            assert!(check_consistent(&parse_libtest(&output)).is_err(), "{output}");
+        }
+    }
+
+    #[test]
+    fn printed_record_cannot_replace_a_removed_test() {
+        for prefix in ["{}", "", r#"{"note":"}test fake ... ok"}"#] {
+            let output = PASS.replace(
+                "test keep ... ok",
+                &format!("{prefix}test keep ... ok\nnoise test other ... ok"),
+            );
+            assert!(check_consistent(&parse_libtest(&output)).is_err(), "{output}");
+        }
+    }
+
+    #[test]
+    fn truncated_failure_is_not_a_compiler_error() {
+        let cut = PASS.replace("running 1 test", "running 2 tests").replace(
+            PASS.lines().last().unwrap(),
+            "test old ... FAILED\ntest result: FAILED. 1 passed; 1 failed;",
+        );
+        let run = parse_libtest(&cut);
+        assert!(!build_failed(Some(101), &cut, &run));
+        assert!(check_consistent(&run).is_err());
+        let with_text =
+            format!("{cut}\nerror: could not compile `fixture` (lib test) due to 1 previous error");
+        assert!(!build_failed(Some(101), &with_text, &parse_libtest(&with_text)));
+    }
+
+    #[test]
+    fn every_started_target_needs_its_own_complete_summary() {
+        let next = "Running tests/b.rs (target/debug/deps/b-fedcba9876543210)";
+        for suffix in [
+            "",
+            "\nrunning 1 test",
+            "\nrunning 1 test\ntest new ... FA\ntest result: FAILED. 0 passed; 1 failed;",
+            "\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
+        ] {
+            let output = format!("{PASS}{next}{suffix}");
+            assert!(check_consistent(&parse_libtest(&output)).is_err(), "{output}");
+        }
+        // A row in the first target cannot cover a missing row in the second.
+        let shifted = PASS.replace("1 passed", "0 passed")
+            + &PASS
+                .replace(PASS.lines().next().unwrap(), next)
+                .replace("test keep ... ok", "");
+        assert!(check_consistent(&parse_libtest(&shifted)).is_err());
+    }
+
+    #[test]
+    fn reject_duplicate_identities_and_contradictory_totals() {
+        let two = PASS.replace("1 test", "2 tests").replace("1 passed", "2 passed");
+        for output in [
+            PASS.replace("1 test", "2 tests"),
+            PASS.replace("ok.", "FAILED."),
+            PASS.replace("test keep ... ok", "test keep ... FAILED")
+                .replace("1 passed; 0 failed", "0 passed; 1 failed"),
+            PASS.replace("0.01s", "0.0"),
+            PASS.replace("running 1 test", ""),
+            two.replace("test keep", "test keep ... ok\ntest keep"),
+            format!("{PASS}{PASS}"),
+            format!("{PASS}{}\n", PASS.lines().last().unwrap()),
+        ] {
+            assert!(check_consistent(&parse_libtest(&output)).is_err(), "{output}");
+        }
+    }
+
+    #[test]
+    fn malformed_or_truncated_output_cannot_supply_a_pass() {
+        for line in [
+            "{broken}test t ... ok",
+            "{}noise test t ... ok",
+            "test t ... FAILED",
+            "test t ... FAILED test keep ... ok",
+        ] {
+            let output = PASS.replace("test keep ... ok", line);
+            assert!(check_consistent(&parse_libtest(&output)).is_err(), "{output}");
+        }
+        for output in [
+            "running 1 test",
+            "test result::t ... ok",
+            "test t ... ok\ntest result: ok. 1 passed;",
+        ] {
+            assert!(check_consistent(&parse_libtest(output)).is_err());
+        }
+    }
+
+    #[test]
     fn quiet_output_is_refused_rather_than_read_as_no_tests() {
         let quiet = "     Running unittests src/lib.rs (target/debug/deps/fixture-0123456789abcdef)\n\nrunning 2 tests\n..\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
         let run = parse_libtest(quiet);
@@ -682,7 +1095,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 1 measured; 0 filtered out; fini
     #[test]
     fn a_duplicate_key_can_hide_a_pass_but_never_a_failure() {
         let out =
-            "Running tests/a.rs (target/debug/deps/a-0123456789abcdef)\ntest t ... FAILED\ntest t ... ok\n";
+            "Running tests/a.rs (target/debug/deps/a-0123456789abcdef)\nrunning 2 tests\ntest t ... FAILED\ntest t ... ok\n";
         assert_eq!(
             parse_libtest(out).tests.values().next(),
             Some(&TestOutcome::Failed)
@@ -695,13 +1108,35 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 1 measured; 0 filtered out; fini
         assert!(!build_failed(Some(101), TWO_BINARIES, &failing));
         let out = "error[E0425]: cannot find value `x`\nerror: could not compile `fixture` (lib test) due to 1 previous error\n";
         assert!(build_failed(Some(101), out, &parse_libtest(out)));
-        // No test result line at all and a non-zero exit is also not a test run.
-        assert!(build_failed(
+        // Unsupported commands and missing evidence are not compiler errors.
+        assert!(!build_failed(
             Some(101),
             "error: no such command",
             &LibtestRun::default()
         ));
         assert!(!build_failed(Some(0), "", &LibtestRun::default()));
+        assert!(!build_failed(Some(101), COMPILE_ERROR, &LibtestRun::default()));
+    }
+
+    #[test]
+    fn cargo_exit_must_agree_with_all_test_outcomes() {
+        let check = |output: &str, exit| {
+            SuiteRun {
+                exit,
+                output: output.to_owned(),
+                parsed: parse_libtest(output),
+                build_failed: false,
+            }
+            .check()
+        };
+        assert!(check(PASS, Some(0)).is_ok());
+        assert!(check(TWO_BINARIES, Some(101)).is_ok());
+        for exit in [Some(1), Some(101), None] {
+            assert!(check(PASS, exit).is_err());
+        }
+        for exit in [Some(0), Some(1), None] {
+            assert!(check(TWO_BINARIES, exit).is_err());
+        }
     }
 
     #[test]
@@ -934,6 +1369,27 @@ mod tests {
         let ev = gate(&runner, &work).await;
         assert_eq!(ev.status, EvidenceStatus::Failed, "{}", ev.summary);
         assert!(ev.summary.contains("did not compile"), "{}", ev.summary);
+    }
+
+    #[tokio::test]
+    async fn a_broken_base_cannot_excuse_a_failing_head() {
+        let dir = scratch();
+        let (work, runner) = fixture(dir.path());
+        commit_file(&work, "src/lib.rs", "fn broken() { missing(); }", "broken base");
+        tgit(&work, &["push", "-q", "origin", "main"]);
+        commit_file(&work, "src/lib.rs", LIB_BASE, "repair build");
+        let ev = gate(&runner, &work).await;
+        assert_eq!(ev.status, EvidenceStatus::Passed, "{}", ev.summary);
+        assert!(ev.summary.contains("does not build"), "{}", ev.summary);
+        commit_file(
+            &work,
+            "src/lib.rs",
+            &LIB_BASE.replace("a + b", "a - b"),
+            "break tests",
+        );
+        let ev = gate(&runner, &work).await;
+        assert_eq!(ev.status, EvidenceStatus::Failed, "{}", ev.summary);
+        assert!(ev.summary.contains("HEAD has failing tests"), "{}", ev.summary);
     }
 
     #[tokio::test]
