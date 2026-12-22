@@ -43,7 +43,10 @@ mod remediate_cmd;
 mod selfupdate;
 mod token_cmd;
 // The version law is testable in the default build (cfg(test)); its rustpatcher glue above is
-// what ships under the feature. The default non-test binary compiles neither.
+// what ships under the feature. The default non-test binary compiles neither. The vendored
+// verify path (rustpatcher 0.2.1, checksum-pinned) backs the law's signature tests.
+#[cfg(any(test, feature = "self-update"))]
+mod rustpatcher_0_2_1_vendored;
 #[cfg(any(test, feature = "self-update"))]
 mod selfupdate_law;
 

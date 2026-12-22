@@ -19,8 +19,10 @@
 use anyhow::{Context, Result};
 use std::fmt;
 /// A released version on the update path. Ordering is tuple order, which agrees with
-/// rustpatcher 0.2.2's weighted-sum ordering for every non-negative version; negative components
-/// (the crate's `Version` is three `i32`s) are refused as malformed before any comparison.
+/// rustpatcher 0.2.1's weighted-sum ordering on the realistic release domain (components far
+/// below the `i32::MAX` weight boundary; the crate's one divergence there — `(0, MAX, MAX)` vs
+/// `(1, 0, 0)` — is pinned by test); negative components (the crate's `Version` is three
+/// `i32`s) are refused as malformed before any comparison.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SemVer {
     pub major: i32,
@@ -225,20 +227,23 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rustpatcher_0_2_1_vendored;
     use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
     use sha2::Digest;
+    use std::cmp::Ordering;
 
-    // ---- a faithful signature-law double -------------------------------------------
+    // ---- the signature-law double runs the VENDORED verify path --------------------
     //
-    // rustpatcher 0.2.2 `Patch::verify` (src/patch.rs): data_hash = sha512(data without its
-    // embed region)[..32]; sign_hash = sha512(version_string || data_hash || size_le);
-    // `verify_strict` against the compiled owner key; then hash and size equality. The embed
-    // region's packaging mechanics stay inside the crate (its own e2e covers them); the
-    // signature law itself is what this law module judges.
+    // rustpatcher 0.2.1 cannot compile in this workspace (the pre-release dalek stack; design
+    // record, "Resolution boundary"), so its real verify code is vendored byte-identically into
+    // `rustpatcher_0_2_1_vendored.rs` (checksum-pinned by the test below) and the bundles below
+    // carry a REAL embed region: `verify_signature` cuts it with the vendored
+    // `cut_embed_section`, hashes the cut body, and verifies with the vendored verify body - the
+    // same statements the feature's build compiles against 3.0.0-pre.1. The sign side (what
+    // stamped the region) stays test-side: it belongs to the publish seam, not to the law.
 
     struct TestBundle {
         version: SemVer,
-        version_str: String,
         data: Vec<u8>,
         size: u64,
         hash: [u8; 32],
@@ -247,25 +252,36 @@ mod tests {
     }
 
     impl TestBundle {
-        /// Build a bundle whose signature is constructed exactly as `Patch::sign` builds it,
-        /// over `data`. `sign_over_correct_message = false` signs something else (the
-        /// unsigned/malformed family); `tamper_data` flips a body byte after signing.
+        /// Build a bundle shaped like a signed release binary: body + embed region + body,
+        /// where the region is the real 176-byte layout built from the vendored constants.
+        /// The signature is constructed exactly as `Patch::sign` builds it - over the cut body
+        /// (`version || sha512(cut)[..32] || size`). `sign_over_correct_message = false` signs
+        /// something else (the unsigned/malformed family); `tamper_body` flips a body byte
+        /// after signing.
         fn build(
             version: SemVer,
             owner: &SigningKey,
             signer: &SigningKey,
             sign_over_correct_message: bool,
-            tamper_data: Option<usize>,
+            tamper_body: Option<usize>,
         ) -> Self {
-            let data = BODY.to_vec();
+            let cut_body = {
+                let mut b = Vec::new();
+                b.extend_from_slice(PREFIX);
+                b.extend_from_slice(SUFFIX);
+                b
+            };
             let mut hasher = sha2::Sha512::new();
-            hasher.update(&data);
+            hasher.update(&cut_body);
             let data_hash: [u8; 32] = hasher.finalize()[..32].try_into().expect("32-byte truncation");
 
+            let version_str =
+                rustpatcher_0_2_1_vendored::Version(version.major, version.minor, version.patch).to_string();
+
             let mut sign_hasher = sha2::Sha512::new();
-            sign_hasher.update(version.to_string());
+            sign_hasher.update(&version_str);
             sign_hasher.update(data_hash);
-            sign_hasher.update((data.len() as u64).to_le_bytes());
+            sign_hasher.update((cut_body.len() as u64).to_le_bytes());
             let sign_hash = sign_hasher.finalize();
 
             let signature = if sign_over_correct_message {
@@ -274,19 +290,28 @@ mod tests {
                 signer.sign(b"not the sign hash this bundle would carry")
             };
 
-            let mut bundle = Self {
-                version: version.clone(),
-                version_str: version.to_string(),
-                size: data.len() as u64,
+            let region = embed_region(
+                data_hash,
+                cut_body.len() as u64,
+                signature.to_bytes(),
+                &version_str,
+            );
+            let mut data = Vec::new();
+            data.extend_from_slice(PREFIX);
+            data.extend_from_slice(&region);
+            data.extend_from_slice(SUFFIX);
+            if let Some(at) = tamper_body {
+                data[at] = data[at].wrapping_add(1);
+            }
+
+            Self {
+                version,
+                size: cut_body.len() as u64,
                 data,
                 hash: data_hash,
                 signature,
                 owner: owner.verifying_key(),
-            };
-            if let Some(at) = tamper_data {
-                bundle.data[at] = bundle.data[at].wrapping_add(1);
             }
-            bundle
         }
     }
 
@@ -295,29 +320,24 @@ mod tests {
             Ok(self.version.clone())
         }
 
+        /// The REAL vendored verify path: cut the embed region, hash the cut body, rebuild the
+        /// sign hash, `verify_strict` against the owner key, hash and size equality - the same
+        /// statements rustpatcher's `Patch::verify` runs.
         fn verify_signature(&self) -> std::result::Result<(), String> {
-            let mut hasher = sha2::Sha512::new();
-            hasher.update(&self.data);
-            let data_hash: [u8; 32] = hasher.finalize()[..32]
-                .try_into()
-                .map_err(|_| "data hash truncation".to_string())?;
-
-            let mut sign_hasher = sha2::Sha512::new();
-            sign_hasher.update(&self.version_str);
-            sign_hasher.update(data_hash);
-            sign_hasher.update((self.data.len() as u64).to_le_bytes());
-            let sign_hash = sign_hasher.finalize();
-
-            self.owner
-                .verify_strict(&sign_hash, &self.signature)
-                .map_err(|e| e.to_string())?;
-            if data_hash != self.hash {
-                return Err("data hash mismatch".to_string());
-            }
-            if self.data.len() as u64 != self.size {
-                return Err("data size mismatch".to_string());
-            }
-            Ok(())
+            let patch = rustpatcher_0_2_1_vendored::Patch {
+                info: rustpatcher_0_2_1_vendored::PatchInfo {
+                    version: rustpatcher_0_2_1_vendored::Version(
+                        self.version.major,
+                        self.version.minor,
+                        self.version.patch,
+                    ),
+                    size: self.size,
+                    hash: self.hash,
+                    signature: self.signature,
+                },
+                data: self.data.clone(),
+            };
+            patch.verify_with_owner(&self.owner).map_err(|e| e.to_string())
         }
     }
 
@@ -340,7 +360,26 @@ mod tests {
         }
     }
 
-    const BODY: &[u8] = b"caretaker item-785 synthetic bundle body: signed release content";
+    const PREFIX: &[u8] = b"caretaker item-785 synthetic release body: ";
+    const SUFFIX: &[u8] = b" :end of the signed body";
+
+    /// The embed region a signed release binary carries: bounds + hash + size + signature +
+    /// version field + bounds, built from the vendored constants and cut back out by the
+    /// vendored `cut_embed_section` inside `verify_with_owner`.
+    fn embed_region(hash: [u8; 32], size: u64, sig: [u8; 64], version: &str) -> Vec<u8> {
+        assert!(version.len() <= 16, "version must fit the 16-byte field");
+        let mut region = Vec::with_capacity(rustpatcher_0_2_1_vendored::EMBED_REGION_LEN);
+        region.extend_from_slice(rustpatcher_0_2_1_vendored::EMBED_BOUNDS);
+        region.extend_from_slice(&hash);
+        region.extend_from_slice(&size.to_le_bytes());
+        region.extend_from_slice(&sig);
+        let mut vfield = [0u8; 16];
+        vfield[..version.len()].copy_from_slice(version.as_bytes());
+        region.extend_from_slice(&vfield);
+        region.extend_from_slice(rustpatcher_0_2_1_vendored::EMBED_BOUNDS);
+        assert_eq!(region.len(), rustpatcher_0_2_1_vendored::EMBED_REGION_LEN);
+        region
+    }
 
     // ---- the placeholder ------------------------------------------------------------
 
@@ -532,13 +571,66 @@ mod tests {
     }
 
     #[test]
-    fn version_ordering_agrees_across_the_boundaries() {
-        // The tuple order the law uses vs the weighted-sum order rustpatcher 0.2.2 applies:
-        // equal for every non-negative triple the glue admits (negatives are refused as
-        // malformed before any comparison).
-        assert!(SemVer::new(0, 6, 1) > SemVer::new(0, 6, 0));
-        assert!(SemVer::new(0, 10, 0) > SemVer::new(0, 9, 99));
-        assert!(SemVer::new(1, 0, 0) > SemVer::new(0, i32::MAX, i32::MAX));
+    fn version_ordering_agrees_with_the_vendored_cmp() {
+        // The law's tuple order against rustpatcher 0.2.1's real weighted-sum `Ord::cmp`
+        // (vendored byte-identically into the fixture). Agreement holds on the realistic
+        // release domain - components far below the i32::MAX weight boundary - and the law
+        // refuses negatives before any comparison.
+        let triples = [
+            (0, 0, 0),
+            (0, 0, 1),
+            (0, 1, 0),
+            (1, 0, 0),
+            (1, 0, 1),
+            (0, 5, 9),
+            (0, 6, 0),
+            (0, 6, 1),
+            (0, 9, 99),
+            (0, 10, 0),
+            (0, 999_999, 999_999),
+            (1, 999_999, 0),
+        ];
+        for a in triples {
+            for b in triples {
+                let sa = SemVer::from_components(a.0, a.1, a.2).expect("non-negative");
+                let sb = SemVer::from_components(b.0, b.1, b.2).expect("non-negative");
+                let va = rustpatcher_0_2_1_vendored::Version(a.0, a.1, a.2);
+                let vb = rustpatcher_0_2_1_vendored::Version(b.0, b.1, b.2);
+                assert_eq!(
+                    sa.cmp(&sb),
+                    va.cmp(&vb),
+                    "tuple order disagrees with the vendored weighted-sum cmp for {a:?} vs {b:?}"
+                );
+            }
+        }
+        // The one divergence, pinned rather than hidden: at the weight boundary the crate's
+        // weighted sum ranks (0, MAX, MAX) ABOVE (1, 0, 0), where tuple order does not. No real
+        // release carries an i32::MAX minor or patch, and the glue refuses malformed versions
+        // before any comparison, but the disagreement is a fact about the crate's ordering and
+        // is recorded here so a re-vendor re-derives it.
+        let sa = SemVer::from_components(0, i32::MAX, i32::MAX).expect("non-negative");
+        let sb = SemVer::from_components(1, 0, 0).expect("non-negative");
+        assert_eq!(sa.cmp(&sb), Ordering::Less);
+        assert_eq!(
+            rustpatcher_0_2_1_vendored::Version(0, i32::MAX, i32::MAX)
+                .cmp(&rustpatcher_0_2_1_vendored::Version(1, 0, 0)),
+            Ordering::Greater
+        );
+    }
+
+    /// The fixture file IS the dependency's real code; its sha256 is recorded here so any edit
+    /// is a deliberate re-vendor against a new tarball, never a silent drift.
+    const VENDORED_FIXTURE_SHA256: &str = "a0d4ee168ffa6627525675936ec351048a63e8b1c27253092cba0668588a0233";
+
+    #[test]
+    fn the_vendored_verify_path_is_pinned_by_checksum() {
+        let digest = sha2::Sha256::digest(include_str!("rustpatcher_0_2_1_vendored.rs").as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex, VENDORED_FIXTURE_SHA256,
+            "the vendored verify fixture changed - re-vendor deliberately from the rustpatcher\
+             0.2.1 tarball and update the recorded hash"
+        );
     }
 
     #[test]

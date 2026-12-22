@@ -31,7 +31,7 @@ caretaker-harness-policy = { path = "../caretaker-harness-policy" }
 # The self-update path (item 785 slice 1): rustpatcher from crates.io, pinned by version req,
 # never a rev. Optional: a default build compiles none of it (see selfupdate.rs and
 # .item-785/design-record.md — the feature's build is upstream-blocked; the design record holds
-# the four resolution proofs). The exact ed25519 pin is what rustpatcher 0.2.2's tree is built
+# the five resolution proofs). The exact ed25519 pin is what rustpatcher 0.2.2's tree is built
 # against; its loose req would resolve the stable 3.0.0, whose rand_core bump breaks
 # distributed-topic-tracker.
 rustpatcher = { version = "0.2", optional = true }

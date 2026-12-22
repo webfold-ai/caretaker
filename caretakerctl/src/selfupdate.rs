@@ -9,7 +9,7 @@
 //! tracker 0.2.x → ed25519-dalek 3.0.0-pre.1 → curve25519-dalek `=5.0.0-pre.1` → digest built
 //! against the 0.11 rc-era API) cannot coexist in one lock with this workspace's digest-0.11-
 //! final consumers (`hmac 0.13` via aws-sdk-s3 through freighter-storage, sqlx 0.9.1, sha2 0.11).
-//! Four resolution attempts and their proofs are in `.item-785/design-record.md`,
+//! Five resolution attempts and their proofs are in `.item-785/design-record.md`,
 //! "Resolution boundary". Enabling this feature fails to compile inside curve25519-dalek until
 //! upstream (rustonbsd, mirrored at Tasmanian-Cloud/rustpatcher) releases on the stable dalek
 //! stack, or the owner blesses a patched fork. The wiring below is written for that day; a

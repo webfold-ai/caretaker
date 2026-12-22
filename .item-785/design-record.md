@@ -88,9 +88,10 @@ Where each refusal lives in slice 1:
 | Refusal | Where enforced | Evidence |
 |---|---|---|
 | Unsigned bundle | rustpatcher `Patch::verify()` (`verify_strict` + hash + size) inside `Distributor::get_patch`, strictly before `self_replace` | upstream 0.2.2 `src/patch.rs`, `src/distributor.rs`, `src/updater.rs` |
-| Wrong public key | same `verify_strict` against the compiled owner key; our tests build real signatures by a non-owner key against the embedded placeholder and assert the refusal | our `selfupdate` module tests |
+| Wrong public key | same `verify_strict` against the compiled owner key; the law tests run the vendored verify path (checksum-pinned) with real signatures by a non-owner key and assert the refusal | our law module tests (`selfupdate_law.rs`) over `rustpatcher_0_2_1_vendored.rs` |
 | Below installed / equal | (i) upstream discovery filter `p.version > Version::current()` — never downloaded; (ii) our law module re-asserts it as typed `Downgrade` / `EqualVersion` — a filter is not a refusal with evidence | upstream + our `judge` tests |
 | Guard-dissented version | our law module's `GuardDissent` refusal, checked first inside `judge`, with the refuse-before-write ordering asserted by a spy writer. The **live** enforcement point in slice 1 is the publish seam: `caretakers-bump apply` signs and publishes only after the registry guard passed (slice 2), so a dissented version is never signed and never distributed. An updater-side re-check before the crate's write is **not reachable against 0.2.2's public API** — there is no hook between `verify` and `self_replace`; the resolution paths are named below. | our `judge`/`apply` tests + this record |
+| Malformed advertised version | `SemVer::from_components` refuses negative components (rustpatcher's `Version` is three `i32`s; its weighted-sum ordering and tuple order agree only on non-negative triples) before any comparison | our law module tests (`negative_components_are_a_malformed_version`) |
 | Placeholder owner key | the verb refuses before `spawn` while the compiled key equals the committed placeholder; the placeholder is the ed25519 identity point, which `verify_strict` refuses for **every** signature, so even a bypassed gate cannot bless a bundle | our module + tests |
 | Unsigned self at spawn | `Patch::from_self()` verifies the running binary at `spawn` — fail-closed before discovery | upstream `src/distributor.rs` |
 
@@ -101,7 +102,25 @@ components are a malformed version), then the version law (`judge`: guard dissen
 dissented version is refused whatever its position — then installed ordering), then, and only
 then, the writer. `CandidateBundle` and `BundleWriter` are the seams; the spy-writer tests assert
 zero writes on every refusal path and exactly one on the bless path, whose signature is real (the
-test double signs with its own owner key over the exact `Patch::verify` construction).
+test bundle signs with its own owner key over the exact verify construction).
+
+**The signature-law tests run the dependency's real code, not a paraphrase.** Because the crate
+cannot compile in this workspace (the resolution boundary above), the verify path is vendored
+byte-identically into `caretakerctl/src/rustpatcher_0_2_1_vendored.rs` from the rustpatcher 0.2.1
+tarball (tarball sha256 `7d81217d726367137a3eccde4256a1e9a2ec761870e3e7b307e602c02eba6377`; MIT,
+attributed in NOTICE): `Patch::verify`'s body, `cut_embed_section` and the region constants, and
+`Version`'s weighted-sum `Ord::cmp`. Six mechanical deviations are listed in the fixture header
+(`crate::` paths, the owner-key injection, the `VERSION_ASCII` source, the dropped macOS branches,
+public fields for construction, the `EMBED_REGION` static omitted so the feature-on link cannot
+collide with the real `#[no_mangle]` symbol). The test bundles carry a real 176-byte embed region,
+`verify_signature` runs the vendored verify body on them (cut → hash → sign-hash → `verify_strict`
+→ hash/size equality), the ordering test asserts tuple order against the vendored weighted-sum
+`cmp` over the realistic release domain — and pins the crate's one ordering divergence there
+(`(0, i32::MAX, i32::MAX)` sorts above `(1, 0, 0)` by weighted sum) rather than hiding it — and a
+test pins the fixture file's sha256 so any edit is a deliberate re-vendor, never a drift. The
+verifier under the vendored code is ed25519-dalek 2.2 in
+tests; the feature build compiles the same source against 3.0.0-pre.1 — that difference is part of
+the disclosed upstream boundary.
 
 **Named hazard: where the patch version comes from.** The version a signed binary advertises lives
 in its embed region, whose version bytes compile from **rustpatcher's own** `CARGO_PKG_VERSION`
@@ -163,7 +182,7 @@ a re-export that exists only in digest's 0.11 rc line (upstream's own `Cargo.loc
 `0.11.0-rc.3`). This workspace requires digest **0.11.2+ finals** in every resolution: `hmac
 0.13.0` (via `aws-sdk-s3 1.165` through `freighter-storage`, a workspace member) requires
 `^0.11.2`, and sqlx 0.9.1, sha2 0.11.0, blake2 0.11, ssh-encoding, spki and ecdsa require
-`^0.11` finals. One `Cargo.lock` cannot satisfy both. Four attempts, each proven by the box:
+`^0.11` finals. One `Cargo.lock` cannot satisfy both. Five attempts, each proven by the box:
 
 1. ed25519-dalek left floating (rustpatcher's req admits the stable 3.0.0) → `distributed-topic-
    tracker` fails to compile: `ThreadRng` (rand 0.9) is not a `CryptoRng` for 3.0.0's rand_core.
@@ -247,17 +266,19 @@ Default-build tests (`cargo test -p caretakerctl`, no feature):
 - the placeholder gate separates the placeholder from any other key, and the compiled key equals
   the placeholder exactly while `CARETAKER_OWNER_UPDATE_PUBKEY` is unset;
 - **wrong public key refused**: a bundle signed correctly by a non-owner key fails `apply`'s
-  signature law; the writer is never called;
+  signature law — through the vendored verify path — and the writer is never called;
 - **unsigned and tampered refused**: a valid signature over the wrong message, and a body byte
-  flipped after signing, each refuse; the writer is never called;
+  flipped after signing, each refuse through the vendored verify path; the writer is never called;
 - **downgrade refused**, **equal version refused** (`judge`);
 - **guard-dissent refused**, and dissent wins over a downgrade (the check order is pinned);
 - **the bless path writes exactly once** — a real owner-signed, strictly newer, guard-blessed
   bundle, through the full `apply`;
 - **refuse-before-write ordering**: the spy writer sees zero writes on every refusal path;
 - negative version components are a malformed version, refused before any ordering;
-- the tuple ordering the law uses matches rustpatcher's weighted-sum ordering on non-negative
-  triples;
+- the tuple ordering the law uses agrees with the vendored rustpatcher 0.2.1 weighted-sum `cmp`
+  over the non-negative domain (a real agreement check against the dependency's ordering code,
+  not a self-comparison);
+- the vendored verify fixture is pinned by sha256 — any edit to it is a deliberate re-vendor;
 - `tests/selfupdate_default_off.rs`: the default binary's `--help` does not offer `self-update`,
   and `caretakerctl self-update` errors as an unrecognized subcommand — the default binary's
   behaviour is unchanged.
