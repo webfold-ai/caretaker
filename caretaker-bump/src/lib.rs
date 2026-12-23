@@ -54,6 +54,7 @@ pub mod evidence;
 pub mod history;
 pub mod image;
 pub mod plan;
+pub mod publish_seam;
 pub mod registry;
 pub mod rewrite;
 pub mod version;

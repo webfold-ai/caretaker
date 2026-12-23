@@ -49,6 +49,8 @@ mod token_cmd;
 mod rustpatcher_0_2_1_vendored;
 #[cfg(any(test, feature = "self-update"))]
 mod selfupdate_law;
+#[cfg(any(test, feature = "self-update"))]
+mod selfupdate_manifest;
 
 use std::path::PathBuf;
 use std::process::Command as StdCommand;

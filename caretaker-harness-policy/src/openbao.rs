@@ -354,6 +354,27 @@ impl OpenBaoTransit {
         Self::connect(endpoint, token_from_env()?)
     }
 
+    /// Sign arbitrary bytes through the same transit key and the same policy path the policy
+    /// records use (item 654): the update manifest is a document, not an evidence event, so it
+    /// goes through the raw form of the same call. Returns the signature as hex, the form the
+    /// evidence envelope carries; the key version is pinned exactly as [`RecordSigner::sign`]
+    /// pins it, and there is no fallback to any local key.
+    #[instrument(skip_all, err, fields(key = %self.client.endpoint.key_name))]
+    pub fn sign_bytes(&self, message: &[u8]) -> Result<String, OpenBaoError> {
+        let body = json!({
+            "input": base64::engine::general_purpose::STANDARD.encode(message),
+            "prehashed": false,
+        });
+        let path = format!("transit/sign/{}", self.client.endpoint.key_name);
+        let value = self.client.post(&path, &body)?;
+        Self::signature_hex(
+            &value,
+            self.key_version,
+            &self.client.endpoint.key_name,
+            &self.client.endpoint.address,
+        )
+    }
+
     /// The signature OpenBao returned, as the hex string the evidence envelope carries.
     fn signature_hex(
         value: &Value,

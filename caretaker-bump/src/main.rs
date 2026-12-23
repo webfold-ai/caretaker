@@ -19,6 +19,7 @@ use caretaker_bump::crates::CrateReleaseOptions;
 use caretaker_bump::history::{git_log, latest_tag, release_range};
 use caretaker_bump::image::{ImageReleaseOptions, ImageTagRecovery};
 use caretaker_bump::plan::{forced_bump_note, plan_bump};
+use caretaker_bump::publish_seam::{self, CarrierKey, PublishSeamRequest};
 use caretaker_bump::registry::{
     check_repo_registry, load_release_targets, validate_unverified_allowance, HttpRegistrySource,
     RegistryCheckReport, RegistryStatus,
@@ -136,6 +137,42 @@ enum Cmd {
         /// Do not publish crate targets: record the deferral in the release commit and still tag.
         #[arg(long)]
         no_publish: bool,
+
+        /// After the bump, run the publish seam (item 785 slice 2): build the carrier bundle,
+        /// write and ML-DSA-87-sign the update manifest with the item-654 anchor, sign the bundle
+        /// with the seam-owned carrier key, and emit the publishable artefacts under the
+        /// release's update-evidence directory. Default off.
+        #[arg(long)]
+        publish_seam: bool,
+
+        /// The release binary the seam publishes (required with --publish-seam).
+        #[arg(long, requires = "publish_seam")]
+        update_artifact: Option<PathBuf>,
+
+        /// The previous release's binary, recorded as the bundle's delta base.
+        #[arg(long, requires = "publish_seam")]
+        update_base_artifact: Option<PathBuf>,
+
+        /// The carrier key slot (64 hex, owner-only, mode 0400). Required with --publish-seam.
+        #[arg(long, env = "CARETAKER_UPDATE_CARRIER_KEY_FILE", requires = "publish_seam")]
+        update_carrier_key: Option<PathBuf>,
+
+        /// The target platform (default: this host's, `os-arch`).
+        #[arg(long, requires = "publish_seam")]
+        update_platform: Option<String>,
+
+        /// Where the update artefacts go (default:
+        /// `<repo>/target/caretaker-update-evidence/v<version>`).
+        #[arg(long, requires = "publish_seam")]
+        update_evidence_dir: Option<PathBuf>,
+    },
+
+    /// Generate the seam-owned Ed25519 carrier key ONCE, at an owner-only slot (item 785).
+    /// The owner runs this in his own session: the private half never leaves his hands.
+    CarrierKeygen {
+        /// The slot to create (must not exist; written mode 0400).
+        #[arg(long, env = "CARETAKER_UPDATE_CARRIER_KEY_FILE")]
+        key_file: PathBuf,
     },
 
     /// Tag an existing commit without rewriting files.
@@ -280,6 +317,12 @@ fn main() -> Result<()> {
             image_layout,
             image_build_command,
             no_publish,
+            publish_seam,
+            update_artifact,
+            update_base_artifact,
+            update_carrier_key,
+            update_platform,
+            update_evidence_dir,
         } => {
             if no_evidence {
                 anyhow::bail!(
@@ -296,6 +339,35 @@ fn main() -> Result<()> {
             let commits: Vec<ConventionalCommit> = log;
             let plan = plan_bump(&cargo_path, from_version, commits.clone())?;
             let history_earned = plan.next;
+
+            // The seam's prerequisites are checked BEFORE the release is cut: an unreachable
+            // anchor, a loose carrier slot or a missing artifact refuses with nothing written or
+            // tagged. Only after apply succeeds are the artefacts signed and emitted.
+            let seam_inputs = if publish_seam {
+                let artifact_path = update_artifact.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!("--publish-seam requires --update-artifact <the built release binary>")
+                })?;
+                let artifact = std::fs::read(artifact_path)
+                    .with_context(|| format!("reading {}", artifact_path.display()))?;
+                let base_artifact = match update_base_artifact.as_deref() {
+                    Some(path) => {
+                        Some(std::fs::read(path).with_context(|| format!("reading {}", path.display()))?)
+                    }
+                    None => None,
+                };
+                let carrier_path = update_carrier_key.as_deref().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "--publish-seam requires --update-carrier-key <slot> (or {})",
+                        publish_seam::CARRIER_KEY_ENV
+                    )
+                })?;
+                let carrier = CarrierKey::from_key_file(carrier_path)?;
+                // Refuses here, before any mutation, if the ML-DSA anchor is unreachable.
+                let anchor = publish_seam::connect_anchor_from_env()?;
+                Some((artifact, base_artifact, carrier, anchor))
+            } else {
+                None
+            };
 
             let final_plan = match force {
                 Some(s) => {
@@ -359,6 +431,47 @@ fn main() -> Result<()> {
             if !outcome.evidence.is_verifiable() {
                 eprintln!("warning: {}", outcome.evidence.describe());
             }
+
+            if let Some((artifact, base_artifact, carrier, anchor)) = seam_inputs {
+                let version = outcome.to.to_string();
+                let platform = update_platform.unwrap_or_else(publish_seam::host_platform);
+                let out_dir = update_evidence_dir.unwrap_or_else(|| {
+                    cli.repo
+                        .join("target/caretaker-update-evidence")
+                        .join(format!("v{version}"))
+                });
+                let published = publish_seam::publish_update(PublishSeamRequest {
+                    version: &version,
+                    platform: &platform,
+                    artifact: &artifact,
+                    base_artifact: base_artifact.as_deref(),
+                    carrier: &carrier,
+                    anchor: &anchor,
+                    out_dir: &out_dir,
+                })?;
+                println!("update manifest: {}", published.manifest_path.display());
+                println!("update bundle:   {}", published.bundle_path.display());
+                println!("carrier sig:     {}", published.carrier_signature_path.display());
+                println!(
+                    "update anchor:   {} ({} {})",
+                    published.manifest.anchor_key_id, platform, version
+                );
+            }
+        }
+        Cmd::CarrierKeygen { key_file } => {
+            let key = CarrierKey::keygen_file(&key_file)?;
+            println!("carrier key written to {} (mode 0400)", key_file.display());
+            println!("carrier key id:  {}", key.key_id());
+            println!("public half:     {} (hex)", key.public_key_hex());
+            println!(
+                "                 {} (z-base-32, for the rustpatcher embed)",
+                key.public_key_z32()
+            );
+            println!(
+                "embed it on the release build: {}={}",
+                publish_seam::CARRIER_PUBKEY_ENV,
+                key.public_key_hex()
+            );
         }
         Cmd::Tag { version, push } => {
             let v = SemVer::parse(&version)?;
