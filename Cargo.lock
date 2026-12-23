@@ -1411,6 +1411,7 @@ dependencies = [
  "anyhow",
  "aws-lc-rs",
  "blake3",
+ "caretaker-datasource",
  "caretaker-domain",
  "caretaker-evidence",
  "caretaker-harness-policy",
