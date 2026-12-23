@@ -868,6 +868,24 @@ pub struct DuplicateSource {
     pub commits: Vec<String>,
 }
 
+/// A git source a lockfile resolves under a retired organization. A manifest can pin nothing
+/// under one while its lock still builds from it: the pin lives in another repository's manifest
+/// (a transitive dependency's own pin), and this tree compiles from the result all the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RetiredSource {
+    /// The lockfile that resolves it.
+    pub lockfile: PathBuf,
+    /// The crate the source builds.
+    pub package: String,
+    /// The retired organization the source URL is under.
+    pub org: String,
+    /// The source URL as the lockfile resolves it (normalized: scheme, query and commit stripped).
+    pub url: String,
+    /// Git crates in the same lockfile that pull `package` from this source — the pins this
+    /// workspace does not control. Empty when no git crate in this lockfile depends on it.
+    pub dependents: Vec<String>,
+}
+
 /// Every git source resolved at more than one commit.
 #[must_use]
 pub fn duplicate_git_sources(packages: &[LockPackage]) -> Vec<DuplicateSource> {
@@ -1060,6 +1078,10 @@ fn converge_siblings(plan: &mut [(GitPin, Verdict)]) {
 pub struct PinAudit {
     pub plan: Vec<(GitPin, Verdict)>,
     pub duplicates: Vec<(PathBuf, Vec<DuplicateSource>)>,
+    /// Git sources the lockfiles resolve under a retired organization, named by lockfile and
+    /// dependents. A manifest pin under a retired org lands in `plan` as [`Verdict::RetiredOrg`];
+    /// these are the ones no manifest here names.
+    pub retired_sources: Vec<RetiredSource>,
 }
 
 impl PinAudit {
@@ -1115,13 +1137,16 @@ impl PinAudit {
     }
 
     /// The `caretaker-pins check` exit code for this audit: `8` when the first-party basis is not
-    /// released (a first-party pin by `rev`/`branch`, or a URL on a retired organization) — checked
-    /// first, because a tree with a broken basis is not releasable whatever else is wrong; `1`
-    /// stale, `2` unreachable, `4` duplicate source, `0` clean. Held pins do not count (they cannot
-    /// move yet).
+    /// released (a first-party pin by `rev`/`branch`, or a retired organization — named by a
+    /// manifest or resolved by a lockfile) — checked first, because a tree with a broken basis is
+    /// not releasable whatever else is wrong; `1` stale, `2` unreachable, `4` duplicate source,
+    /// `0` clean. Held pins do not count (they cannot move yet).
     #[must_use]
     pub fn exit_code(&self) -> u8 {
-        if !self.unreleased().is_empty() || !self.retired().is_empty() {
+        if !self.unreleased().is_empty()
+            || !self.retired().is_empty()
+            || !self.retired_sources.is_empty()
+        {
             8
         } else if !self.stale().is_empty() {
             1
@@ -1136,7 +1161,9 @@ impl PinAudit {
 }
 
 /// Decide every pin in `pins` against its remote, reconcile the decisions with the lockfile that
-/// builds each manifest, and list the git sources a lockfile resolves at more than one commit.
+/// builds each manifest, list the git sources a lockfile resolves at more than one commit, and
+/// classify every git source the lockfiles resolve, so a retired organization named only by the
+/// lockfile fails the audit too.
 ///
 /// A lockfile is read for every pin's manifest (searching upward, not above `stop` when given) and
 /// for every path in `extra_locks`, so a duplicate source is reported even when no manifest names a
@@ -1154,6 +1181,7 @@ pub async fn audit_pins(
 ) -> Result<PinAudit, PinError> {
     let mut plan = resolve(pins, source, policy).await;
     let mut duplicates: Vec<(PathBuf, Vec<DuplicateSource>)> = Vec::new();
+    let mut retired_sources: Vec<RetiredSource> = Vec::new();
     let mut locks: std::collections::BTreeSet<PathBuf> = plan
         .iter()
         .filter_map(|(p, _)| lockfile_for(&p.manifest, stop))
@@ -1175,10 +1203,33 @@ pub async fn audit_pins(
         plan.extend(mine);
         let dups = duplicate_git_sources(&packages);
         if !dups.is_empty() {
-            duplicates.push((lock, dups));
+            duplicates.push((lock.clone(), dups));
+        }
+        // The verdict also reads the lockfile: every git source it resolves is classified, so a
+        // retired organization named only by a transitive dependency's own pin fails here too.
+        for p in packages.iter().filter(|p| is_git(p)) {
+            let Some(src) = p.source.as_deref() else { continue };
+            let url = normalize_url(src);
+            if let OrgClass::Retired = classify_org(&url) {
+                let dependents = external_dependents(&packages, &p.name, &url)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                retired_sources.push(RetiredSource {
+                    lockfile: lock.clone(),
+                    package: p.name.clone(),
+                    org: org_of(&url).unwrap_or_default(),
+                    url,
+                    dependents,
+                });
+            }
         }
     }
-    Ok(PinAudit { plan, duplicates })
+    Ok(PinAudit {
+        plan,
+        duplicates,
+        retired_sources,
+    })
 }
 
 /// [`audit_pins`] over every manifest under `root`, confined to `root`: only lockfiles at or below
@@ -2071,6 +2122,7 @@ mod tests {
                     commits: vec!["a".into(), "b".into()],
                 }],
             )],
+            retired_sources: Vec::new(),
         };
         assert_eq!(audit.exit_code(), 8, "the basis failure is checked first");
         assert_eq!(audit.unreleased().len(), 1);
@@ -2087,9 +2139,83 @@ mod tests {
                 },
             )],
             duplicates: Vec::new(),
+            retired_sources: Vec::new(),
         };
         assert_eq!(audit.exit_code(), 8);
         assert_eq!(audit.retired().len(), 1);
+    }
+
+    #[test]
+    fn a_lockfile_retired_source_fails_the_exit_code_too() {
+        // No manifest here names a retired org; the lock still resolves one. Same verdict, same
+        // exit: the tree is not releasable onto that basis either.
+        let audit = PinAudit {
+            plan: Vec::new(),
+            duplicates: Vec::new(),
+            retired_sources: vec![RetiredSource {
+                lockfile: PathBuf::from("Cargo.lock"),
+                package: "relayfold".into(),
+                org: "Ptyktos".into(),
+                url: "https://github.com/Ptyktos/relayfold".into(),
+                dependents: vec!["transport".into()],
+            }],
+        };
+        assert_eq!(audit.exit_code(), 8);
+    }
+
+    /// The lockfile shape the finding measured: caretaker's own lock builds `relayfold` from the
+    /// retired org through `transport`, whose manifest pins it by rev. No manifest here names
+    /// `Ptyktos`.
+    const LOCK_WITH_RETIREMENT_TRANSITIVELY: &str = r#"
+[[package]]
+name = "relayfold"
+version = "0.1.0"
+source = "git+https://github.com/Ptyktos/relayfold?rev=afed03555c8bf0b1e3f57e02f423d32e6919c34d#afed03555c8bf0b1e3f57e02f423d32e6919c34d"
+dependencies = [
+    "transport",
+]
+
+[[package]]
+name = "transport"
+version = "0.1.0"
+source = "git+https://github.com/webfold-ai/transport?rev=74e3ce1b177e95e35b21ba3d1ee36a17c17d22e1#74e3ce1b177e95e35b21ba3d1ee36a17c17d22e1"
+dependencies = [
+    "relayfold 0.1.0 (git+https://github.com/Ptyktos/relayfold?rev=afed03555c8bf0b1e3f57e02f423d32e6919c34d#afed03555c8bf0b1e3f57e02f423d32e6919c34d)",
+]
+
+[[package]]
+name = "consumer"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+
+    #[tokio::test]
+    async fn a_lockfile_source_under_a_retired_org_is_a_retired_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lock = tmp.path().join("Cargo.lock");
+        std::fs::write(&lock, LOCK_WITH_RETIREMENT_TRANSITIVELY).unwrap();
+        let audit = audit_pins(
+            Vec::new(),
+            &GitRefDatasource::new(),
+            &Policy::default(),
+            None,
+            &[lock.clone()],
+        )
+        .await
+        .unwrap();
+        assert!(audit.plan.is_empty());
+        assert_eq!(audit.retired_sources.len(), 1, "{:?}", audit.retired_sources);
+        let src = &audit.retired_sources[0];
+        assert_eq!(src.lockfile, lock);
+        assert_eq!(src.package, "relayfold");
+        assert_eq!(src.org, "Ptyktos");
+        assert_eq!(src.url, "https://github.com/Ptyktos/relayfold");
+        assert_eq!(src.dependents, vec!["transport"], "the git crate that pulls it in");
+        assert_eq!(
+            audit.exit_code(),
+            8,
+            "a retired source the lock resolves fails the audit"
+        );
     }
 }
 

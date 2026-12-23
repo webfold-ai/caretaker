@@ -100,7 +100,10 @@ skip-tree = []
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# Exactly the git sources in Cargo.lock; `unknown-git = "deny"` refuses anything else.
+# The git sources a tree may build from: this fleet's own repositories. A source under a retired
+# organization is refused even when Cargo.lock carries it (a transitive dependency's own pin):
+# `cargo deny check sources` trips until that dependency is released off the retired org, which
+# is the point — the tree must not sit on that basis, and an allow entry would hide it.
 allow-git = [
     "https://github.com/webfold-ai/talon",
     "https://github.com/webfold-ai/telos",
@@ -112,7 +115,6 @@ allow-git = [
     "https://github.com/webfold-ai/verdict",
     "https://github.com/webfold-ai/tokenizer",
     "https://github.com/webfold-ai/transport",
-    "https://github.com/Ptyktos/relayfold",
     "https://github.com/webfold-ai/aim",
     "https://github.com/webfold-ai/iotadb",
     "https://github.com/webfold-ai/servelet",

@@ -324,8 +324,12 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
     let unreleased = audit.unreleased().len();
     let retired = audit.retired().len();
     let duplicate_count = audit.duplicate_count();
+    // The one exit code, computed before the audit is taken apart: [`PinAudit::exit_code`] is the
+    // definition; this binary keeps no copy of it.
+    let exit = audit.exit_code();
     let mut plan = audit.plan;
     let duplicates = audit.duplicates;
+    let retired_sources = audit.retired_sources;
 
     if c.json {
         let rows: Vec<_> = plan
@@ -339,6 +343,20 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
     } else {
         for (pin, verdict) in &plan {
             print_row(pin, verdict);
+        }
+        for src in &retired_sources {
+            let pulled = if src.dependents.is_empty() {
+                "no git crate in this lockfile names it".to_owned()
+            } else {
+                format!("pulled in by {}", src.dependents.join(", "))
+            };
+            println!(
+                "RETIRED  {} resolves `{}` from {} under github.com/{} ({pulled})",
+                src.lockfile.display(),
+                src.package,
+                src.url,
+                src.org
+            );
         }
         for (lock, dups) in &duplicates {
             for d in dups {
@@ -355,19 +373,14 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
             }
         }
         println!(
-            "{} pins: {unreleased} unreleased basis, {retired} retired org, {stale} stale, {held} held, {unreachable} unreachable, {duplicate_count} duplicate sources",
-            plan.len()
+            "{} pins: {unreleased} unreleased basis, {retired} retired org, {} retired lockfile sources, {stale} stale, {held} held, {unreachable} unreachable, {duplicate_count} duplicate sources",
+            plan.len(),
+            retired_sources.len()
         );
     }
 
     if !apply {
-        return Ok(ExitCode::from(audit_exit_code(
-            stale,
-            unreachable,
-            unreleased,
-            retired,
-            duplicate_count,
-        )));
+        return Ok(ExitCode::from(exit));
     }
 
     if commit {
@@ -439,31 +452,10 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
     // A tree whose first-party basis is not released still fails after `apply`: what it needs (a
     // release of the dependency, or a repoint away from a retired org) is not something this tool
     // can write, so the exit code says so rather than reporting success.
-    if unreleased + retired > 0 {
+    if unreleased + retired + retired_sources.len() > 0 {
         return Ok(ExitCode::from(8));
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// The `check` exit code from the audit's counts, mirroring [`caretaker_datasource::pins::PinAudit::exit_code`].
-fn audit_exit_code(
-    stale: usize,
-    unreachable: usize,
-    unreleased: usize,
-    retired: usize,
-    duplicates: usize,
-) -> u8 {
-    if unreleased + retired > 0 {
-        8
-    } else if stale > 0 {
-        1
-    } else if unreachable > 0 {
-        2
-    } else if duplicates > 0 {
-        4
-    } else {
-        0
-    }
 }
 
 /// Every file `apply` may rewrite for this plan (manifests and their lockfiles), as they are now.

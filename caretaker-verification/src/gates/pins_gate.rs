@@ -6,9 +6,10 @@
 //! `read_lock`, `duplicate_git_sources`); nothing is re-implemented here. It fails when a pin is
 //! stale (behind its remote's default tip, or on a leftover work branch), when a remote cannot be
 //! read, when `Cargo.lock` holds more than one commit of one git source, when a first-party
-//! dependency (`webfold-ai`, `Tasmanian-Cloud`) is pinned by `rev` or `branch` — a release on top
-//! of that is not a ladder rung — or when a git URL names a retired organization (`Ptyktos`), and
-//! it prints the fix.
+//! dependency (`webfold-ai`, `Tasmanian-Cloud`) is pinned by `rev`, `branch`, or nothing at all —
+//! a release on top of that is not a ladder rung — when a git URL names a retired organization
+//! (`Ptyktos`), or when a lockfile resolves a git source under one (a transitive dependency's own
+//! pin), and it prints the fix.
 
 use std::path::Path;
 
@@ -83,6 +84,20 @@ pub fn pins_failure(workdir: &Path, audit: &PinAudit) -> Option<String> {
             ));
         }
     }
+    for src in &audit.retired_sources {
+        let pulled = if src.dependents.is_empty() {
+            "no git crate in this lockfile names it".to_owned()
+        } else {
+            format!("pulled in by {}", src.dependents.join(", "))
+        };
+        lines.push(format!(
+            "RETIRED  {} resolves `{}` from {} under github.com/{} ({pulled}): the organization is retired, so the tree builds from a dead basis; release the dependency off the retired org and relock",
+            rel(workdir, &src.lockfile),
+            src.package,
+            src.url,
+            src.org
+        ));
+    }
     for (pin, verdict) in audit.stale() {
         if let Verdict::Stale { to, why } = verdict {
             lines.push(format!(
@@ -128,7 +143,7 @@ pub fn pins_failure(workdir: &Path, audit: &PinAudit) -> Option<String> {
                 .to_owned(),
         );
     }
-    if !audit.retired().is_empty() {
+    if !audit.retired().is_empty() || !audit.retired_sources.is_empty() {
         fix.push(
             "fix: repoint the pin at the successor repository and pin it by tag; nothing under a retired organization can be released onto"
                 .to_owned(),
@@ -146,9 +161,10 @@ pub fn pins_failure(workdir: &Path, audit: &PinAudit) -> Option<String> {
         );
     }
     Some(format!(
-        "{} unreleased-basis, {} retired-org, {} stale, {} unreachable, {} duplicate source(s):\n{}\n{}",
+        "{} unreleased-basis, {} retired-org, {} retired lockfile source(s), {} stale, {} unreachable, {} duplicate source(s):\n{}\n{}",
         audit.unreleased().len(),
         audit.retired().len(),
+        audit.retired_sources.len(),
         audit.stale().len(),
         audit.unreachable().len(),
         audit.duplicate_count(),
@@ -248,7 +264,7 @@ impl Driver for PinsDriver {
 mod tests {
     use super::*;
     use crate::gates::testkit::{commit_file, git as tgit, scratch, write};
-    use caretaker_datasource::pins::{DuplicateSource, GitPin, RefKind, Update};
+    use caretaker_datasource::pins::{DuplicateSource, GitPin, RefKind, RetiredSource, Update};
     use caretaker_domain::{
         digest::Digest,
         identifier::{GitSha, PatchId, RepositoryId},
@@ -317,6 +333,7 @@ mod tests {
                     commits: vec!["1111111aaaa".into(), "2222222bbbb".into()],
                 }],
             )],
+            retired_sources: Vec::new(),
         };
         let text = pins_failure(Path::new("/w"), &audit).unwrap();
         for needle in [
@@ -504,6 +521,7 @@ mod tests {
                 },
             )],
             duplicates: Vec::new(),
+            retired_sources: Vec::new(),
         };
         let text = pins_failure(Path::new("/w"), &audit).unwrap();
         assert!(text.contains("UNRELEASED"), "{text}");
@@ -525,10 +543,35 @@ mod tests {
                 },
             )],
             duplicates: Vec::new(),
+            retired_sources: Vec::new(),
         };
         let text = pins_failure(Path::new("/w"), &audit).unwrap();
         assert!(text.contains("RETIRED"), "{text}");
         assert!(text.contains("github.com/Ptyktos"), "{text}");
         assert!(text.contains("repoint it at the successor repository"), "{text}");
+    }
+
+    #[test]
+    fn fails_when_a_lockfile_resolves_a_source_under_a_retired_org() {
+        // No manifest names the retired org; the lock still builds from it (a transitive
+        // dependency's own pin). The gate names the lockfile and the dependents, so the fix has
+        // an address: measured on caretaker itself, where `transport` pins `relayfold` by rev
+        // from the retired org and the lock carries the result.
+        let audit = PinAudit {
+            plan: Vec::new(),
+            duplicates: Vec::new(),
+            retired_sources: vec![RetiredSource {
+                lockfile: PathBuf::from("/w/Cargo.lock"),
+                package: "relayfold".into(),
+                org: "Ptyktos".into(),
+                url: "https://github.com/Ptyktos/relayfold".into(),
+                dependents: vec!["transport".into()],
+            }],
+        };
+        let text = pins_failure(Path::new("/w"), &audit).unwrap();
+        assert!(text.contains("RETIRED"), "{text}");
+        assert!(text.contains("Cargo.lock resolves `relayfold`"), "{text}");
+        assert!(text.contains("pulled in by transport"), "{text}");
+        assert!(text.contains("relock"), "{text}");
     }
 }
