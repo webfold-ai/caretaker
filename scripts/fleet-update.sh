@@ -62,6 +62,7 @@ for repo in "${repos[@]}"; do
     echo "   a git dependency is unreachable (auth, deleted repo or network); not checked:"
     printf '%s\n' "$checkout" | sed 's/^/     /'
     failed=1
+    continue
   elif [ "$status" -eq 8 ]; then
     # A release this pass cannot make: the dependency must be released by its own lane first (or
     # repointed off a retired org). Nothing here may hand-edit the pin; there is no override.
