@@ -363,6 +363,7 @@ mod tests {
                 ),
             ],
             duplicates: Vec::new(),
+            retired_sources: Vec::new(),
         };
         assert!(pins_failure(Path::new("/w"), &audit).is_none());
         let pass = pins_pass_summary(&audit);

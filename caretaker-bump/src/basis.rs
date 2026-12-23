@@ -131,6 +131,7 @@ fn offender_from(pin: &GitPin, line: usize) -> Option<Offender> {
                 RefKind::Rev => "rev",
                 RefKind::Branch => "branch",
                 RefKind::Floating => "no ref",
+                RefKind::Tag => "tag",
             },
             "pin it by `tag` (`caretaker-pins apply --prefer-tags --update-lock` adopts the release at the dependency's tip; release that repository first when it has none)".to_owned(),
         ),
