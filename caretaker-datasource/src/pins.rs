@@ -158,10 +158,15 @@ pub enum OrgClass {
     /// dependency under one of these orgs is part of the consuming tree's basis, and is
     /// releasable only when pinned by `tag`.
     FirstParty,
-    /// An organization that no longer exists. `github.com/Ptyktos/*` is the archived pre-webfold
-    /// basis the tag ladder migrated off (2026-12, Orca item 426; the rung rows in
-    /// `docs/tag-ladder-2026-12.md` are its migration record): its repositories are frozen, and a
-    /// pin under it fails the audit whatever its ref.
+    /// An organization retired by policy. `github.com/Ptyktos/*` is the archived pre-webfold
+    /// basis the tag ladder migrated off (2026-12, Orca item 426). The organization and its
+    /// repositories still resolve on GitHub — `gh api orgs/Ptyktos` answers, and
+    /// `Ptyktos/relayfold` reaches its successor by rename redirect — so "no longer exists"
+    /// would be false; what is retired is the right to release onto it. The renames that emptied
+    /// the org are recorded in this repository's `CHANGELOG.md` (`59197bd`, "rename Ptyktos to
+    /// Webfold across docs, code identifiers and URLs"; `4b7f923`, "rev- and tag-pinned git
+    /// sources name webfold-ai, not Ptyktos"). Its repositories are frozen, and a pin under it
+    /// fails the audit whatever its ref.
     Retired,
     /// Any other org or host: not this fleet's basis.
     Other,
@@ -177,9 +182,10 @@ pub mod orgs {
     /// org names are not case-sensitive.
     pub const FIRST_PARTY: [&str; 2] = ["webfold-ai", "Tasmanian-Cloud"];
 
-    /// Organizations that are gone. `Ptyktos` is the archived pre-webfold basis the tag ladder
-    /// migrated off (2026-12, Orca item 426 — `docs/tag-ladder-2026-12.md` records every rung);
-    /// its repositories are frozen, so a pin under it names a basis nobody can update.
+    /// Organizations retired by policy. `Ptyktos` is the archived pre-webfold basis the tag
+    /// ladder migrated off (2026-12, Orca item 426; the renames are recorded in `CHANGELOG.md`,
+    /// `59197bd` and `4b7f923` — the organization still resolves on GitHub, retired is not
+    /// deleted); its repositories are frozen, so a pin under it names a basis nobody can update.
     pub const RETIRED: [&str; 1] = ["Ptyktos"];
 }
 
