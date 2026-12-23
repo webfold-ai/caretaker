@@ -20,14 +20,28 @@
 # block names. A pin whose ref key never appears in its block is reported as `none`, never guessed.
 # Git URLs are read in double quotes only (the one form this fleet's manifests use).
 #
-# The org lists are the ones `caretaker-pins` and the `Pins` gate enforce
-# (`caretaker-datasource/src/pins.rs`, module `orgs`); this script is the fleet-wide read-only
-# measurement of the same rule. Exit status is non-zero when any repository could not be read.
+# The org lists are read from the one place that enforces them
+# (`caretaker-datasource/src/pins.rs`, module `orgs`) — not restated here; this script is the
+# fleet-wide read-only measurement of the same rule. Exit status is non-zero when any repository
+# could not be read, or when the scanner fails its self-check.
 set -uo pipefail
 
-ORGS="${GH_ORGS:-webfold-ai Tasmanian-Cloud}"
-FIRST_PARTY="webfold-ai Tasmanian-Cloud"
-RETIRED="Ptyktos"
+PINS_RS="${CARETAKER_PINS_RS:-$(cd "$(dirname "$0")/.." && pwd)/caretaker-datasource/src/pins.rs}"
+
+# The org lists from `pins.rs`' `orgs` module: `pub const FIRST_PARTY: [&str; 2] = ["a", "b"];`
+# on one line each. Whitespace-collapsed, so `$FIRST_PARTY` word-splits and the alternation regex
+# builds cleanly.
+orgs_from_source() {
+  local name="$1"
+  sed -n "/pub const ${name}:/{s/^.*= \[//;s/\];.*$//p;}" "$PINS_RS" | tr -d '"' | tr -d ',' | xargs
+}
+FIRST_PARTY="$(orgs_from_source FIRST_PARTY)"
+RETIRED="$(orgs_from_source RETIRED)"
+if [ -z "$FIRST_PARTY" ] || [ -z "$RETIRED" ]; then
+  echo "ERROR: could not read the org lists from $PINS_RS; the audit refuses to guess them" >&2
+  exit 1
+fi
+ORGS="${GH_ORGS:-$FIRST_PARTY}"
 MAX_TAG_PAGES=8
 MAX_PAGES_PER_ORG=20
 
@@ -104,7 +118,7 @@ scan_manifest_body() {
     function org_from(line) {  # the org of the github.com URL on this line
       match(line, "github\\.com[:/](" ORGS_RE ")")
       o = substr(line, RSTART, RLENGTH)
-      sub(/^.*github\\.com[:\/]/, "", o)
+      sub(/^.*github\.com[:\/]/, "", o)
       return o
     }
     function url_from(line) {
@@ -184,7 +198,33 @@ scan_manifest_body() {
 
 # ---------------------------------------------------------------- the audit
 
+# The scanner's self-check: one fixture manifest holding a first-party rev pin and a retired-org
+# URL must scan to exactly those two rows, first-party and retired. When the scanner cannot see
+# pins it knows are there (the over-escaped regex class of bug), the audit is a table of
+# nothing, so it stops before wasting the API walk.
+self_check() {
+  local fixture='[dependencies]
+wirefold = { git = "https://github.com/webfold-ai/wirefold", rev = "28d87579" }
+old = { git = "https://github.com/Ptyktos/relayfold", rev = "c8ffabe" }
+'
+  local out
+  out="$(printf '%s\n' "$fixture" | scan_manifest_body "$ALL_ORGS_RE")" || return 1
+  if ! printf '%s\n' "$out" | grep -q $'^wirefold\trev\twebfold-ai\thttps://github.com/webfold-ai/wirefold$'; then
+    echo "ERROR: scanner self-check: the first-party rev pin was not classified first-party" >&2
+    printf '%s\n' "$out" | sed 's/^/  /' >&2
+    return 1
+  fi
+  if ! printf '%s\n' "$out" | grep -q $'^old\trev\tPtyktos\thttps://github.com/Ptyktos/relayfold$'; then
+    echo "ERROR: scanner self-check: the retired-org URL was not classified retired" >&2
+    printf '%s\n' "$out" | sed 's/^/  /' >&2
+    return 1
+  fi
+}
+
 ALL_ORGS_RE="$(printf '%s' "$FIRST_PARTY $RETIRED" | sed 's/ /|/g')"
+if ! self_check; then
+  exit 1
+fi
 work="$(mktemp -d)"
 trap 'rm -f "$work"/*.tmp; rmdir "$work"' EXIT
 failed=0
