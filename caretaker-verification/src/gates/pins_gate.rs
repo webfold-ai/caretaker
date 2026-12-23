@@ -301,7 +301,7 @@ mod tests {
     fn failure_text_names_each_pin_and_source_and_prints_the_fix() {
         let audit = PinAudit {
             plan: vec![
-                (pin("hashtrinity", "0123456789"), stale("fedcba9876")),
+                (pin("wirefold", "0123456789"), stale("fedcba9876")),
                 (
                     pin("iotadb", "aaaaaaaa"),
                     Verdict::Unreachable {
@@ -321,7 +321,7 @@ mod tests {
         let text = pins_failure(Path::new("/w"), &audit).unwrap();
         for needle in [
             "1 stale, 1 unreachable, 1 duplicate",
-            "STALE  Cargo.toml `hashtrinity`",
+            "STALE  Cargo.toml `wirefold`",
             "0123456 -> fedcba9",
             "UNREACHABLE  Cargo.toml `iotadb`",
             "repository not found",
