@@ -1180,10 +1180,7 @@ impl PinAudit {
     /// `0` clean. Held pins do not count (they cannot move yet).
     #[must_use]
     pub fn exit_code(&self) -> u8 {
-        if !self.unreleased().is_empty()
-            || !self.retired().is_empty()
-            || !self.retired_sources.is_empty()
-        {
+        if !self.unreleased().is_empty() || !self.retired().is_empty() || !self.retired_sources.is_empty() {
             8
         } else if !self.stale().is_empty() {
             1
@@ -2331,7 +2328,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         assert_eq!(src.package, "relayfold");
         assert_eq!(src.org, "Ptyktos");
         assert_eq!(src.url, "https://github.com/Ptyktos/relayfold");
-        assert_eq!(src.dependents, vec!["transport"], "the git crate that pulls it in");
+        assert_eq!(
+            src.dependents,
+            vec!["transport"],
+            "the git crate that pulls it in"
+        );
         assert_eq!(
             audit.exit_code(),
             8,
