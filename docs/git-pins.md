@@ -35,22 +35,34 @@ twice (see “One copy of every git source” below).
 An organization decides what a pin may say (`caretaker-datasource/src/pins.rs`, module `orgs`):
 
 - **first-party** — `github.com/webfold-ai/*` and `github.com/Tasmanian-Cloud/*`: the fleet's own code.
-  A first-party dependency is releasable only when pinned by `tag`. Pinned by `rev` or `branch`, it is
-  `Verdict::UnreleasedBasis` — including a `rev` at the remote tip (previously `Current`, which is how a
-  tag came to be cut on a rev-pinned main) and a live branch (previously `Floating`). One exception
-  keeps the fixer working: a `Stale` that already names a release tag stands, because adopting that
-  release **is** the fix (`--prefer-tags`).
+  A first-party dependency is releasable only when pinned by `tag`. Pinned by `rev`, by `branch`, or by
+  no ref at all, it is `Verdict::UnreleasedBasis` — including a `rev` at the remote tip (previously
+  `Current`, which is how a tag came to be cut on a rev-pinned main), a live branch (previously
+  `Floating`), a ref-less pin (the default branch by another spelling, also previously `Floating`), and
+  a `rev` or `branch` against a remote that offers no HEAD (an empty repository is an answer, not an
+  exemption). The verdict survives `--exclude`, judged without the remote, like the retired-org verdict.
+  One exception keeps the fixer working: a `Stale` that already names a release tag stands, because
+  adopting that release **is** the fix (`--prefer-tags`).
 - **retired** — `github.com/Ptyktos/*`, the archived pre-webfold basis the 2026-12 tag ladder migrated
-  off: `Verdict::RetiredOrg` whatever the ref, even under `--exclude`, and the remote is never contacted.
+  off (retired by policy — the organization still resolves on GitHub; the renames that emptied it are in
+  `CHANGELOG.md`, `59197bd` and `4b7f923`): `Verdict::RetiredOrg` whatever the ref, even under
+  `--exclude`, and the remote is never contacted. The audit also reads the lockfiles: a git source a
+  lockfile resolves under a retired org is `RetiredSource` — named by lockfile and dependents — even
+  when no manifest here pins it (a transitive dependency's own pin; caretaker's own lock builds
+  `relayfold` from `Ptyktos` through `transport`). `deny.toml` no longer allows that URL, so
+  `cargo deny check sources` trips until the dependency is released off the retired org.
 - **other** — every third-party pin keeps the policy it always had; a `rev` there is still allowed.
 
-`caretaker-pins check` exits `8` when either basis verdict is present (before the stale/unreachable/
-duplicate codes, because a tree with a broken basis is not releasable whatever else is wrong), and each
+`caretaker-pins check` exits `8` when either basis verdict is present — a manifest pin or a lockfile
+source under a retired org — before the stale/unreachable/
+duplicate codes, because a tree with a broken basis is not releasable whatever else is wrong, and each
 row prints its fix: the release at the dependency's tip to adopt via `caretaker-pins apply --prefer-tags
 --update-lock`, or "release this repository first" when the tip has none. The Pins gate fails on both
-verdicts. `caretakers-bump plan` and `apply` refuse the release naming every offending manifest line and
+verdicts and on the lockfile sources. `caretakers-bump plan` and `apply` refuse the release naming every
+offending manifest line and
 the fix, with no override flag (the owner's order, 2026-12-22). `scripts/audit-fleet-basis.sh` measures
-the whole fleet read-only over the GitHub API.
+the whole fleet read-only over the GitHub API; it reads its org lists from `pins.rs`, not restated, and
+fails its self-check rather than report a fleet it cannot classify.
 
 ## `caretaker-pins`
 
@@ -75,9 +87,12 @@ Paths are made absolute first, so it works from any directory and for workspace 
 | `rev` | the tip of the remote's default branch; with `--prefer-tags`, its newest semver tag when one sits on that tip |
 | `tag` (a semver) | the newest stable semver tag **in the same tag namespace** (`foo-v1.0.0` is only offered `foo-v…` tags, never another package's release) when newer (a pre-release pin may move to a newer pre-release; a stable pin never downgrades) |
 | `branch` that looks like a work branch (`claude/…`, `ccr-…`, `wip/…`, `tmp/…`, `dependabot/…`, `renovate/…`) or no longer exists | the default branch |
-| any other `branch`, or no ref | unchanged: it floats and `Cargo.lock` holds the commit |
+| any other `branch`, or no ref | unchanged: it floats and `Cargo.lock` holds the commit — unless it is first-party, where any of `rev`, `branch` or no ref is `UNRELEASED` (above) |
 
-`--exclude NAME` is applied before any lookup, so an excluded dependency's remote is never contacted. A
+`--exclude NAME` is applied before any lookup, so an excluded dependency's remote is never contacted.
+Two verdicts survive the skip and are judged without that contact, because hiding them is how releases
+ended up on bases they may not sit on: the retired organization and the first-party basis (a first-party
+`rev`/`branch`/no-ref pin under `--exclude` is `UNRELEASED`, never a `skipped` row). A
 remote that cannot be read (not found, no access, moved) is reported `UNREACHABLE` and left alone; it is
 never guessed at. It resolves with `git ls-remote`, so it uses whatever credentials and
 `url.<base>.insteadOf` rewrites git is already configured with, and never prompts.

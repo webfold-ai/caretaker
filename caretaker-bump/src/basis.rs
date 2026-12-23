@@ -18,6 +18,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
+use tracing::instrument;
 
 use caretaker_datasource::pins::{self, GitPin, OrgClass, PinError, RefKind};
 
@@ -33,7 +34,7 @@ pub struct Offender {
     pub dep: String,
     /// The git URL.
     pub url: String,
-    /// How it is pinned: `rev`, `branch`, or `retired` (a URL on a retired organization).
+    /// How it is pinned: `rev`, `branch`, `no ref`, or `retired` (a URL on a retired organization).
     pub kind: String,
     /// The ref value, when there is one.
     pub value: Option<String>,
@@ -125,10 +126,11 @@ fn offender_from(pin: &GitPin, line: usize) -> Option<Offender> {
             "retired",
             "the organization is retired: repoint the pin at the successor repository and pin it by tag; nothing under a retired organization can be released onto".to_owned(),
         ),
-        (OrgClass::FirstParty, RefKind::Rev | RefKind::Branch) => (
+        (OrgClass::FirstParty, RefKind::Rev | RefKind::Branch | RefKind::Floating) => (
             match pin.kind {
                 RefKind::Rev => "rev",
-                _ => "branch",
+                RefKind::Branch => "branch",
+                RefKind::Floating => "no ref",
             },
             "pin it by `tag` (`caretaker-pins apply --prefer-tags --update-lock` adopts the release at the dependency's tip; release that repository first when it has none)".to_owned(),
         ),
@@ -149,6 +151,7 @@ fn offender_from(pin: &GitPin, line: usize) -> Option<Offender> {
 ///
 /// # Errors
 /// [`PinError`] when a manifest cannot be read or parsed (a failure, never a pass).
+#[instrument(err, skip_all, fields(repo_root = %repo_root.display()))]
 pub fn unreleased_basis(repo_root: &Path) -> Result<Vec<Offender>, PinError> {
     let pins = pins::scan_tree(repo_root)?;
     let mut out = Vec::new();
@@ -171,6 +174,7 @@ pub fn unreleased_basis(repo_root: &Path) -> Result<Vec<Offender>, PinError> {
 /// # Errors
 /// [`BasisRefusal::Scan`] when a manifest cannot be read; [`BasisRefusal::Unreleased`] naming
 /// every offending pin.
+#[instrument(err, skip_all, fields(repo_root = %repo_root.display()))]
 pub fn refuse_unreleased_basis(repo_root: &Path) -> Result<(), BasisRefusal> {
     let offenders = unreleased_basis(repo_root)?;
     if offenders.is_empty() {
@@ -201,7 +205,7 @@ mod tests {
     }
 
     /// A git repository whose manifest pins one first-party dependency by `rev`, one by `tag`,
-    /// one under a retired org, and one third-party by `rev`.
+    /// one under a retired org, one third-party by `rev`, and one first-party by no ref at all.
     fn fixture() -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         git(tmp.path(), &["init", "-q", "-b", "main"]);
@@ -216,6 +220,7 @@ by_rev = { git = "https://github.com/webfold-ai/wirefold", rev = "28d87579" }
 by_tag = { git = "https://github.com/webfold-ai/apeiron", tag = "v0.2.0" }
 retired = { git = "https://github.com/Ptyktos/relayfold", rev = "c8ffabe" }
 third_party = { git = "https://github.com/someone-else/their-lib", rev = "abc1234" }
+floating = { git = "https://github.com/webfold-ai/talon" }
 "#,
         )
         .unwrap();
@@ -230,7 +235,7 @@ third_party = { git = "https://github.com/someone-else/their-lib", rev = "abc123
         let tmp = fixture();
         match refuse_unreleased_basis(tmp.path()).unwrap_err() {
             BasisRefusal::Unreleased { offenders } => {
-                assert_eq!(offenders.len(), 2, "{offenders:?}");
+                assert_eq!(offenders.len(), 3, "{offenders:?}");
                 let rev = offenders.iter().find(|o| o.dep == "by_rev").unwrap();
                 assert_eq!(rev.line, 6, "the manifest line the dependency is declared on");
                 assert_eq!(rev.kind, "rev");
@@ -246,6 +251,24 @@ third_party = { git = "https://github.com/someone-else/their-lib", rev = "abc123
                 // The tag pin and the third-party rev are not offenders.
                 assert!(!offenders.iter().any(|o| o.dep == "by_tag"));
                 assert!(!offenders.iter().any(|o| o.dep == "third_party"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A first-party dependency with no ref at all tracks the default branch — the same basis
+    /// hole in its weakest form, and the refusal names it as such.
+    #[test]
+    fn plan_refuses_a_ref_less_first_party_pin_as_no_ref() {
+        let tmp = fixture();
+        match refuse_unreleased_basis(tmp.path()).unwrap_err() {
+            BasisRefusal::Unreleased { offenders } => {
+                let floating = offenders.iter().find(|o| o.dep == "floating").unwrap();
+                assert_eq!(floating.kind, "no ref", "{floating:?}");
+                assert_eq!(floating.value, None);
+                assert!(floating.fix.contains("--prefer-tags"), "{}", floating.fix);
+                let message = refuse_unreleased_basis(tmp.path()).unwrap_err().to_string();
+                assert!(message.contains("floating"), "{message}");
             }
             other => panic!("{other:?}"),
         }
@@ -290,7 +313,7 @@ third_party = { git = "https://github.com/someone-else/their-lib", rev = "abc123
         let crate::apply::ApplyError::UnreleasedBasis(refusal) = err else {
             panic!("expected the basis refusal, got {err:?}");
         };
-        assert_eq!(refusal.offenders().len(), 2, "{refusal}");
+        assert_eq!(refusal.offenders().len(), 3, "{refusal}");
         // Nothing was written: the checkout is byte-identical and no release commit exists.
         assert_eq!(std::fs::read_to_string(&cargo).unwrap(), before);
         assert!(!tmp.path().join("CHANGELOG.md").exists());

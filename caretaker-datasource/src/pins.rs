@@ -132,10 +132,10 @@ pub enum Verdict {
     Skipped {
         why: String,
     },
-    /// A first-party dependency is not pinned by a release tag: a `rev` or a `branch` names a
-    /// basis that is not a release, and a tag cut on top of it is not a ladder rung — a tag on a
-    /// rev-pinned main is the item 772 class. Not [`Verdict::Stale`] even when the pin also sits
-    /// behind the remote's tip: the fix is the release, not another commit hash.
+    /// A first-party dependency is not pinned by a release tag: a `rev`, a `branch`, or no ref
+    /// at all names a basis that is not a release, and a tag cut on top of it is not a ladder
+    /// rung — a tag on a rev-pinned main is the item 772 class. Not [`Verdict::Stale`] even when
+    /// the pin also sits behind the remote's tip: the fix is the release, not another commit hash.
     UnreleasedBasis {
         /// The fix: the release to adopt with `caretaker-pins apply --prefer-tags --update-lock`,
         /// or "release this repository first" when the dependency's tip carries none.
@@ -481,10 +481,13 @@ fn unscoped_release_at(refs: &RemoteRefs, at: &str) -> Option<String> {
 ///
 /// The organization decides first: a URL on a retired organization is [`Verdict::RetiredOrg`] whatever
 /// its ref (and even when `exclude` names it — the org is dead, and hiding that is how releases ended
-/// up on the archived basis). Then the usual rules decide by remote; last, a first-party dependency
-/// pinned by `rev` or `branch` becomes [`Verdict::UnreleasedBasis`] wherever the usual rules would
-/// have passed it (`Current` at the tip, `Floating` on a live branch, or `Stale` at a commit that is
-/// not a release).
+/// up on the archived basis). Then the basis rules, which also run before `exclude` (the owner's
+/// "never" has no override to switch off): a first-party dependency pinned by `rev`, by `branch`, or
+/// by no ref at all becomes [`Verdict::UnreleasedBasis`] wherever the usual rules would have passed
+/// it (`Current` at the tip, `Floating` on a live branch, or `Stale` at a commit that is not a
+/// release) — and a first-party `rev` or `branch` is unreleased even when the remote has nothing to
+/// offer, an empty repository being an answer and not an exemption. Last, the usual rules decide by
+/// remote.
 #[must_use]
 pub fn decide(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
     if let OrgClass::Retired = classify_org(&pin.url) {
@@ -492,19 +495,26 @@ pub fn decide(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
             org: org_of(&pin.url).unwrap_or_default(),
         };
     }
-    if is_excluded(pin, policy) {
-        return Verdict::Skipped {
-            why: "excluded".into(),
+    // The basis verdicts do not need the remote's cooperation: a first-party pin is unreleased
+    // whatever the remote turns out to be, and a remote with no HEAD is consulted nothing into
+    // evidence. Judged before the remote's rules so their skip cannot read as a pass.
+    if matches!(classify_org(&pin.url), OrgClass::FirstParty)
+        && matches!(pin.kind, RefKind::Rev | RefKind::Branch)
+        && refs.head.is_none()
+    {
+        return Verdict::UnreleasedBasis {
+            fix: basis_fix(pin, refs),
         };
     }
     let verdict = decide_by_remote(pin, refs, policy);
-    // The basis hole: a first-party `rev` at the remote's tip decides `Current` and a live
-    // first-party `branch` decides `Floating` — neither is stale, so both used to pass, and a
-    // release was cut on top of them. A first-party basis is releasable only on a tag. One
-    // exception keeps the fixer working: a `Stale` that already names a release tag IS the fix
-    // (`--prefer-tags` adopts it), so it stands.
+    // The basis hole: a first-party `rev` at the remote's tip decides `Current`, a live
+    // first-party `branch` decides `Floating`, and a ref-less one — the default branch by another
+    // spelling — decides the same without even naming a branch. None of them is stale, so all
+    // three used to pass, and a release was cut on top of them. A first-party basis is releasable
+    // only on a tag. One exception keeps the fixer working: a `Stale` that already names a release
+    // tag IS the fix (`--prefer-tags` adopts it), so it stands.
     if matches!(classify_org(&pin.url), OrgClass::FirstParty)
-        && matches!(pin.kind, RefKind::Rev | RefKind::Branch)
+        && matches!(pin.kind, RefKind::Rev | RefKind::Branch | RefKind::Floating)
     {
         match &verdict {
             Verdict::Stale { to, .. } if to.kind == RefKind::Tag => {}
@@ -515,6 +525,13 @@ pub fn decide(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict {
             }
             _ => {}
         }
+    }
+    // `exclude` silences the usual rules, not the basis verdicts: those are judged above, as the
+    // retired-org verdict is, and survive it.
+    if is_excluded(pin, policy) {
+        return Verdict::Skipped {
+            why: "excluded".into(),
+        };
     }
     verdict
 }
@@ -671,10 +688,14 @@ fn decide_by_remote(pin: &GitPin, refs: &RemoteRefs, policy: &Policy) -> Verdict
 
 /// Look up every distinct remote once and decide every pin.
 ///
-/// Excluded pins are skipped **before** any lookup: an excluded dependency (typically a private
-/// one this tool should not touch) is never contacted, so its remote being unreachable cannot
-/// turn a clean check into a failure. The lookups are composed with `join_all` and run on the
-/// caller's executor; nothing is spawned here (`AGENTS.md`: only the daemon schedules work).
+/// Excluded pins are skipped before any lookup: an excluded dependency (typically a private one
+/// this tool should not touch) is never contacted, so its remote being unreachable cannot turn a
+/// clean check into a failure. Two verdicts survive that skip, judged without the remote exactly
+/// because it is not contacted: the retired organization (its URL fails whatever the remote would
+/// say) and the first-party basis (a `rev`, a `branch` or no ref at all is unreleased whatever
+/// the remote would offer — `exclude` is not an override). The lookups are composed with
+/// `join_all` and run on the caller's executor; nothing is spawned here (`AGENTS.md`: only the
+/// daemon schedules work).
 pub async fn resolve(
     pins: Vec<GitPin>,
     source: &GitRefDatasource,
@@ -699,6 +720,16 @@ pub async fn resolve(
             let verdict = if let OrgClass::Retired = classify_org(&pin.url) {
                 Verdict::RetiredOrg {
                     org: org_of(&pin.url).unwrap_or_default(),
+                }
+            } else if is_excluded(&pin, policy)
+                && matches!(classify_org(&pin.url), OrgClass::FirstParty)
+                && matches!(pin.kind, RefKind::Rev | RefKind::Branch | RefKind::Floating)
+            {
+                // The basis is judged whatever `exclude` says, as the retired org is — and
+                // without the remote, which `exclude` keeps untouched. The ref kind alone
+                // decides; the fix is the one a remote with nothing to offer names.
+                Verdict::UnreleasedBasis {
+                    fix: basis_fix(&pin, &RemoteRefs::default()),
                 }
             } else if is_excluded(&pin, policy) {
                 Verdict::Skipped {
@@ -1103,7 +1134,7 @@ impl PinAudit {
             .collect()
     }
 
-    /// First-party pins not on a release tag: pinned by `rev` or `branch`.
+    /// First-party pins not on a release tag: pinned by `rev`, by `branch`, or by no ref at all.
     #[must_use]
     pub fn unreleased(&self) -> Vec<&(GitPin, Verdict)> {
         self.plan
@@ -1137,8 +1168,8 @@ impl PinAudit {
     }
 
     /// The `caretaker-pins check` exit code for this audit: `8` when the first-party basis is not
-    /// released (a first-party pin by `rev`/`branch`, or a retired organization — named by a
-    /// manifest or resolved by a lockfile) — checked first, because a tree with a broken basis is
+    /// released (a first-party pin by `rev`/`branch`/no ref, or a retired organization — named by
+    /// a manifest or resolved by a lockfile) — checked first, because a tree with a broken basis is
     /// not releasable whatever else is wrong; `1` stale, `2` unreachable, `4` duplicate source,
     /// `0` clean. Held pins do not count (they cannot move yet).
     #[must_use]
@@ -1161,9 +1192,7 @@ impl PinAudit {
 }
 
 /// Decide every pin in `pins` against its remote, reconcile the decisions with the lockfile that
-/// builds each manifest, list the git sources a lockfile resolves at more than one commit, and
-/// classify every git source the lockfiles resolve, so a retired organization named only by the
-/// lockfile fails the audit too.
+/// builds each manifest, and list the git sources a lockfile resolves at more than one commit.
 ///
 /// A lockfile is read for every pin's manifest (searching upward, not above `stop` when given) and
 /// for every path in `extra_locks`, so a duplicate source is reported even when no manifest names a
@@ -2000,6 +2029,30 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_excluded_first_party_pin_is_an_unreleased_basis_not_a_skip() {
+        // The resolve-level form of the same finding: an excluded first-party pin is never
+        // contacted, and its basis is judged without that contact — never a `skipped` row.
+        let p = party_pin("webfold-ai", "wirefold", RefKind::Rev, Some("92a8863"));
+        let other = party_pin("someone-else", "their-lib", RefKind::Rev, Some("92a8863"));
+        let policy = Policy {
+            exclude: vec!["wirefold".into(), "their-lib".into()],
+            ..Policy::default()
+        };
+        let plan = resolve(vec![p, other], &GitRefDatasource::new(), &policy).await;
+        match &plan[0].1 {
+            Verdict::UnreleasedBasis { fix } => {
+                assert!(fix.contains("release this repository first"), "{fix}");
+            }
+            other_v => panic!("{:?}", other_v),
+        }
+        assert!(
+            matches!(&plan[1].1, Verdict::Skipped { .. }),
+            "an excluded non-first-party pin is still just skipped: {:?}",
+            plan[1].1
+        );
+    }
+
     #[test]
     fn a_first_party_tag_pin_passes() {
         let p = party_pin("webfold-ai", "wirefold", RefKind::Tag, Some("v0.2.0"));
@@ -2042,6 +2095,68 @@ mod tests {
             ..Policy::default()
         };
         assert!(matches!(decide(&p, &refs(), &policy), Verdict::RetiredOrg { .. }));
+    }
+
+    #[test]
+    fn a_first_party_floating_pin_is_an_unreleased_basis() {
+        // No ref is the default branch by another spelling — the same hole, in its weakest form.
+        // At a released tip the fix is the release `--prefer-tags` would adopt.
+        let p = party_pin("webfold-ai", "wirefold", RefKind::Floating, None);
+        match decide(&p, &refs(), &Policy::default()) {
+            Verdict::UnreleasedBasis { fix } => {
+                assert!(fix.contains("v0.2.0"), "{fix}");
+                assert!(fix.contains("--prefer-tags"), "{fix}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // With nothing released at the tip the fix is the release itself.
+        let mut r = refs();
+        r.tags.remove("v0.2.0");
+        match decide(&p, &r, &Policy::default()) {
+            Verdict::UnreleasedBasis { fix } => {
+                assert!(fix.contains("release this repository first"), "{fix}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_first_party_basis_verdict_survives_exclude() {
+        // Measured finding: `caretaker-pins check --exclude wirefold` on a first-party rev at the
+        // tip exited 0 with the row `skipped … (excluded)`. The basis verdict is judged before
+        // `exclude`, as the retired-org verdict already is.
+        let p = party_pin(
+            "webfold-ai",
+            "wirefold",
+            RefKind::Rev,
+            Some("1111111111111111111111111111111111111111"),
+        );
+        let policy = Policy {
+            exclude: vec!["wirefold".into()],
+            ..Policy::default()
+        };
+        match decide(&p, &refs(), &policy) {
+            Verdict::UnreleasedBasis { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_first_party_pin_on_a_remote_with_no_head_is_an_unreleased_basis() {
+        // An empty repository answers too: the remote's skip must not read as a pass (the rule
+        // the comment above `a_remote_with_no_head_is_still_judged_by_its_organization` states).
+        let rev = party_pin("webfold-ai", "wirefold", RefKind::Rev, Some("92a8863"));
+        match decide(&rev, &RemoteRefs::default(), &Policy::default()) {
+            Verdict::UnreleasedBasis { fix } => {
+                assert!(fix.contains("release this repository first"), "{fix}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let branch = party_pin("webfold-ai", "wirefold", RefKind::Branch, Some("main"));
+        assert!(matches!(
+            decide(&branch, &RemoteRefs::default(), &Policy::default()),
+            Verdict::UnreleasedBasis { .. }
+        ));
     }
 
     #[tokio::test]
