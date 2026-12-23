@@ -2317,7 +2317,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
             &GitRefDatasource::new(),
             &Policy::default(),
             None,
-            &[lock.clone()],
+            std::slice::from_ref(&lock),
         )
         .await
         .unwrap();
