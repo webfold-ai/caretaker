@@ -54,13 +54,22 @@ for repo in "${repos[@]}"; do
     echo "   uncommitted changes; skipped"; continue
   fi
 
-  # `check` exits 1 when something is stale, 2 when only unreachable, 0 when current.
+  # `check` exits 8 when the first-party basis is unreleased (a first-party rev/branch pin, or a
+  # retired-org URL), 1 when something is stale, 2 when only unreachable, 0 when current.
   checkout="$("$PINS" check --root "$repo" $prefer 2>&1)"; status=$?
   if [ "$status" -eq 2 ]; then
     # Nothing stale that we could read, but a remote could not be read: a failed run, not a clean one.
     echo "   a git dependency is unreachable (auth, deleted repo or network); not checked:"
     printf '%s\n' "$checkout" | sed 's/^/     /'
     failed=1
+    continue
+  elif [ "$status" -eq 8 ]; then
+    # A release this pass cannot make: the dependency must be released by its own lane first (or
+    # repointed off a retired org). Nothing here may hand-edit the pin; there is no override.
+    echo "   a first-party git dependency is not pinned by a release tag (item 772); release the dependency repository and re-pin, or repoint it off the retired org:"
+    printf '%s\n' "$checkout" | sed 's/^/     /'
+    failed=1
+    continue
   elif [ "$status" -eq 1 ]; then
     "$PINS" apply --root "$repo" $prefer --update-lock --commit || { echo "   pin update failed"; failed=1; continue; }
   elif [ "$status" -ge 3 ]; then

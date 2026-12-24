@@ -156,9 +156,7 @@ fn benchmark_number(number: &str) -> bool {
     let Some((first, rest)) = integer.split_once(',') else {
         return digits(integer);
     };
-    digits(first)
-        && first.len() <= 3
-        && rest.split(',').all(|group| group.len() == 3 && digits(group))
+    digits(first) && first.len() <= 3 && rest.split(',').all(|group| group.len() == 3 && digits(group))
 }
 
 fn complete_benchmark(result: &str) -> bool {
@@ -883,7 +881,8 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
     #[test]
     fn incomplete_benchmarks_cannot_complete_a_target() {
-        let footer = "test result: ok. 1 passed; 0 failed; 0 ignored; 1 measured; 0 filtered out; finished in 0.01s";
+        let footer =
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 1 measured; 0 filtered out; finished in 0.01s";
         for sample in ["", "42", "5.00 ns/iter (+/- 1.00", "1,2 ns/iter (+/- 0)"] {
             let output = format!(
                 "Running unittests src/lib.rs (target/debug/deps/demo)\nrunning 2 tests\n\
@@ -900,8 +899,14 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
     #[test]
     fn benchmark_measurement_does_not_preserve_a_prior_pass() {
         let measured = PASS
-            .replace("test keep ... ok", &format!("{NOTICE}\ntest keep ... bench: 1,234.50 ns/iter (+/- 0.20) = 8 MB/s"))
-            .replace("1 passed; 0 failed; 0 ignored; 0 measured", "0 passed; 0 failed; 0 ignored; 1 measured");
+            .replace(
+                "test keep ... ok",
+                &format!("{NOTICE}\ntest keep ... bench: 1,234.50 ns/iter (+/- 0.20) = 8 MB/s"),
+            )
+            .replace(
+                "1 passed; 0 failed; 0 ignored; 0 measured",
+                "0 passed; 0 failed; 0 ignored; 1 measured",
+            );
         let run = parse_libtest(&measured);
         check_consistent(&run).unwrap();
         assert_eq!(run.parsed.passed, 0);

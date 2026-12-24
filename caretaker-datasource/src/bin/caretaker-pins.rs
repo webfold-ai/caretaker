@@ -6,9 +6,11 @@
 //! caretaker-pins package [--root DIR|Cargo.toml]      print the root [package].name (exit 1 if none)
 //! ```
 //!
-//! `check` exits 1 when any pin is stale (so CI and a scheduler can act on it), 2 when nothing is
-//! stale but a remote could not be read, 4 when nothing else is wrong but a git source resolves at
-//! more than one commit (two copies compile), 0 otherwise. `apply` rewrites the manifests, optionally
+//! `check` exits 8 when the first-party dependency basis is not released — a first-party pin by
+//! `rev`/`branch`, or a git URL on a retired organization ([`caretaker_datasource::pins::orgs`]) —
+//! 1 when any pin is stale (so CI and a scheduler can act on it), 2 when nothing is stale but a
+//! remote could not be read, 4 when nothing else is wrong but a git source resolves at more than
+//! one commit (two copies compile), 0 otherwise. `apply` rewrites the manifests, optionally
 //! refreshes `Cargo.lock` for the bumped crates (`--update-lock`, as `cargo update -p … --precise
 //! <commit>`, the only resolver call `AGENTS.md` allows), and optionally commits as
 //! `fix(deps): …` (`--commit`) — a conventional commit that `caretakers-bump` turns into a patch
@@ -319,9 +321,15 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
     let stale = audit.stale().len();
     let unreachable = audit.unreachable().len();
     let held = audit.held().len();
+    let unreleased = audit.unreleased().len();
+    let retired = audit.retired().len();
     let duplicate_count = audit.duplicate_count();
+    // The one exit code, computed before the audit is taken apart: [`PinAudit::exit_code`] is the
+    // definition; this binary keeps no copy of it.
+    let exit = audit.exit_code();
     let mut plan = audit.plan;
     let duplicates = audit.duplicates;
+    let retired_sources = audit.retired_sources;
 
     if c.json {
         let rows: Vec<_> = plan
@@ -335,6 +343,20 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
     } else {
         for (pin, verdict) in &plan {
             print_row(pin, verdict);
+        }
+        for src in &retired_sources {
+            let pulled = if src.dependents.is_empty() {
+                "no git crate in this lockfile names it".to_owned()
+            } else {
+                format!("pulled in by {}", src.dependents.join(", "))
+            };
+            println!(
+                "RETIRED  {} resolves `{}` from {} under github.com/{} ({pulled})",
+                src.lockfile.display(),
+                src.package,
+                src.url,
+                src.org
+            );
         }
         for (lock, dups) in &duplicates {
             for d in dups {
@@ -350,19 +372,15 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
                 );
             }
         }
-        println!("{} pins: {stale} stale, {held} held, {unreachable} unreachable, {duplicate_count} duplicate sources", plan.len());
+        println!(
+            "{} pins: {unreleased} unreleased basis, {retired} retired org, {} retired lockfile sources, {stale} stale, {held} held, {unreachable} unreachable, {duplicate_count} duplicate sources",
+            plan.len(),
+            retired_sources.len()
+        );
     }
 
     if !apply {
-        return Ok(if stale > 0 {
-            ExitCode::from(1)
-        } else if unreachable > 0 {
-            ExitCode::from(2)
-        } else if duplicate_count > 0 {
-            ExitCode::from(4)
-        } else {
-            ExitCode::SUCCESS
-        });
+        return Ok(ExitCode::from(exit));
     }
 
     if commit {
@@ -430,6 +448,12 @@ async fn run(c: &Common, apply: bool, update_lock: bool, commit: bool) -> Result
     }
     if commit {
         commit_changes(&plan, &changed)?;
+    }
+    // A tree whose first-party basis is not released still fails after `apply`: what it needs (a
+    // release of the dependency, or a repoint away from a retired org) is not something this tool
+    // can write, so the exit code says so rather than reporting success.
+    if unreleased + retired + retired_sources.len() > 0 {
+        return Ok(ExitCode::from(8));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -581,6 +605,10 @@ fn print_row(pin: &GitPin, verdict: &Verdict) {
         }
         Verdict::Held { why } => println!("held       {at}  {from}  ({why})"),
         Verdict::Unreachable { detail } => println!("UNREACHABLE {at}  {detail}"),
+        Verdict::UnreleasedBasis { fix } => println!("UNRELEASED  {at}  {from}  ({fix})"),
+        Verdict::RetiredOrg { org } => {
+            println!("RETIRED     {at}  (github.com/{org} is retired; repoint the pin at its successor repository and pin it by tag)");
+        }
         Verdict::Skipped { why } => println!("skipped    {at}  ({why})"),
     }
 }
