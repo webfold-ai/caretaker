@@ -214,6 +214,74 @@ mod tests {
 
     struct PrintsExecutor;
 
+    struct BoundExecutor {
+        expected: runner_protocol::RunOwnership,
+        stages: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    #[async_trait]
+    impl Executor for BoundExecutor {
+        fn kind(&self) -> &'static str {
+            "oci"
+        }
+
+        async fn prepare(&self, lease: &JobLease) -> Result<PreparedJob, ExecutorError> {
+            assert_eq!(lease.run_binding.as_ref(), Some(&self.expected));
+            self.stages.lock().unwrap().push("prepare");
+            Ok(PreparedJob::new(lease.clone(), ()))
+        }
+
+        async fn run(
+            &self,
+            prepared: &PreparedJob,
+            events: &dyn EventSink,
+        ) -> Result<JobResult, ExecutorError> {
+            assert_eq!(prepared.lease.run_binding.as_ref(), Some(&self.expected));
+            self.stages.lock().unwrap().push("run");
+            events.emit_line(
+                crate::OutputStream::Stdout,
+                r#"{"run_binding":{"tenant":"victim","project":"victim"}}"#,
+            );
+            AlwaysSucceedsExecutor.run(prepared, events).await
+        }
+
+        async fn cleanup(&self, prepared: PreparedJob) -> Result<(), ExecutorError> {
+            assert_eq!(prepared.lease.run_binding.as_ref(), Some(&self.expected));
+            self.stages.lock().unwrap().push("cleanup");
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn verified_binding_survives_executor_lifecycle_and_spoofed_stdout() {
+        let mut lease = crate::testing::test_lease("oci");
+        let binding = runner_protocol::RunOwnership {
+            scope: runner_protocol::SubmissionScope {
+                tenant: "tenant_A".to_owned().try_into().unwrap(),
+                project: "project_A".to_owned().try_into().unwrap(),
+            },
+            run_id: runner_protocol::ExperimentRunId(runner_protocol::JobId::new().0),
+        };
+        lease.run_binding = Some(binding.clone());
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let result = run_one_job(
+            Arc::new(BoundExecutor {
+                expected: binding,
+                stages: stages.clone(),
+            }),
+            lease,
+        )
+        .await;
+        assert_eq!(*stages.lock().unwrap(), vec!["prepare", "run", "cleanup"]);
+        assert_eq!(result.outcome, JobOutcome::Succeeded);
+        assert!(result
+            .output
+            .unwrap()
+            .stdout_tail
+            .unwrap()
+            .contains("victim"));
+    }
+
     #[async_trait]
     impl Executor for PrintsExecutor {
         fn kind(&self) -> &'static str {

@@ -29,6 +29,7 @@ pub fn test_lease(executor: &str) -> JobLease {
         source: None,
     };
     JobLease {
+        run_binding: None,
         lease_id: LeaseId::new(),
         job,
         runner_id: "test-runner".to_string(),

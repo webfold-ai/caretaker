@@ -36,9 +36,14 @@ pub mod lease;
 pub mod result;
 
 pub use capabilities::RunnerCapabilities;
+pub use caretaker_domain::run_submission::{
+    ExperimentRunId, RunOwnership, SubmissionProject, SubmissionScope, SubmissionTenant,
+    SubmittedJob,
+};
 pub use envelope::{sign, verify, EnvelopeError, SignedEnvelope};
 pub use job::{
     JobId, JobSpec, JobSpecError, NetworkPolicy, ResourceLimits, SourceSpec, TrustClass,
 };
 pub use lease::{JobLease, LeaseId};
+pub type JobSubmission = SubmittedJob<JobSpec>;
 pub use result::{JobOutcome, JobOutput, JobResult, OutputArtifact, STDOUT_TAIL_MAX_BYTES};

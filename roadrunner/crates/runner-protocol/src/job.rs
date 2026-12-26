@@ -370,6 +370,24 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_signed_job_verifies_as_an_unbound_submission() {
+        let original = spec(TrustClass::Trusted, NetworkPolicy::None);
+        let signed = crate::sign(original.clone(), b"synthetic-test-key").unwrap();
+        let bytes = serde_json::to_vec(&signed).unwrap();
+        let submission: crate::SignedEnvelope<crate::JobSubmission> =
+            serde_json::from_slice(&bytes).unwrap();
+        crate::verify(&submission, b"synthetic-test-key").unwrap();
+        assert_eq!(submission.payload.job, original);
+        assert!(submission.payload.run_binding.is_none());
+        // The old worker can also verify new unbound producers byte for byte.
+        let bytes =
+            serde_json::to_vec(&crate::sign(submission.payload, b"synthetic-test-key").unwrap())
+                .unwrap();
+        let legacy: crate::SignedEnvelope<JobSpec> = serde_json::from_slice(&bytes).unwrap();
+        crate::verify(&legacy, b"synthetic-test-key").unwrap();
+    }
+
+    #[test]
     fn job_ids_are_unique_and_time_ordered() {
         let a = JobId::new();
         let b = JobId::new();

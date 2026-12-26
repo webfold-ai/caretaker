@@ -28,6 +28,7 @@ pub mod qa_store;
 pub mod queue;
 pub mod redact;
 pub mod review;
+pub mod run_submission;
 pub mod stamp;
 
 pub use change::{

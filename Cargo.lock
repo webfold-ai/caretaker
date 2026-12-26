@@ -5915,6 +5915,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -8589,6 +8590,7 @@ dependencies = [
 name = "runner-protocol"
 version = "0.1.0"
 dependencies = [
+ "caretaker-domain",
  "chrono",
  "hex",
  "hmac 0.12.1",
