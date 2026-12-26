@@ -47,6 +47,7 @@ use async_trait::async_trait;
 use resp_client::{RespConnection, RespError, RespReply, RespScalar};
 use runner_core::{LeaseClient, LeaseClientError};
 use runner_protocol::{envelope, JobId, JobLease, JobResult, JobSpec, LeaseId, RunnerCapabilities};
+use runner_protocol::{ExperimentRunId, JobSubmission, RunOwnership, SubmissionScope};
 
 #[derive(Clone)]
 pub struct IotadbConfig {
@@ -230,11 +231,45 @@ impl IotadbLeaseClient {
     }
 
     /// Queue one job. The run id is the job id; pass it to [`Self::await_result`].
+    /// This legacy path carries no experiment ownership.
+    #[tracing::instrument(err, skip_all)]
     pub async fn submit_job(&self, spec: &JobSpec) -> Result<(), LeaseClientError> {
+        self.enqueue(&JobSubmission {
+            job: spec.clone(),
+            run_binding: None,
+        })
+        .await
+    }
+
+    /// Bind a new job and experiment run to trusted submission scope. The caller
+    /// must resolve `scope` outside workload input (e.g. operator configuration).
+    /// Shared queue signing-key holders are trusted producers, not tenant users.
+    /// Fresh IDs prevent workload-selected job IDs from overwriting another run.
+    #[tracing::instrument(err, skip_all)]
+    pub async fn submit_run(
+        &self,
+        spec: &JobSpec,
+        scope: SubmissionScope,
+    ) -> Result<JobSubmission, LeaseClientError> {
+        let mut job = spec.clone();
+        job.job_id = JobId::new();
+        let submission = JobSubmission {
+            job,
+            run_binding: Some(RunOwnership {
+                scope,
+                run_id: ExperimentRunId(JobId::new().0),
+            }),
+        };
+        self.enqueue(&submission).await?;
+        Ok(submission)
+    }
+
+    async fn enqueue(&self, submission: &JobSubmission) -> Result<(), LeaseClientError> {
+        let spec = &submission.job;
         spec.validate()
             .map_err(|e| LeaseClientError::Request(format!("invalid job: {e}")))?;
         let id = spec.job_id.to_string();
-        let bytes = self.sign(spec.clone(), "job spec")?;
+        let bytes = self.sign(submission, "job submission")?;
         let job_key = format!("{}{}", self.cfg.job_key_prefix, id);
         self.call(
             &[
@@ -339,12 +374,12 @@ impl LeaseClient for IotadbLeaseClient {
                 "job spec missing or expired for {id}"
             )));
         };
-        let signed: envelope::SignedEnvelope<JobSpec> = serde_json::from_slice(&bytes)
+        let signed: envelope::SignedEnvelope<JobSubmission> = serde_json::from_slice(&bytes)
             .map_err(|e| LeaseClientError::MalformedResponse(format!("job spec parse: {e}")))?;
         envelope::verify(&signed, &self.cfg.signing_key).map_err(|_| {
             LeaseClientError::MalformedResponse(format!("job spec signature invalid for {id}"))
         })?;
-        let job = signed.payload;
+        let JobSubmission { job, run_binding } = signed.payload;
         if job.job_id.to_string() != id {
             return Err(LeaseClientError::MalformedResponse(format!(
                 "job spec id mismatch for {id}"
@@ -358,6 +393,7 @@ impl LeaseClient for IotadbLeaseClient {
         Ok(Some(JobLease {
             lease_id: LeaseId::new(),
             job,
+            run_binding,
             runner_id: capabilities.runner_id.clone(),
             granted_at: now,
             // The pop is the claim; there is no renewal. Populated because `JobLease` is shared.
@@ -479,6 +515,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scoped_submissions_keep_operator_ownership_and_allocate_isolated_ids() {
+        let addr = spawn_iotadb().await;
+        let producer = client(&addr, "scoped", KEY);
+        let worker = client(&addr, "scoped", KEY);
+        let mut workload = serde_json::to_value(spec()).unwrap();
+        // Workload JSON is not the submission envelope. Even a matching field
+        // name and ownership-shaped environment entries confer no authority.
+        workload["run_binding"] = serde_json::json!({"scope": {"tenant": "victim", "project": "victim"}, "run_id": JobId::new().0});
+        let mut workload: JobSpec = serde_json::from_value(workload).unwrap();
+        workload
+            .env
+            .push(("LORE_SUBMISSION_TENANT".into(), "victim".into()));
+        let scope = |tenant: &str| SubmissionScope {
+            tenant: tenant.to_owned().try_into().unwrap(),
+            project: "project_A".to_owned().try_into().unwrap(),
+        };
+        let a = producer
+            .submit_run(&workload, scope("tenant_A"))
+            .await
+            .unwrap();
+        let b = producer
+            .submit_run(&workload, scope("tenant_B"))
+            .await
+            .unwrap();
+        assert_ne!(a.job.job_id, workload.job_id);
+        assert_ne!(a.job.job_id, b.job.job_id);
+        assert_ne!(a.run_binding, b.run_binding);
+        assert_ne!(
+            a.run_binding.as_ref().unwrap().run_id,
+            b.run_binding.as_ref().unwrap().run_id
+        );
+        for expected in [&a, &b] {
+            let lease = worker.poll_lease(&caps()).await.unwrap().unwrap();
+            assert_eq!(lease.job, expected.job);
+            assert_eq!(lease.run_binding, expected.run_binding);
+            worker
+                .report_result(&result(
+                    lease.job.job_id,
+                    lease.lease_id,
+                    JobOutcome::Succeeded,
+                ))
+                .await
+                .unwrap();
+        }
+        for expected in [a, b] {
+            let got = producer
+                .await_result(
+                    &expected.job.job_id.to_string(),
+                    Duration::from_millis(5),
+                    Duration::from_secs(1),
+                )
+                .await
+                .unwrap();
+            assert_eq!(got.job_id, expected.job.job_id);
+        }
+    }
+
+    #[tokio::test]
+    async fn changing_or_removing_signed_ownership_is_rejected() {
+        let addr = spawn_iotadb().await;
+        let producer = client(&addr, "tampered", KEY);
+        let worker = client(&addr, "tampered", KEY);
+        for field in ["tenant", "project", "run_id", "remove"] {
+            let submitted = producer
+                .submit_run(
+                    &spec(),
+                    SubmissionScope {
+                        tenant: "tenant_A".to_owned().try_into().unwrap(),
+                        project: "project_A".to_owned().try_into().unwrap(),
+                    },
+                )
+                .await
+                .unwrap();
+            let mut signed =
+                serde_json::to_value(envelope::sign(submitted.clone(), KEY).unwrap()).unwrap();
+            match field {
+                "tenant" | "project" => {
+                    signed["payload"]["run_binding"]["scope"][field] = "victim".into()
+                }
+                "run_id" => {
+                    signed["payload"]["run_binding"][field] =
+                        serde_json::to_value(JobId::new().0).unwrap()
+                }
+                _ => {
+                    signed["payload"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("run_binding");
+                }
+            }
+            let key = format!("lore:job:{}", submitted.job.job_id);
+            let bytes = serde_json::to_vec(&signed).unwrap();
+            producer
+                .call(
+                    &[b"SET", key.as_bytes(), &bytes],
+                    Duration::from_secs(1),
+                    "tamper fixture",
+                )
+                .await
+                .unwrap();
+            let err = worker.poll_lease(&caps()).await.unwrap_err();
+            assert!(
+                err.to_string().contains("signature invalid"),
+                "{field}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn submit_claim_report_await_round_trip() {
         let addr = spawn_iotadb().await;
         let producer = client(&addr, "q", KEY);
@@ -492,6 +637,7 @@ mod tests {
             .unwrap()
             .expect("a job is queued");
         assert_eq!(lease.job, s);
+        assert_eq!(lease.run_binding, None);
         // The pop is the claim: a second poll finds nothing.
         assert!(worker.poll_lease(&caps()).await.unwrap().is_none());
 

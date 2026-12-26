@@ -31,6 +31,38 @@ cargo build --release -p lore-runner
 
 You need a running `iotadb` server for the queue. Delivery from the queue is at most once; see the `lease-client-iotadb` crate documentation.
 
+### Submission-owned runs (item 411 prerequisite)
+
+`lore-submit` accepts a workload `JobSpec` on stdin. When the operator sets both
+`LORE_SUBMISSION_TENANT` and `LORE_SUBMISSION_PROJECT` in the submitter's environment,
+it calls `IotadbLeaseClient::submit_run`: new job and experiment run UUIDs are generated,
+and the tenant/project/run binding is signed together with the workload. IDs accept
+1–128 ASCII letters, digits, underscores or hyphens. A missing half or invalid ID
+fails before enqueue. The binding and assigned job ID are printed on stderr; stdout
+remains the `JobResult`, and result polling uses the assigned job ID.
+
+These settings belong to the trusted producer process. They must come from operator
+configuration or a control plane that has already authenticated and authorized the
+submission. They are not a tenant authentication API. All holders of the shared queue
+signing key are trusted producers; use separate queues and keys for separate trust
+domains. A workload's JSON, environment entries, image metadata and stdout cannot set
+this binding. Existing `submit_job` calls and a CLI with neither setting remain
+unbound; they cannot be attributed to an experiment by guessing from their output.
+
+The worker verifies the signed `JobSubmission` before copying its optional binding
+into `JobLease`. `Daemon` passes that lease to `Executor::prepare`; `OciExecutor` keeps
+it in `PreparedJob` across run and cleanup. Upgrade workers before enabling scoped
+producers: legacy workers reject a bound envelope rather than discarding its binding.
+Unbound producers and updated workers keep the legacy signed payload compatible.
+
+This prerequisite does not create an experiment sink record or collect resource
+samples. CPU/memory acceptance still needs a disposable OCI job's executor measurements
+persisted to the iotaDB experiment sink, replayed after reopen, and read back for that
+job's tenant/project/run with cross-run negative controls. GPU acceptance needs actual
+device-backed utilization samples associated with the owning job. Chart acceptance
+needs those persisted series on the owning run's record page and browser evidence;
+synthetic persistence/replay alone establishes neither sampling nor chart acceptance.
+
 ## Scope and non-goals
 
 - It does not speak the GitHub Actions or GitLab runner protocols. An importer that turns their workflow files into jobs is a possible later layer.

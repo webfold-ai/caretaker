@@ -38,6 +38,9 @@ impl std::fmt::Display for LeaseId {
 pub struct JobLease {
     pub lease_id: LeaseId,
     pub job: JobSpec,
+    /// Verified submission metadata; never recovered from workload output or image labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_binding: Option<crate::RunOwnership>,
     pub runner_id: String,
     pub granted_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
@@ -57,6 +60,7 @@ mod tests {
 
     fn lease(expires_at: DateTime<Utc>) -> JobLease {
         JobLease {
+            run_binding: None,
             lease_id: LeaseId::new(),
             job: JobSpec {
                 job_id: JobId::new(),
