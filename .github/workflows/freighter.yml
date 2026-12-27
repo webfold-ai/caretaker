@@ -152,8 +152,35 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build Docker image
-        run: docker build --file freighter/docker/Dockerfile --tag freighter:ci .
-
+        run: |
+          set -o pipefail
+          docker build --file freighter/docker/Dockerfile --tag freighter:ci . 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Record the image receipt (what a deployer pins)
+        # This job does not push. These lines are the receipt of what it built: the source closure,
+        # the base images the build resolved, the binary's sha256, the image's ID and layers, and the
+        # runtime package set. Two runs of this job at one commit printing the same binary sha256 are
+        # the reproducibility evidence (Orca item 182; the registry image has no published digest).
+        run: |
+          set -euo pipefail
+          {
+            echo "source_sha=$(git rev-parse HEAD)"
+            echo "freighter_tree=$(git rev-parse HEAD:freighter)"
+            echo "cargo_lock_sha256=$(sha256sum Cargo.lock | cut -d' ' -f1)"
+            echo "dockerfile_sha256=$(sha256sum freighter/docker/Dockerfile | cut -d' ' -f1)"
+            grep -o -E '(rust:1-trixie|debian:trixie-slim)@sha256:[0-9a-f]{64}' "$RUNNER_TEMP/build.log" | sort -u | sed -E 's/^(.*)@/base_image=\1@/'
+            echo "binary_sha256=$(docker run --rm --entrypoint sha256sum freighter:ci /usr/local/bin/freighter | cut -d' ' -f1)"
+            echo "freighter_version=$(docker run --rm --entrypoint freighter freighter:ci --version | tr -d '\r')"
+            docker image inspect --format 'image_id={{.Id}} os_arch={{.Os}}/{{.Architecture}} created={{.Created}} layers={{json .RootFS.Layers}}' freighter:ci
+            docker run --rm --entrypoint sh freighter:ci -c 'cat /etc/debian_version; dpkg-query -W' | sed -E 's/^/runtime_package=/'
+          } | tee "$RUNNER_TEMP/receipt.txt"
+      - name: Job summary
+        run: cat "$RUNNER_TEMP/receipt.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Attach the receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: freighter-image-receipt
+          retention-days: 14
+          path: "${{ runner.temp }}/receipt.txt"
   semgrep:
     name: semgrep-oss (freighter/)
     runs-on: ubuntu-latest
