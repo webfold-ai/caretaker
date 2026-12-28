@@ -38,6 +38,7 @@
 
 mod app_auth;
 mod credential;
+pub mod issue_scout;
 mod token_slot;
 pub use app_auth::{GitHubAppTokenProvider, MintedToken};
 pub use credential::{CredentialError, GitHubAppCredential};
