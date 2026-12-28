@@ -6,6 +6,9 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 pub struct Config<I: IndexProvider, A: AuthProvider> {
     pub service: ServiceConfig,
+    /// Optional operator-pinned public APT snapshot; local-only admission.
+    #[serde(default)]
+    pub apt_snapshot: Option<freighter_server::apt_snapshot::SnapshotConfig>,
     #[serde(flatten)]
     pub index_config: I::Config,
     #[serde(flatten)]

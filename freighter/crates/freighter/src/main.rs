@@ -65,6 +65,7 @@ async fn main() -> anyhow::Result<()> {
 
     let config::Config {
         service,
+        apt_snapshot,
         index_config,
         auth_config,
         store,
@@ -80,6 +81,18 @@ async fn main() -> anyhow::Result<()> {
             "private registry requires authenticated index and download access"
         );
     }
+
+    // This compatibility slice serves only verified public package bytes. No
+    // generic proxy or reuse of an authenticated registry's trust boundary.
+    let apt_router = if let Some(config) = &apt_snapshot {
+        freighter_server::apt_snapshot::validate_mount(
+            service.address, service.metrics_address, service.auth_required,
+            args.private_registry, service.oci.enabled,
+        ).map_err(anyhow::Error::msg)?;
+        Some(freighter_server::apt_snapshot::router(config).map_err(anyhow::Error::msg)?)
+    } else {
+        None
+    };
 
     let oci = service.oci.clone();
     freighter_server::check_oci_startup(
@@ -153,12 +166,13 @@ async fn main() -> anyhow::Result<()> {
         Box::new(storage_client),
         Box::new(auth_client),
         |state| {
+            let extra = apt_router.unwrap_or_else(axum::Router::new);
             #[cfg(feature = "oci")]
             if let Some(registry) = oci_registry {
-                return freighter_server::oci::from_parts(registry, state);
+                return extra.merge(freighter_server::oci::from_parts(registry, state));
             }
             let _ = state;
-            axum::Router::new()
+            extra
         },
     );
 

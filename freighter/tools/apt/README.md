@@ -1,0 +1,13 @@
+# Operator-pinned APT snapshot and package cache
+
+Opt-in native Freighter route for signed public archive snapshots; no separate registry or generic forward proxy. Existing Cargo/OCI service behavior is preserved when unset. The verified snapshot stores original release signatures and selected package metadata, bound to an operator-supplied manifest digest. Existing APT signed-by and freshness checks remain enabled. No unsigned downgrade, client-controlled origin, CONNECT tunnel, or TLS interception.
+
+The optional apt-warm feature permits exact signed package descriptors from a fixed Debian public HTTPS origin only. It bounds size/time, verifies complete bytes against the signed index, coalesces misses by digest, commits through verified partials and atomic creation under an exclusive operator-owned cache lock, and fails closed on corruption, expiry or quota pressure. Cache capacity is bounded; eviction and automatic metadata generation adoption are intentionally not implemented. This is a reverse source endpoint, not a drop-in replacement for arbitrary Acquire::http::Proxy clients.
+
+The new route must be configured only on an isolated loopback public-archive instance, with no private registry or OCI co-mount; it is off unless explicit operator config is supplied. No configuration, root paths, tenant data, credentials or deployed endpoint are provided in this source candidate. Keep the existing package cache until qualified migration and rollback.
+
+## Qualification
+
+Fresh native scoped locked replay of the exact route and warm modules: 7/7 tests with apt-warm, 5/5 feature off (five repeated controls). Local actual Axum HTTP and synthetic byte-array fixtures prove cold-singleflight, exact cached bytes, offline warm recovery, expiry, range/conditional behavior, corrupt data refusal, bounded held bodies, exclusive lock and disk-quota pressure. The separate genuine signed Debian fixture test is ignored by default because no source data is bundled. Prior original source receipt ran it and an isolated apt-get update against genuine signed metadata; real package fetch remains unverified. The synthetic GPG fixture generator is included for disposable environments, but fresh execution here was blocked by gpg-agent startup before any key was generated.
+
+The fresh scoped build uses Axum/Reqwest/Serde/Tokio without production TLS feature. Root workspace lock/build, production HTTPS chain validation, real .deb cold/warm/offline, metadata generation refresh/retention, bounded eviction and fleet canary remain required. No package installation or service deployment was performed. Preserve Freighter upstream licensing/NOTICE.

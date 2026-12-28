@@ -11,6 +11,8 @@ publish = ["crates-io", "freighter", "freighter-staging", "freighter-local"]
 repository = "https://github.com/cloudflare/freighter"
 
 [features]
+# Opt-in fixed-origin verified APT package warming, no arbitrary proxy.
+apt-warm = ["dep:reqwest", "reqwest/rustls-tls", "tokio/time"]
 # The OCI Distribution surface. Default OFF at compile time and, separately, at run time (`service.oci.enabled`).
 oci = ["dep:summ-server", "dep:summ-registry", "dep:base64", "dep:summ-storage", "dep:freighter-oci-iotadb-blobs", "summ-server/rocksdb"]
 # Test-only: also compiles the pure-Rust redb engine so the integration tests need no C++ build.
@@ -69,7 +71,7 @@ summ-storage = { package = "freighter-oci-summ-storage", path = "../freighter-oc
 summ-core = { package = "freighter-oci-summ-core", path = "../freighter-oci-summ-core" }
 async-trait = "0.1.89"
 hyper = { version = "1.8.1", default-features = false }
-tower = { version = "0.5.3", default-features = false }
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tempfile = "3.24.0"
 freighter-auth = { path = "../freighter-auth", version = "2.0.1", features = ["ory-testkit"] }
 base64 = "0.22.1"

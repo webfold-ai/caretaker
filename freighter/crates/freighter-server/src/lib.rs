@@ -32,6 +32,8 @@ pub mod api;
 
 pub mod downloads;
 
+pub mod apt_snapshot;
+
 #[cfg(feature = "oci")]
 pub mod oci;
 

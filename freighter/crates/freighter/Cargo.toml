@@ -35,6 +35,8 @@ cfg-if = "1.0.4"
 tempfile = "3.24.0"
 
 [features]
+# Operator-pinned public APT cache: the default build keeps warming off.
+apt-warm = ["freighter-server/apt-warm"]
 # The filesystem index is the default so that a plain build of the workspace (caretaker CI: cargo check
 # --workspace) compiles this binary; it is what every shipped build selects. A build that asks for
 # postgresql-index-backend gets Postgres even with the default on (see src/main.rs).
