@@ -27,7 +27,7 @@ const FRESH_SECONDS: u64 = 900;
 /// This configuration must come from a reviewed server-owned catalog, never
 /// from an untrusted request. The label must specifically identify ordinary
 /// contribution work (not a generic bug, security or incident label).
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CuratedRepo {
     pub catalog_scope: String,
@@ -52,9 +52,45 @@ pub struct Contribution {
 pub struct Report {
     pub discovery: Coverage,
     pub contributions: Vec<Contribution>,
+    catalog: CuratedRepo,
+    observed_at: u64,
 }
 
 impl Report {
+    /// Project a previously retrieved snapshot against the current reviewed
+    /// catalog entry. This performs no upstream request. Only the host's
+    /// operator scheduler can hold and replace a Report. Never deserialize
+    /// an untrusted report or accept the current catalog from a public caller.
+    pub fn readout(&self, current: &CuratedRepo, now: u64) -> Result<Value, ReadError> {
+        if current != &self.catalog {
+            return Err(ReadError::ScopeChanged);
+        }
+        if !catalog_valid(current, now)
+            || now < self.observed_at
+            || now - self.observed_at > FRESH_SECONDS
+        {
+            return Err(ReadError::Unavailable);
+        }
+        if self.discovery == Coverage::RateLimited {
+            return Err(ReadError::RateLimited);
+        }
+        if self.discovery == Coverage::Unavailable {
+            return Err(ReadError::Unavailable);
+        }
+        Ok(self.to_json())
+    }
+    /// Byte-integrity envelope for a server-owned published static snapshot.
+    /// Hash the exact UTF-8 payload string. This is not a signature or a
+    /// substitute for authenticated operator publication at the site origin.
+    pub fn export(&self, current: &CuratedRepo, now: u64) -> Result<Value, ReadError> {
+        use sha2::{Digest, Sha256};
+        let payload = serde_json::to_string(&self.readout(current, now)?)
+            .map_err(|_| ReadError::Unavailable)?;
+        let sha256 = hex::encode(Sha256::digest(payload.as_bytes()));
+        Ok(
+            serde_json::json!({"schema":"caretaker.issue-scout-envelope.v1","payload":payload,"sha256":sha256}),
+        )
+    }
     /// Stable local readout. No raw provider messages or actor IDs are exposed.
     pub fn to_json(&self) -> Value {
         let discovery = match self.discovery {
@@ -84,6 +120,11 @@ impl Report {
             .collect();
         serde_json::json!({"schema":"caretaker.issue-scout.v1",
             "scope":"bounded_public_evidence_not_a_guarantee","discovery":discovery,
+            "source":"github_public_rest","cohort":"ordinary_public_contribution",
+            "policy_observed_at":self.catalog.policy_observed_at,
+            "repository":format!("{}/{}",self.catalog.owner,self.catalog.name),
+            "repository_id":self.catalog.repository_id,"observed_at":self.observed_at,
+            "expires_at":self.observed_at.min(self.catalog.policy_observed_at).saturating_add(FRESH_SECONDS),
             "contributions":contributions})
     }
 }
@@ -648,6 +689,8 @@ async fn collect<T: Transport>(
     Ok(Report {
         discovery,
         contributions,
+        catalog: repo.clone(),
+        observed_at: now,
     })
 }
 
@@ -818,6 +861,80 @@ mod tests {
         assert_eq!(
             r.to_json()["contributions"][0]["source_observed_at"],
             NOW - 1
+        );
+    }
+    #[tokio::test]
+    async fn cached_projection_requires_current_exact_catalog_and_time() {
+        let cfg = config();
+        let r = replay(
+            normal(issue_row(0), page(json!([])), page(json!([]))),
+            cfg.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.readout(&cfg, NOW).unwrap()["repository_id"], 41);
+        assert_eq!(r.readout(&cfg, NOW).unwrap()["expires_at"], NOW + 899);
+        let envelope = r.export(&cfg, NOW).unwrap();
+        println!("ISSUE_SCOUT_TEST_ENVELOPE={envelope}");
+        let payload = envelope["payload"].as_str().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(payload).unwrap(),
+            r.readout(&cfg, NOW).unwrap()
+        );
+        use sha2::{Digest, Sha256};
+        assert_eq!(
+            envelope["sha256"],
+            hex::encode(Sha256::digest(payload.as_bytes()))
+        );
+        assert_eq!(
+            r.readout(&cfg, NOW + 900).unwrap_err(),
+            ReadError::Unavailable
+        );
+        assert_eq!(
+            r.readout(&cfg, NOW - 1).unwrap_err(),
+            ReadError::Unavailable
+        );
+        let mut revised = cfg;
+        revised.ordinary_labels = vec!["documentation".into()];
+        assert_eq!(
+            r.readout(&revised, NOW).unwrap_err(),
+            ReadError::ScopeChanged
+        );
+    }
+    #[tokio::test]
+    async fn empty_observed_is_distinct_from_unavailable() {
+        let cfg = config();
+        let empty = replay(
+            vec![
+                (BASE, page(repo())),
+                (LIST, page(json!([]))),
+                (BASE, page(repo())),
+            ],
+            cfg.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            empty.readout(&cfg, NOW).unwrap()["discovery"],
+            "complete_bounded_window"
+        );
+        assert_eq!(
+            empty.readout(&cfg, NOW).unwrap()["contributions"],
+            json!([])
+        );
+        let unobserved = replay(
+            vec![
+                (BASE, page(repo())),
+                (LIST, Err(ReadError::Unavailable)),
+                (BASE, page(repo())),
+            ],
+            cfg.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            unobserved.readout(&cfg, NOW).unwrap_err(),
+            ReadError::Unavailable
         );
     }
     #[tokio::test]

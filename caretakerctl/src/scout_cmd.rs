@@ -14,6 +14,10 @@ pub struct ScoutArgs {
     /// and policy_observed_at (UTC epoch seconds from the review).
     #[arg(long)]
     pub catalog: PathBuf,
+    /// Emit a byte-integrity envelope for a server-owned static publication.
+    /// The operator must verify the source, keep publication fresh and replace it atomically.
+    #[arg(long)]
+    pub snapshot: bool,
 }
 
 fn parse_catalog(reader: impl Read) -> Result<CuratedRepo> {
@@ -33,7 +37,15 @@ pub async fn run(args: ScoutArgs) -> Result<()> {
         .read(&repo)
         .await
         .map_err(|e| anyhow!("issue scout: {e:?}"))?;
-    println!("{}", serde_json::to_string_pretty(&report.to_json())?);
+    let value = if args.snapshot {
+        let now = u64::try_from(chrono::Utc::now().timestamp()).context("invalid system time")?;
+        report
+            .export(&repo, now)
+            .map_err(|e| anyhow!("issue scout snapshot: {e:?}"))?
+    } else {
+        report.to_json()
+    };
+    println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
 }
 
