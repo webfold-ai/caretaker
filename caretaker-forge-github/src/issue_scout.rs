@@ -27,7 +27,7 @@ const FRESH_SECONDS: u64 = 900;
 /// This configuration must come from a reviewed server-owned catalog, never
 /// from an untrusted request. The label must specifically identify ordinary
 /// contribution work (not a generic bug, security or incident label).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CuratedRepo {
     pub catalog_scope: String,
@@ -1100,3 +1100,5 @@ mod tests {
         );
     }
 }
+
+pub mod refresh;
