@@ -1,0 +1,10 @@
+{
+  "catalog_scope": "webfold-public-oss-catalog",
+  "owner": "webfold-ai",
+  "name": "glossa",
+  "repository_id": 1370645759,
+  "ordinary_labels": [
+    "good first issue"
+  ],
+  "policy_observed_at": 1798460570
+}

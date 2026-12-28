@@ -1,0 +1,10 @@
+{
+  "catalog_scope": "webfold-public-oss-catalog",
+  "owner": "webfold-ai",
+  "name": "statfold",
+  "repository_id": 1461268315,
+  "ordinary_labels": [
+    "good first issue"
+  ],
+  "policy_observed_at": 1798460570
+}
