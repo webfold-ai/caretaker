@@ -10,9 +10,9 @@
 //! https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api
 use async_trait::async_trait;
 use caretaker_forge::issue_scout::{
-    classify, normalize_comment, ActorKind, Binding, ClaimAction, ClaimEvent, ClaimSource,
-    Coverage, IssueEvidence, IssueState, LinkRelation, LinkState, LinkedChange, PolicyState,
-    ScoutResult, ScoutStatus, Snapshot,
+    classify, normalize_comment, ActorKind, BeginnerReadiness, Binding, ClaimAction, ClaimEvent,
+    ClaimSource, Coverage, IssueEvidence, IssueState, LinkRelation, LinkState, LinkedChange,
+    PolicyState, ScoutResult, ScoutStatus, Snapshot,
 };
 use serde_json::Value;
 use std::{collections::BTreeSet, time::Duration};
@@ -27,7 +27,8 @@ const FRESH_SECONDS: u64 = 900;
 /// This configuration must come from a reviewed server-owned catalog, never
 /// from an untrusted request. The label must specifically identify ordinary
 /// contribution work (not a generic bug, security or incident label).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CuratedRepo {
     pub catalog_scope: String,
     pub owner: String,
@@ -53,6 +54,39 @@ pub struct Report {
     pub contributions: Vec<Contribution>,
 }
 
+impl Report {
+    /// Stable local readout. No raw provider messages or actor IDs are exposed.
+    pub fn to_json(&self) -> Value {
+        let discovery = match self.discovery {
+            Coverage::Complete => "complete_bounded_window",
+            Coverage::Partial => "partial",
+            Coverage::RateLimited => "rate_limited",
+            Coverage::Unavailable => "unavailable",
+        };
+        let contributions: Vec<Value> = self
+            .contributions
+            .iter()
+            .map(|c| {
+                let status = match c.result.status {
+                    ScoutStatus::LikelyUnclaimed => "likely_unclaimed",
+                    ScoutStatus::Unavailable => "unavailable",
+                    ScoutStatus::Unknown => "unknown",
+                    ScoutStatus::Excluded => "excluded",
+                };
+                let beginner = match c.result.beginner_readiness {
+                    BeginnerReadiness::BeginnerEstimate => "beginner_estimate",
+                    BeginnerReadiness::NotEstablished => "not_established",
+                };
+                serde_json::json!({"number":c.number,"url":c.url,"title":c.title,
+                "status":status,"reason":c.result.reason.as_str(),
+                "source_observed_at":c.result.source_observed_at,"beginner_readiness":beginner})
+            })
+            .collect();
+        serde_json::json!({"schema":"caretaker.issue-scout.v1",
+            "scope":"bounded_public_evidence_not_a_guarantee","discovery":discovery,
+            "contributions":contributions})
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadError {
     InvalidCatalog,
@@ -112,9 +146,16 @@ trait Transport: Sync {
 #[async_trait]
 impl Transport for PublicGitHubSource {
     async fn get(&self, path: &str) -> Result<Page, ReadError> {
+        self.get_url(&format!("https://api.github.com{path}")).await
+    }
+}
+
+impl PublicGitHubSource {
+    // Private so only the fixed production origin or cfg(test) loopback can use it.
+    async fn get_url(&self, url: &str) -> Result<Page, ReadError> {
         let mut res = self
             .client
-            .get(format!("https://api.github.com{path}"))
+            .get(url)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .send()
@@ -230,14 +271,22 @@ fn verified_repo(value: &Value, repo: &CuratedRepo) -> bool {
 struct Budget<'a, T> {
     source: &'a T,
     requests: usize,
+    rate_limited: bool,
 }
 impl<T: Transport> Budget<'_, T> {
     async fn get(&mut self, path: &str) -> Result<Page, ReadError> {
+        if self.rate_limited {
+            return Err(ReadError::RateLimited);
+        }
         if self.requests >= MAX_REQUESTS {
             return Err(ReadError::Unavailable);
         }
         self.requests += 1;
-        self.source.get(path).await
+        let result = self.source.get(path).await;
+        if matches!(result, Err(ReadError::RateLimited)) {
+            self.rate_limited = true;
+        }
+        result
     }
 
     async fn pages(&mut self, path: &str) -> (Vec<Value>, u16, Coverage) {
@@ -491,6 +540,7 @@ async fn collect<T: Transport>(
     let mut http = Budget {
         source,
         requests: 0,
+        rate_limited: false,
     };
     if !verified_repo(&http.get(&base).await?.value, repo) {
         return Err(ReadError::ScopeChanged);
@@ -632,6 +682,65 @@ mod tests {
     const COMMENTS: &str = "/repos/example/project/issues/3/comments?per_page=20&page=1";
     const TIMELINE: &str = "/repos/example/project/issues/3/timeline?per_page=20&page=1";
     const DETAIL: &str = "/repos/example/project/issues/3";
+    // Real reqwest request/response parsing, on one loopback-only mock server.
+    // The production Transport impl still fixes the origin to api.github.com.
+    async fn real_http(response: String) -> Result<Page, ReadError> {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/fixture", server.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut req = Vec::new();
+            let mut byte = [0u8; 1];
+            while !req.ends_with(b"\r\n\r\n") {
+                assert!(req.len() < 8192);
+                stream.read_exact(&mut byte).unwrap();
+                req.push(byte[0]);
+            }
+            let req = String::from_utf8(req).unwrap().to_ascii_lowercase();
+            assert!(req.starts_with("get /fixture http/1.1"));
+            assert!(!req.contains("\r\nauthorization:"));
+            assert!(req.contains("x-github-api-version: 2022-11-28"));
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let result = PublicGitHubSource::new().unwrap().get_url(&url).await;
+        handle.join().unwrap();
+        result
+    }
+    #[tokio::test]
+    async fn wire_redirect_is_not_followed() {
+        let res=real_http("HTTP/1.1 302 Found\r\nLocation: /unexpected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()).await;
+        assert_eq!(res.unwrap_err(), ReadError::Unavailable);
+    }
+    #[tokio::test]
+    async fn wire_rate_limit_refused() {
+        let res=real_http("HTTP/1.1 403 Forbidden\r\nX-RateLimit-Remaining: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()).await;
+        assert_eq!(res.unwrap_err(), ReadError::RateLimited);
+    }
+    #[tokio::test]
+    async fn wire_page_header_and_json() {
+        let res=real_http("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nLink: <https://api.github.com/example?page=2>; rel=\"next\", <https://api.github.com/example?page=5>; rel=\"last\"\r\nConnection: close\r\n\r\n[]".into()).await.unwrap();
+        assert!(res.next);
+        assert_eq!(res.value, json!([]));
+    }
+    #[tokio::test]
+    async fn wire_nonpublic_response_and_oversize_refused() {
+        for s in [
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                MAX_BODY + 1
+            ),
+        ] {
+            assert_eq!(real_http(s).await.unwrap_err(), ReadError::Unavailable);
+        }
+    }
     fn config() -> CuratedRepo {
         CuratedRepo {
             catalog_scope: "public-catalog".into(),
@@ -702,6 +811,14 @@ mod tests {
             ScoutStatus::LikelyUnclaimed
         );
         assert_eq!(r.contributions[0].result.source_observed_at, Some(NOW - 1));
+        assert_eq!(
+            r.to_json()["contributions"][0]["status"],
+            "likely_unclaimed"
+        );
+        assert_eq!(
+            r.to_json()["contributions"][0]["source_observed_at"],
+            NOW - 1
+        );
     }
     #[tokio::test]
     async fn known_claim_not_opportunity() {
@@ -720,13 +837,15 @@ mod tests {
     #[tokio::test]
     async fn rate_limit_never_free() {
         let r = replay(
-            normal(issue_row(0), Err(ReadError::RateLimited), page(json!([]))),
+            vec![
+                (BASE, page(repo())),
+                (LIST, page(json!([issue_row(0)]))),
+                (COMMENTS, Err(ReadError::RateLimited)),
+            ],
             config(),
         )
-        .await
-        .unwrap();
-        assert_eq!(r.contributions[0].result.status, ScoutStatus::Unknown);
-        assert_eq!(r.contributions[0].result.reason.as_str(), "rate_limited");
+        .await;
+        assert_eq!(r.unwrap_err(), ReadError::RateLimited);
     }
     #[tokio::test]
     async fn edited_or_missing_comment_unknown() {
@@ -783,6 +902,7 @@ mod tests {
         let mut b = Budget {
             source: &m,
             requests: 0,
+            rate_limited: false,
         };
         let (rows, pages, coverage) = b.pages("/repos/example/project/issues/3/comments").await;
         assert_eq!((rows.len(), pages, coverage), (20, 1, Coverage::Partial));

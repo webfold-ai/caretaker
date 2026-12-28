@@ -18,6 +18,7 @@ pub mod evaluation;
 pub mod event;
 pub mod evidence;
 pub mod forge_kind;
+pub mod gsoc;
 pub mod harness_policy;
 pub mod identifier;
 pub mod lifecycle;

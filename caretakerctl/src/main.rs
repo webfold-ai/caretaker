@@ -39,6 +39,7 @@ mod model_check_cmd;
 mod policy_cmd;
 mod qa_cmd;
 mod remediate_cmd;
+mod scout_cmd;
 #[cfg(feature = "self-update")]
 mod selfupdate;
 mod token_cmd;
@@ -83,6 +84,8 @@ struct Args {
 enum Cmd {
     /// Print daemon metadata.
     Info,
+    /// Inspect one reviewed ordinary public repository (local, read-only; no daemon).
+    IssueScout(scout_cmd::ScoutArgs),
     /// Inventory commands.
     Inventory {
         #[command(subcommand)]
@@ -414,6 +417,7 @@ fn main() -> Result<()> {
     let client = reqwest::Client::new();
     match args.cmd {
         Cmd::Info => print_info(),
+        Cmd::IssueScout(a) => rt.block_on(scout_cmd::run(a)),
         Cmd::Inventory { cmd } => rt.block_on(inventory(&client, &args.url, cmd)),
         Cmd::Qa { cmd } => rt.block_on(qa_cmd::run(&client, &args.url, cmd)),
         Cmd::Token { cmd } => rt.block_on(token_cmd::run(cmd)),
