@@ -4,9 +4,9 @@
 //! tool. The caller owns authorized public-source retrieval and provenance.
 //!
 //! The archived program's participation is never promoted to acceptance in a
-//! future year. A current-year accepted-roster adapter must independently
-//! verify Google's actual announcement and complete current roster; no such
-//! adapter is claimed here. The comparator accepts only archived-source data.
+//! future year. The distinct `current` module processes an independently
+//! verified public program publication and complete current roster; archive
+//! refresh itself accepts only archived-source data.
 //!
 //! Public source: https://summerofcode.withgoogle.com/archive
 //! and the archive organization JSON at
@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 
+pub mod current;
+
 pub const MAX_ARCHIVE_BYTES: usize = 1024 * 1024;
 pub const MAX_ORGANIZATIONS: usize = 512;
 pub const MAX_GITHUB_ORG_BYTES: usize = 64 * 1024;
@@ -30,6 +32,7 @@ const ARCHIVE_REFERENCE: &str = "https://summerofcode.withgoogle.com/archive";
 #[serde(rename_all = "snake_case")]
 pub enum CohortSource {
     GoogleOfficialArchive,
+    GoogleOfficialProgram,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
