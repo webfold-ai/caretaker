@@ -6,18 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The lifecycle of a `Change` aggregate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum LifecycleState {
-    #[default]
-    Draft,
-    Open,
-    Closed,
-    Merged,
-    Superseded,
-    Reverted,
-}
+pub use workfold::change::LifecycleState;
 
 /// The state of an evaluation against an `EvaluationSubject`. Once
 /// `Passed`, it remains *valid only* for the precise (head, base, policy,

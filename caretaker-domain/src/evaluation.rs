@@ -4,24 +4,13 @@
 //! profile, environment) tuple that produced it. Any mutation of any
 //! field invalidates the prior result. See `docs/architecture.md`.
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
 use crate::digest::Digest;
 use crate::identifier::{GitSha, PatchId, RepositoryId};
 
-/// A versioned profile id. Bundled with the daemon; `Cargo.lock` digests
-/// pin it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(transparent)]
-pub struct ProfileId(pub String);
-
-impl ProfileId {
-    pub fn new(s: impl Into<String>) -> Self {
-        Self(s.into())
-    }
-}
+pub use workfold::change::ProfileId;
 
 /// The unit a verification profile ran against.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

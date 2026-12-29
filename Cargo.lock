@@ -1541,6 +1541,7 @@ dependencies = [
  "ulid",
  "url",
  "uuid",
+ "workfold",
 ]
 
 [[package]]
@@ -11945,6 +11946,22 @@ dependencies = [
  "thiserror 2.0.21",
  "windows 0.62.2",
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "workfold"
+version = "0.2.0"
+source = "git+https://github.com/webfold-ai/workorder-types?tag=v0.2.0#fb7b79fffdaac59873707564579d8bf517c13aba"
+dependencies = [
+ "chrono",
+ "hex",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "ulid",
+ "uuid",
 ]
 
 [[package]]
