@@ -15,13 +15,19 @@ use caretaker_forge::issue_scout::{
     PolicyState, ScoutResult, ScoutStatus, Snapshot,
 };
 use serde_json::Value;
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 const MAX_BODY: usize = 1024 * 1024;
 const PAGE_SIZE: usize = 20;
 const MAX_PAGES: u16 = 2;
 const MAX_CANDIDATES: usize = 4;
 const MAX_REQUESTS: usize = 32;
+// Two identity checks plus the worst-case comment/timeline/detail cost for every candidate.
+const MAX_DISCOVERY_REQUESTS: usize =
+    MAX_REQUESTS - 2 - MAX_CANDIDATES * (2 * MAX_PAGES as usize + 1);
 const FRESH_SECONDS: u64 = 900;
 
 /// This configuration must come from a reviewed server-owned catalog, never
@@ -293,7 +299,11 @@ fn catalog_valid(repo: &CuratedRepo, now: u64) -> bool {
         && !repo.ordinary_labels.is_empty()
         && repo.ordinary_labels.len() <= 16
         && repo.ordinary_labels.iter().all(|s| {
-            !s.is_empty() && s.len() <= 100 && !s.chars().any(char::is_control) && !excluded(s)
+            !s.is_empty()
+                && s.len() <= 100
+                && !s.chars().any(char::is_control)
+                && !s.contains(',')
+                && !excluded(s)
         })
         && repo.policy_observed_at > 0
         && repo.policy_observed_at <= now
@@ -569,6 +579,148 @@ fn timeline(rows: Vec<Value>, binding: &Binding, coverage: &mut Coverage) -> Vec
     out
 }
 
+// GitHub's labels parameter is a comma-separated AND query. Query one reviewed
+// label at a time to implement OR; percent-encode every non-unreserved byte.
+fn encode_label(label: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(label.len());
+    for b in label.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(b));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[(b >> 4) as usize]));
+            encoded.push(char::from(HEX[(b & 15) as usize]));
+        }
+    }
+    encoded
+}
+
+struct LabelWindow {
+    label: String,
+    path: String,
+    next: bool,
+    ids: Vec<u64>,
+    seen: BTreeSet<u64>,
+}
+
+async fn discover<T: Transport>(
+    http: &mut Budget<'_, T>,
+    repo: &CuratedRepo,
+    base: &str,
+    now: u64,
+) -> (Vec<Issue>, Coverage) {
+    let mut labels = BTreeSet::new();
+    let mut windows = repo
+        .ordinary_labels
+        .iter()
+        .filter(|label| labels.insert(label.to_ascii_lowercase()))
+        .map(|label| LabelWindow {
+            label: label.to_ascii_lowercase(),
+            path: format!("{base}/issues?state=open&labels={}", encode_label(label)),
+            next: true,
+            ids: Vec::new(),
+            seen: BTreeSet::new(),
+        })
+        .collect::<Vec<_>>();
+    let mut rows = BTreeMap::<u64, Issue>::new();
+    let mut numbers = BTreeMap::<u64, u64>::new();
+    let mut conflicting = BTreeSet::new();
+    let mut partial = false;
+    let mut successful = false;
+    let mut spent = 0;
+    // First page of each label before any continuation, preserving the global
+    // reserve for candidate evidence and the final repository identity check.
+    for page_no in 1..=MAX_PAGES {
+        for window in &mut windows {
+            if !window.next {
+                continue;
+            }
+            if spent == MAX_DISCOVERY_REQUESTS {
+                partial = true;
+                break;
+            }
+            spent += 1;
+            let path = format!("{}&per_page={PAGE_SIZE}&page={page_no}", window.path);
+            let page = match http.get(&path).await {
+                Ok(page) => page,
+                Err(ReadError::RateLimited) => return (Vec::new(), Coverage::RateLimited),
+                Err(_) => {
+                    partial = true;
+                    window.next = false;
+                    continue;
+                }
+            };
+            let Some(items) = page.value.as_array().filter(|v| v.len() <= PAGE_SIZE) else {
+                partial = true;
+                window.next = false;
+                continue;
+            };
+            successful = true;
+            window.next = page.next;
+            if (!page.next && items.len() == PAGE_SIZE) || (page.next && page_no == MAX_PAGES) {
+                partial = true;
+            }
+            for row in items {
+                let Some(i) = issue(row, repo, base, now) else {
+                    continue;
+                };
+                if !i.labels.contains(&window.label) {
+                    partial = true;
+                    continue;
+                }
+                if !window.seen.insert(i.id) {
+                    // Same-label duplicate can indicate pagination drift.
+                    partial = true;
+                } else {
+                    window.ids.push(i.id);
+                }
+                if let Some(previous) = numbers.insert(i.number, i.id) {
+                    if previous != i.id {
+                        conflicting.insert(previous);
+                        conflicting.insert(i.id);
+                        partial = true;
+                    }
+                }
+                if let Some(previous) = rows.get(&i.id) {
+                    if previous != &i {
+                        conflicting.insert(i.id);
+                        partial = true;
+                    }
+                } else {
+                    rows.insert(i.id, i);
+                }
+            }
+        }
+    }
+    if !successful {
+        return (Vec::new(), Coverage::Unavailable);
+    }
+    // Multiple label windows can overlap normally. Deduplicate on immutable ID;
+    // interleave their order so the first populated label cannot monopolize the
+    // four-candidate evidence budget. Conflicting identity or observations drop.
+    let mut selected = Vec::new();
+    for offset in 0..PAGE_SIZE * MAX_PAGES as usize {
+        for window in &windows {
+            if let Some(id) = window.ids.get(offset) {
+                if !conflicting.contains(id) {
+                    if let Some(i) = rows.remove(id) {
+                        selected.push(i);
+                    }
+                }
+            }
+        }
+    }
+    (
+        selected,
+        if partial {
+            Coverage::Partial
+        } else {
+            Coverage::Complete
+        },
+    )
+}
+
 async fn collect<T: Transport>(
     source: &T,
     repo: &CuratedRepo,
@@ -586,20 +738,10 @@ async fn collect<T: Transport>(
     if !verified_repo(&http.get(&base).await?.value, repo) {
         return Err(ReadError::ScopeChanged);
     }
-    let (rows, _, mut discovery) = http.pages(&format!("{base}/issues?state=open")).await;
+    let (rows, mut discovery) = discover(&mut http, repo, &base, now).await;
     let mut contributions = Vec::new();
-    let mut seen = BTreeSet::new();
     let mut candidates = 0;
-    for row in rows {
-        let Some(i) = issue(&row, repo, &base, now) else {
-            continue;
-        };
-        if !seen.insert(i.number) {
-            if discovery == Coverage::Complete {
-                discovery = Coverage::Partial;
-            }
-            continue;
-        }
+    for i in rows {
         if candidates == MAX_CANDIDATES {
             if discovery == Coverage::Complete {
                 discovery = Coverage::Partial;
@@ -721,7 +863,8 @@ mod tests {
     }
     const NOW: u64 = 1_800_000_000;
     const BASE: &str = "/repos/example/project";
-    const LIST: &str = "/repos/example/project/issues?state=open&per_page=20&page=1";
+    const LIST: &str =
+        "/repos/example/project/issues?state=open&labels=good%20first%20issue&per_page=20&page=1";
     const COMMENTS: &str = "/repos/example/project/issues/3/comments?per_page=20&page=1";
     const TIMELINE: &str = "/repos/example/project/issues/3/timeline?per_page=20&page=1";
     const DETAIL: &str = "/repos/example/project/issues/3";
@@ -839,6 +982,258 @@ mod tests {
             (BASE, page(repo())),
         ]
     }
+    const HELP: &str =
+        "/repos/example/project/issues?state=open&labels=help%20wanted&per_page=20&page=1";
+
+    // The provider fixture exposes the same 41 rows through unfiltered and
+    // label-filtered repository endpoints. The old two-page listing never
+    // reaches the older starter; the new collection must vet it normally.
+    struct Busy {
+        rows: Vec<Value>,
+        requests: Mutex<Vec<String>>,
+    }
+    #[async_trait]
+    impl Transport for Busy {
+        async fn get(&self, path: &str) -> Result<Page, ReadError> {
+            self.requests.lock().unwrap().push(path.to_owned());
+            match path {
+                BASE => page(repo()),
+                LIST => page(json!(self
+                    .rows
+                    .iter()
+                    .filter(|r| r["labels"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|l| l["name"] == "good first issue"))
+                    .cloned()
+                    .collect::<Vec<_>>())),
+                "/repos/example/project/issues?state=open&per_page=20&page=1" => {
+                    next(json!(&self.rows[..20]))
+                }
+                "/repos/example/project/issues?state=open&per_page=20&page=2" => {
+                    next(json!(&self.rows[20..40]))
+                }
+                COMMENTS | TIMELINE => page(json!([])),
+                DETAIL => page(self.rows.last().unwrap().clone()),
+                _ => panic!("unexpected request: {path}"),
+            }
+        }
+    }
+    #[tokio::test]
+    async fn busy_repo_finds_older_labeled_starter() {
+        let mut rows = (0..40)
+            .map(|n| {
+                let mut r = issue_row(0);
+                r["number"] = json!(100 + n);
+                r["id"] = json!(1000 + n);
+                r["created_at"] = json!("2026-02-01T00:00:00Z");
+                r["updated_at"] = json!("2026-02-01T00:00:00Z");
+                r["labels"] = json!([{"name":"unrelated"}]);
+                r
+            })
+            .collect::<Vec<_>>();
+        rows.push(issue_row(0));
+        let busy = Busy {
+            rows,
+            requests: Mutex::new(Vec::new()),
+        };
+        let mut old = Budget {
+            source: &busy,
+            requests: 0,
+            rate_limited: false,
+        };
+        let (old_rows, pages, coverage) = old.pages(&format!("{BASE}/issues?state=open")).await;
+        assert_eq!(
+            (old_rows.len(), pages, coverage),
+            (40, 2, Coverage::Partial)
+        );
+        assert!(old_rows
+            .iter()
+            .all(|r| issue(r, &config(), BASE, NOW).is_none()));
+        busy.requests.lock().unwrap().clear();
+        let result = collect(&busy, &config(), NOW).await.unwrap();
+        assert_eq!(result.discovery, Coverage::Complete);
+        assert_eq!(result.contributions.len(), 1);
+        assert_eq!(result.contributions[0].number, 3);
+        assert_eq!(
+            result.contributions[0].result.status,
+            ScoutStatus::LikelyUnclaimed
+        );
+        assert_eq!(
+            &*busy.requests.lock().unwrap(),
+            &[BASE, LIST, COMMENTS, TIMELINE, DETAIL, BASE]
+        );
+    }
+
+    #[tokio::test]
+    async fn overlapping_label_windows_dedupe_immutable_issue() {
+        let mut cfg = config();
+        cfg.ordinary_labels.push("help wanted".into());
+        let mut i = issue_row(0);
+        i["labels"] = json!([{"name":"good first issue"},{"name":"help wanted"}]);
+        let r = replay(
+            vec![
+                (BASE, page(repo())),
+                (LIST, page(json!([i.clone()]))),
+                (HELP, page(json!([i.clone()]))),
+                (COMMENTS, page(json!([]))),
+                (TIMELINE, page(json!([]))),
+                (DETAIL, page(i)),
+                (BASE, page(repo())),
+            ],
+            cfg,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.discovery, Coverage::Complete);
+        assert_eq!(r.contributions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn overlapping_observation_conflict_is_not_an_opportunity() {
+        let mut cfg = config();
+        cfg.ordinary_labels.push("help wanted".into());
+        let mut i = issue_row(0);
+        i["labels"] = json!([{"name":"good first issue"},{"name":"help wanted"}]);
+        let mut changed = i.clone();
+        changed["comments"] = json!(1);
+        let r = replay(
+            vec![
+                (BASE, page(repo())),
+                (LIST, page(json!([i]))),
+                (HELP, page(json!([changed]))),
+                (BASE, page(repo())),
+            ],
+            cfg,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.discovery, Coverage::Partial);
+        assert!(r.contributions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn discovery_budget_reserves_candidate_rechecks_and_marks_partial() {
+        let mut cfg = config();
+        cfg.ordinary_labels = (0..16).map(|n| format!("ordinary {n}")).collect();
+        let mut paths = vec![(BASE.to_string(), page(repo()))];
+        for n in 0..MAX_DISCOVERY_REQUESTS {
+            paths.push((
+                format!("{BASE}/issues?state=open&labels=ordinary%20{n}&per_page=20&page=1"),
+                next(json!([])),
+            ));
+        }
+        paths.push((BASE.to_string(), page(repo())));
+        let mock = Mock(Mutex::new(paths.into()));
+        let report = collect(&mock, &cfg, NOW).await.unwrap();
+        assert_eq!(report.discovery, Coverage::Partial);
+        assert!(mock.0.lock().unwrap().is_empty());
+        assert_eq!(
+            2 + MAX_DISCOVERY_REQUESTS + MAX_CANDIDATES * (2 * MAX_PAGES as usize + 1),
+            MAX_REQUESTS
+        );
+    }
+
+    #[tokio::test]
+    async fn full_request_reserve_keeps_all_four_rechecks_and_repo_identity() {
+        let mut cfg = config();
+        cfg.ordinary_labels = (0..10).map(|n| format!("ordinary {n}")).collect();
+        let rows = (0..4)
+            .map(|n| {
+                let mut i = issue_row(0);
+                i["number"] = json!(3 + n);
+                i["id"] = json!(300 + n);
+                i["labels"] = json!([{"name":"ordinary 0"}]);
+                i
+            })
+            .collect::<Vec<_>>();
+        let mut calls = vec![(BASE.to_owned(), page(repo()))];
+        for n in 0..10 {
+            calls.push((
+                format!("{BASE}/issues?state=open&labels=ordinary%20{n}&per_page=20&page=1"),
+                if n == 0 {
+                    page(json!(&rows))
+                } else {
+                    page(json!([]))
+                },
+            ));
+        }
+        for i in rows {
+            let p = format!("{BASE}/issues/{}", i["number"]);
+            calls.push((format!("{p}/comments?per_page=20&page=1"), next(json!([]))));
+            calls.push((format!("{p}/comments?per_page=20&page=2"), page(json!([]))));
+            calls.push((format!("{p}/timeline?per_page=20&page=1"), next(json!([]))));
+            calls.push((format!("{p}/timeline?per_page=20&page=2"), page(json!([]))));
+            calls.push((p, page(i)));
+        }
+        calls.push((BASE.to_owned(), page(repo())));
+        assert_eq!(calls.len(), MAX_REQUESTS);
+        let mock = Mock(Mutex::new(calls.into()));
+        let r = collect(&mock, &cfg, NOW).await.unwrap();
+        assert_eq!(r.discovery, Coverage::Complete);
+        assert_eq!(r.contributions.len(), 4);
+        assert!(r
+            .contributions
+            .iter()
+            .all(|c| c.result.status == ScoutStatus::LikelyUnclaimed));
+        assert!(mock.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_later_label_cannot_turn_partial_into_complete() {
+        let mut cfg = config();
+        cfg.ordinary_labels.push("help wanted".into());
+        let r = replay(
+            vec![
+                (BASE, page(repo())),
+                (LIST, page(json!([issue_row(0)]))),
+                (HELP, Err(ReadError::Unavailable)),
+                (COMMENTS, page(json!([]))),
+                (TIMELINE, page(json!([]))),
+                (DETAIL, page(issue_row(0))),
+                (BASE, page(repo())),
+            ],
+            cfg.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.discovery, Coverage::Partial);
+        assert_eq!(r.contributions.len(), 1);
+        let r = replay(
+            vec![
+                (BASE, page(repo())),
+                (LIST, page(json!([issue_row(0)]))),
+                (HELP, Err(ReadError::RateLimited)),
+            ],
+            cfg,
+        )
+        .await;
+        assert_eq!(r.unwrap_err(), ReadError::RateLimited);
+    }
+
+    #[tokio::test]
+    async fn label_page_rollover_is_partial_and_first_pages_are_fair() {
+        let mut cfg = config();
+        cfg.ordinary_labels.push("help wanted".into());
+        let r = replay(vec![(BASE,page(repo())),(LIST,next(json!([]))),
+            (HELP,page(json!([]))),
+            ("/repos/example/project/issues?state=open&labels=good%20first%20issue&per_page=20&page=2",next(json!([]))),
+            (BASE,page(repo()))],cfg).await.unwrap();
+        assert_eq!(r.discovery, Coverage::Partial);
+    }
+
+    #[test]
+    fn label_encoding_is_single_parameter_and_comma_is_rejected() {
+        assert_eq!(
+            encode_label("a&b=#? %日本"),
+            "a%26b%3D%23%3F%20%25%E6%97%A5%E6%9C%AC"
+        );
+        let mut cfg = config();
+        cfg.ordinary_labels = vec!["ordinary,other".into()];
+        assert!(!catalog_valid(&cfg, NOW));
+    }
+
     #[tokio::test]
     async fn fresh_ordinary_issue_without_known_claim() {
         let r = replay(
