@@ -77,6 +77,13 @@ The substrate model is built on a single canonical object — the `Change`. A
 GitHub pull request, a GitLab merge request, and a Gitea/Forgejo pull request
 are all **projections** of a `Change`; they are not the source of truth.
 
+The serializable `Change` contract, shared identifiers and common lifecycle states
+come from `workfold` in `webfold-ai/workorder-types`, pinned to the stable
+`v0.2.0` tag. `caretaker-domain` re-exports them through its existing module paths.
+Caretaker continues to own evaluation subjects, authorization, evidence emission,
+policy enforcement and merge execution. Sharing a record or state enum grants no
+permission to perform an action.
+
 ```rust
 pub struct Change {
     pub id: ChangeId,

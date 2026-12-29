@@ -153,17 +153,7 @@ pub enum FindingDisposition {
     Deferred,
 }
 
-/// The required-review state of a `Change`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewState {
-    #[default]
-    NotRequired,
-    Pending,
-    Satisfied,
-    ChangesRequested,
-    Dismissed,
-}
+pub use workfold::change::ReviewState;
 
 /// The kind of approval, matched at the policy level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
