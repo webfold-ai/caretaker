@@ -805,8 +805,14 @@ async fn collect<T: Transport>(
             created_at: i.created,
             policy_state: PolicyState::OrdinaryPublicContribution,
             assigned_actor_ids: i.assigned,
+            // Ordinary discovery and beginner suitability are distinct. A
+            // "help wanted" label is not a newcomer recommendation, and
+            // an incidental source label cannot expand reviewed policy.
             beginner_hint: i.labels.contains("good first issue")
-                || i.labels.contains("help wanted"),
+                && repo
+                    .ordinary_labels
+                    .iter()
+                    .any(|label| label.eq_ignore_ascii_case("good first issue")),
             claims,
             links,
         };
@@ -1064,6 +1070,123 @@ mod tests {
             &*busy.requests.lock().unwrap(),
             &[BASE, LIST, COMMENTS, TIMELINE, DETAIL, BASE]
         );
+    }
+
+    #[tokio::test]
+    async fn newcomer_estimate_requires_reviewed_good_first_issue_and_positive_availability() {
+        for (name, reviewed, source, assigned, claimed, expected) in [
+            (
+                "help-only",
+                vec!["help wanted"],
+                vec!["help wanted"],
+                false,
+                false,
+                "not_established",
+            ),
+            (
+                "good-first-only",
+                vec!["good first issue"],
+                vec!["good first issue"],
+                false,
+                false,
+                "beginner_estimate",
+            ),
+            (
+                "both-reviewed",
+                vec!["good first issue", "help wanted"],
+                vec!["good first issue", "help wanted"],
+                false,
+                false,
+                "beginner_estimate",
+            ),
+            (
+                "coincidental-unreviewed",
+                vec!["help wanted"],
+                vec!["help wanted", "good first issue"],
+                false,
+                false,
+                "not_established",
+            ),
+            (
+                "unreviewed-only",
+                vec!["help wanted"],
+                vec!["good first issue"],
+                false,
+                false,
+                "excluded",
+            ),
+            (
+                "assigned-first",
+                vec!["good first issue"],
+                vec!["good first issue"],
+                true,
+                false,
+                "not_established",
+            ),
+            (
+                "claimed-first",
+                vec!["good first issue"],
+                vec!["good first issue"],
+                false,
+                true,
+                "not_established",
+            ),
+        ] {
+            let mut cfg = config();
+            cfg.ordinary_labels = reviewed.iter().map(|s| s.to_string()).collect();
+            let mut i = issue_row(u64::from(claimed));
+            i["labels"] = json!(source.iter().map(|s| json!({"name":s})).collect::<Vec<_>>());
+            if assigned {
+                i["assignees"] = json!([{"id":42}]);
+            }
+            let mut rows = vec![(BASE, page(repo()))];
+            for label in reviewed {
+                rows.push((
+                    if label == "good first issue" { LIST } else { HELP },
+                    page(if source.contains(&label) || expected == "excluded" {
+                        json!([i.clone()])
+                    } else {
+                        json!([])
+                    }),
+                ));
+            }
+            if expected != "excluded" {
+                rows.push((
+                    COMMENTS,
+                    page(if claimed {
+                        json!([comment("I am working on this")])
+                    } else {
+                        json!([])
+                    }),
+                ));
+                rows.push((TIMELINE, page(json!([]))));
+                rows.push((DETAIL, page(i)));
+            }
+            rows.push((BASE, page(repo())));
+            let report = replay(rows, cfg.clone()).await.unwrap();
+            let value = report.readout(&cfg, NOW).unwrap();
+            if expected == "excluded" {
+                assert_eq!(value["contributions"], json!([]), "{name}");
+                continue;
+            }
+            assert_eq!(
+                value["contributions"][0]["beginner_readiness"], expected,
+                "{name}"
+            );
+            assert_eq!(
+                value["contributions"][0]["status"],
+                if assigned || claimed {
+                    "unavailable"
+                } else {
+                    "likely_unclaimed"
+                },
+                "{name}"
+            );
+            println!(
+                "ISSUE_SCOUT_LABEL_ENVELOPE {name} {}",
+                report.export(&cfg, NOW).unwrap()
+            );
+        }
     }
 
     #[tokio::test]
