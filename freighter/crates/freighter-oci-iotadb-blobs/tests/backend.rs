@@ -303,7 +303,7 @@ async fn stat_and_open_decide_by_status_before_trusting_a_length_and_an_absent_b
         .iter()
         .filter(|l| l.method == "GET")
         .count();
-    assert_eq!(gets, 0, "no GET for an absent blob");
+    assert_eq!(gets, 1, "open discovers absence with one GET, without a preflight HEAD");
     // a present blob
     let data = vec![1u8; 4096];
     let d = digest_of(&data);
@@ -327,7 +327,13 @@ async fn ranges_are_asked_of_the_face_as_http_ranges_and_the_bytes_are_exact() {
     BlobBackend::commit_upload(&r.backend, upload, &d)
         .await
         .unwrap();
+    let before = r.face.state.lock().unwrap().log.len();
     let blob = BlobBackend::open_blob(&r.backend, &d).await.unwrap();
+    {
+        let state = r.face.state.lock().unwrap();
+        assert_eq!(state.log[before..].len(), 1);
+        assert_eq!(state.log[before].method, "GET");
+    }
     r.face.state.lock().unwrap().blobs.clear();
     let range = blob
         .resolve(ByteRange::Inclusive {
@@ -674,7 +680,8 @@ async fn even_empty_blobs_require_a_get_and_reject_an_overlong_body() {
         assert_eq!(read_all(&r.backend, &digest).await.unwrap(), bytes);
         r.face.state.lock().unwrap().extra_get_byte = true;
         let err = read_all(&r.backend, &digest).await.unwrap_err();
-        assert!(err.to_string().contains("body too long"), "{err}");
+        // The GET advertises the extra byte in its length; the independent OCI digest still rejects it.
+        assert!(err.to_string().contains("digest mismatch"), "{err}");
     }
 }
 

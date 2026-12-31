@@ -35,7 +35,7 @@ service user owns before the service starts, for example `LoadCredential=iotadb-
   It checks any digest or ETag supplied by the face and hashes a complete `GET` before removing the staged file. A false `201`, missing object, short or long response,
   or wrong hash fails the commit. The registry publishes no membership for that upload.
 - **Reads always verify SHA-256.** The OCI digest is the trust anchor. The face's headers and its own chunk checks cannot establish that a response contains the requested object.
-  Opening a blob checks `HEAD` and hashes the full `GET` into an anonymous file under the staging directory. The registry serves that same descriptor only after verification.
+  Opening a blob validates the `GET` response status and size and hashes the full body into an anonymous file under the staging directory. The registry serves that same descriptor only after verification.
   This includes zero-length blobs and range requests. A partial response cannot establish a whole-object digest. Metadata-only requests do not fetch blob bytes.
 - **Cost** is one extra `HEAD` and one full download per successful upload. Each pull, even a small range, requires a full download before the first response byte and
   temporary disk space equal to the blob size for the lifetime of the read. Budget for concurrent reads as well as staged uploads. Memory use is bounded by streaming buffers.
