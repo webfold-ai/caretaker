@@ -6,7 +6,7 @@ export default gateway("models", async (env, entry, authorization, signal) => {
   const bytes = new TextEncoder().encode(authorization.slice("Bearer ".length));
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
   const grants = JSON.parse(env.MODEL_GRANTS);
-  const readers = grants[entry.id+"@"+entry.sha];
+  const readers = grants[entry.id+"@"+(entry.native===true?"native":entry.sha)];
   if (!Array.isArray(readers) || !readers.includes(Array.from(hash,b=>b.toString(16).padStart(2,"0")).join(""))) return false;
   const url = "https://freighter.internal/v2/"+entry.id+"/manifests/"+entry.manifest;
   const r = await env.FREIGHTER.fetch(url, {
