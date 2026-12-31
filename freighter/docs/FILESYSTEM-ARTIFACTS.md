@@ -19,3 +19,8 @@ Use erofs-utils 1.8.6 and Nydus 3.0.2, or configure the executable paths with MK
 | Nydus zstd chunk groups | 35,667,968 | 425.62 ms including check |
 
 EROFS raw chunked extraction took 65.29 ms; Nydus exported an OCI tar in 553.28 ms. All file digests match. The synthetic fixture intentionally favors repeated exact blocks; neither the compressed EROFS nor Nydus default grouped compression yielded deduplication here. No assumption of universal improvement. See [machine evidence](filesystem-artifacts-results.json). Next: actual OCI registry publish/allowlist, runtime mount and workload-driven lazy reads on OpenCompute Linux nodes; use native kernel / snapshotter rather than a Worker. /dev/fuse was unavailable in the qualification environment.
+
+
+## Real native storage adapter qualification
+
+Generated upstream EROFS and Nydus images from eight duplicate-heavy synthetic files, published them via the actual `IotaDbBlobBackend` to a real isolated native iotaDB blob face, streamed and verified complete SHA-256, killed iotaDB, reopened durable data and verified both artifacts again. EROFS 1,576,960 B, staged upload+commit 105.491 ms, verified read 80.420 ms, restart read 104.925 ms; Nydus 8,925,184 B, upload+commit 394.187 ms, verified read 324.126 ms, restart read 459.988 ms (single native samples; no OCI mount or registry endpoint tested). No new dependencies. Build `cargo test -p freighter-oci-iotadb-blobs --test filesystem_artifacts_real --no-run`, then pass its executable and directory holding `iotadb-server` and `iotadb-mint-key` to `python3 freighter/tools/test-filesystem-artifacts-real.py --iotadb-bin-dir ... --backend-test ...`. Existing image scripts honor MKFS_EROFS, FSCK_EROFS and NYDUS.
