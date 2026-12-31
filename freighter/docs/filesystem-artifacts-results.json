@@ -1,0 +1,34 @@
+{
+  "date": "2027-01-01",
+  "scope": "Native synthetic 32-file repeated incompressible fixture, no actual container launch, no device mount or live OCI registry.",
+  "erofs_version": "1.8.6",
+  "nydus_version": "3.0.2 (release archive digest checked)",
+  "erofs_chunked": {
+    "source_bytes": 35651584,
+    "tar_gz_bytes": 35662112,
+    "tar_gz_ms": 1856.6410029998224,
+    "erofs_bytes": 3153920,
+    "erofs_build_verify_ms": 248.4525689997099,
+    "erofs_extract_ms": 65.28948100003618,
+    "files": 32,
+    "all_digests_match": true
+  },
+  "erofs_compressed": {
+    "source_bytes": 35651584,
+    "tar_gz_bytes": 35662156,
+    "tar_gz_ms": 1613.181942000665,
+    "erofs_bytes": 35655680,
+    "erofs_build_verify_ms": 22957.047900999896,
+    "erofs_extract_ms": 289.21788499974355,
+    "files": 32,
+    "all_digests_match": true
+  },
+  "nydus": {
+    "source_bytes": 35651584,
+    "nydus_bytes": 35667968,
+    "build_verify_ms": 425.6213039998329,
+    "export_ms": 553.2788589998745,
+    "files": 32,
+    "all_digests_match": true
+  }
+}
