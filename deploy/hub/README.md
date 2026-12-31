@@ -31,3 +31,6 @@ To run the local SDK tests, see the product gateway section of iotaDB edge/lorel
 
 For writes, Xet, LFS, or pinned upstream imports see [native setup](https://github.com/webfold-ai/iotadb/blob/bench/lorelake-hub-proxy/edge/lorelake-r2/NATIVE-HUB.md). Replace sha with `"native":true` and keep the other access fields. Deploy the native service separately. The read-only edge setup above is unchanged. Pagination checks up to 12 candidate entries per request.
 Use team/tiny@native in MODEL_GRANTS for a native repository. A separate NATIVE_GRANTS writer mapping is required to publish. OCI pull permission alone never grants a Hub write.
+
+
+New native model repositories can explicitly choose `nativeKind: "model"` with `native: true` and model-scoped Kleis read/write keys in the native iotaDB server from PR 71. Existing dataset-backed native models are unchanged. No automatic migration; basic LFS only for the new namespace. The existing OCI pull and writer grants still apply.
