@@ -42,12 +42,14 @@ def qualify(kind,image,pin,relative,expected,nydus,reads):
             elapsed=time.monotonic()-start
             return dict(kind=kind,image_sha256=pin,mount_ms=mount_ms,read_ms=elapsed*1000,reads=reads,verified_bytes=target.stat().st_size*reads,materialized=False)
         finally:
-            if os.path.ismount(mountpoint):
-                subprocess.run(["umount",str(mountpoint)],check=True,timeout=20)
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-                try:proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:proc.kill();proc.wait()
+            try:
+                if os.path.ismount(mountpoint):
+                    subprocess.run(["umount",str(mountpoint)],check=True,timeout=20)
+            finally:
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    try:proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:proc.kill();proc.wait()
     finally:
         # Never recursively walk an actual mounted filesystem on cleanup failure.
         if not os.path.ismount(mountpoint):shutil.rmtree(root)

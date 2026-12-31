@@ -7,7 +7,7 @@ out=$2
 [ -d "$src" ] && [ ! -e "$out" ] || exit 2
 nydus=${NYDUS:-nydus}
 tmp=$(mktemp "${out}.tmp.XXXXXXXX")
-trap 'rm -f -- "$tmp"' EXIT HUP INT TERM
+trap 'rm -f -- "$tmp" "$tmp.blob.meta"' EXIT HUP INT TERM
 "$nydus" build --compressor zstd --digester blake3 --threads 2 --chunk-size 64kib --chunk-group-minimum-size 256kib --blob "$tmp" "$src" >&2
 "$nydus" check --blob "$tmp" >&2
 ln -- "$tmp" "$out"
