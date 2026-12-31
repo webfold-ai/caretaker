@@ -263,14 +263,16 @@ impl BlobBackend for IotaDbBlobBackend {
     }
 
     async fn open_blob(&self, digest: &Digest) -> Result<Blob> {
-        let size = self.stat(digest).await?.ok_or(SummError::NotFound)?;
+        if blob_name(digest).is_none() {
+            return Err(SummError::NotFound);
+        }
         let root = self.staging.root().to_owned();
         let file = tokio::task::spawn_blocking(move || tempfile::tempfile_in(root))
             .await
             .map_err(|e| storage("starting snapshot", e))?
             .map_err(|e| storage("creating snapshot", e))?;
         let mut snapshot = tokio::fs::File::from_std(file);
-        self.verify_get(digest, size, &mut snapshot).await?;
+        let size = self.verify_get(digest, None, &mut snapshot).await?;
         Ok(Blob::from_snapshot(snapshot.into_std().await, size))
     }
 
@@ -326,7 +328,7 @@ impl BlobBackend for IotaDbBlobBackend {
         if self.stat(expected).await? != Some(size) {
             return Err(storage("post-PUT HEAD", "missing blob or length mismatch"));
         }
-        self.verify_get(expected, size, &mut tokio::io::sink())
+        self.verify_get(expected, Some(size), &mut tokio::io::sink())
             .await?;
         sealed.discard().await?;
         Ok(size)
@@ -381,9 +383,9 @@ impl IotaDbBlobBackend {
     async fn verify_get(
         &self,
         digest: &Digest,
-        size: u64,
+        expected_size: Option<u64>,
         out: &mut (impl AsyncWrite + Unpin),
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let name = blob_name(digest).ok_or(SummError::NotFound)?;
         let resp = self
             .client
@@ -392,11 +394,19 @@ impl IotaDbBlobBackend {
             .send()
             .await
             .map_err(|_| SummError::BlobUnavailable)?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND && expected_size.is_none() {
+            return Err(SummError::NotFound);
+        }
         if resp.status() != reqwest::StatusCode::OK {
             return Err(face_error("GET", resp.status()));
         }
         check_headers(&resp, hex_of(digest).as_deref().ok_or(SummError::NotFound)?)?;
-        Self::verify_body(resp.bytes_stream(), digest, size, out).await
+        let size = resp.content_length().ok_or_else(|| storage("GET", "no Content-Length"))?;
+        if expected_size.is_some_and(|expected| expected != size) {
+            return Err(storage("GET", "length mismatch"));
+        }
+        Self::verify_body(resp.bytes_stream(), digest, size, out).await?;
+        Ok(size)
     }
 
     async fn verify_body(
