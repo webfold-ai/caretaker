@@ -34,3 +34,19 @@ Use team/tiny@native in MODEL_GRANTS for a native repository. A separate NATIVE_
 
 
 New native model repositories can explicitly choose `nativeKind: "model"` with `native: true` and model-scoped Kleis read/write keys in the native iotaDB server from PR 71. Existing dataset-backed native models are unchanged. No automatic migration. For Xet in the new namespace set XET_NATIVE_KIND=model on this gateway and IOTADB_HUB_KIND=models and IOTADB_XET_KIND=models on the dedicated artifact Worker. The default keeps legacy dataset issuers off model routes. The existing OCI pull and writer grants still apply.
+
+## Git smart HTTP and Xet
+
+For clone, fetch and push, bind GIT_TRANSPORT to a private Git smart HTTP
+service and provision GIT_GRANTS in the same per-entry reader/writers shape
+as NATIVE_GRANTS. Only enable this for an authorized forge repository.
+Receive-pack also requires the corresponding Hub writer permission. Keep
+branch protection and per-ref policy in the forge. Git credentials stay
+server-side. Use a Git credential helper that supplies the product Bearer
+header. The forge owns Git refs. Pushing a Git ref does not publish a Hub
+snapshot. Existing LFS batch requests continue through the Hub.
+
+On a dedicated artifact Worker set IOTADB_XET_DEDUP=repository to enable
+cross-session discovery for authorized writers. See the [storage and
+verification guide](https://github.com/webfold-ai/iotadb/blob/bench/lorelake-hub-proxy/edge/lorelake-r2/ARTIFACTS.md)
+for quotas, retention and limits.
