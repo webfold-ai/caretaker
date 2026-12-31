@@ -24,3 +24,15 @@ EROFS raw chunked extraction took 65.29 ms; Nydus exported an OCI tar in 553.28 
 ## Real native storage adapter qualification
 
 Generated upstream EROFS and Nydus images from eight duplicate-heavy synthetic files, published them via the actual `IotaDbBlobBackend` to a real isolated native iotaDB blob face, streamed and verified complete SHA-256, killed iotaDB, reopened durable data and verified both artifacts again. EROFS 1,576,960 B, staged upload+commit 105.491 ms, verified read 80.420 ms, restart read 104.925 ms; Nydus 8,925,184 B, upload+commit 394.187 ms, verified read 324.126 ms, restart read 459.988 ms (single native samples; no OCI mount or registry endpoint tested). No new dependencies. Build `cargo test -p freighter-oci-iotadb-blobs --test filesystem_artifacts_real --no-run`, then pass its executable and directory holding `iotadb-server` and `iotadb-mint-key` to `python3 freighter/tools/test-filesystem-artifacts-real.py --iotadb-bin-dir ... --backend-test ...`. Existing image scripts honor MKFS_EROFS, FSCK_EROFS and NYDUS.
+
+
+## Host mount qualification (2027-01-01)
+
+`freighter/tools/qualify-filesystem-mount.py` verifies the pinned image before attempting an actual Linux EROFS loop mount or upstream Nydus 3.x FUSE mount, checks a file against its expected SHA-256, and reports mount/read times and verified bytes. It does not extract as a fallback. Run in a disposable private mount namespace on a host with the required kernel facilities; it never escalates privileges or creates device nodes. Example:
+
+```
+unshare --mount --propagation private python freighter/tools/qualify-filesystem-mount.py erofs IMAGE IMAGE_SHA256 PATH FILE_SHA256
+unshare --mount --propagation private python freighter/tools/qualify-filesystem-mount.py nydus IMAGE IMAGE_SHA256 PATH FILE_SHA256 --nydus /path/to/nydus
+```
+
+Actual disposable mount fixture generated with upstream mkfs.erofs 1.8.6 and Nydus 3.0.2; both image validators succeeded, both wrong image pins rejected. The actual EROFS attempt failed at loop-device setup (mount exit 32); actual Nydus FUSE attempt failed because /dev/fuse was unavailable (exit 1). No successful mount throughput claimed. OpenCompute workerd isolates cannot receive arbitrary host paths; the host's restricted container broker currently provisions owned volumes from frozen tar inputs, not raw EROFS/FUSE mounts. Do not broaden tenant bindings or enable privileged Workers to implement this. A successful integration requires the authorized host's native container/snapshotter boundary and actual device support. Native OCI artifact round-trip evidence above remains valid; no production mounts or deployment performed.
