@@ -698,9 +698,59 @@ async fn run_review_intake(
     runtime: Option<ReviewRuntime>,
     queue_store: Option<caretaker_review::store::ReviewQueueStore>,
 ) {
+    // One authority-owned stream per tenant. Disable on missing durable storage.
+    let feed = std::env::var("CARETAKER_IOTADB_REVIEW").ok().and_then(|value| {
+        let mut fields = value.split(',');
+        let addr = fields.next()?.parse::<std::net::SocketAddr>().ok()?;
+        let tenant = fields.next()?.parse::<TenantId>().ok()?;
+        let provider = fields.next()?.to_owned();
+        let instance = fields.next()?.to_owned();
+        let repo = fields.next()?.to_owned();
+        if fields.next().is_some() || !addr.ip().is_loopback() || provider.is_empty()
+            || instance.is_empty() || repo.is_empty() || queue_store.is_none() {
+            return None;
+        }
+        Some((addr, tenant, provider, instance, repo))
+    });
+    if feed.is_none() && std::env::var_os("CARETAKER_IOTADB_REVIEW").is_some() {
+        error!("invalid review subscription or missing durable queue, feed disabled");
+    }
+    let mut backoff = tokio::time::Instant::now();
     let mut retry = tokio::time::interval(std::time::Duration::from_secs(60));
     loop {
         tokio::select! {
+            delivery = async {
+                tokio::time::sleep_until(backoff).await;
+                let (addr, tenant, provider, instance, repo) = feed.as_ref().unwrap();
+                let before = review_queue.read().clone();
+                let mut next = before.clone();
+                let result = next.next_review_delivery(*addr, tenant, provider, instance, repo).await;
+                (before, next, result)
+            }, if feed.is_some() => {
+                let (before, next, result) = delivery;
+                let candidate = match result {
+                    Ok(Some(candidate)) => candidate,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        warn!("review feed unavailable or delivery rejected");
+                        backoff = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                        continue;
+                    }
+                };
+                {
+                    let mut current = review_queue.write();
+                    if *current != before { continue; }
+                    if queue_store.as_ref().unwrap().save(&next).is_err() {
+                        error!("review checkpoint failed, retaining previous cursor");
+                        backoff = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                        continue;
+                    }
+                    *current = next;
+                }
+                if let (Some(candidate), Some(runtime)) = (candidate, runtime.as_ref()) {
+                    execute_review_candidate(&candidate, runtime, &review_queue, queue_store.as_ref()).await;
+                }
+            }
             batch = events.recv() => {
                 let Some(batch) = batch else { return; };
                 let mut candidates = Vec::new();
