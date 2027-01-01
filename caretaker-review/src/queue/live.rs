@@ -94,6 +94,42 @@ impl ReviewQueue {
 }
 
 impl ReviewQueue {
+    /// Poll against a private snapshot. Commit only from the serial intake loop.
+    pub async fn next_review_delivery(
+        &mut self,
+        address: std::net::SocketAddr,
+        tenant: &TenantId,
+        provider: &str,
+        instance: &str,
+        repository: &str,
+    ) -> Result<Option<Option<ReviewCandidate>>, String> {
+        let key = tenant.to_string();
+        let since = self
+            .delivery_revisions
+            .get(&key)
+            .copied()
+            .unwrap_or_default();
+        let Some((rev, candidate)) = self
+            .poll_iotadb(address, tenant, since, |event| {
+                if event.provider.to_string() != provider || event.instance != instance {
+                    return false;
+                }
+                let id = match &event.payload {
+                    NormalisedPayload::ChangeOpened(change)
+                    | NormalisedPayload::ChangeRevisionUpdated(change) => &change.repository.id,
+                    NormalisedPayload::ChangeClosed { repository_id, .. }
+                    | NormalisedPayload::ChangeMerged { repository_id, .. } => repository_id,
+                    _ => return false,
+                };
+                id.to_string() == repository
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
+        self.delivery_revisions.insert(key, rev);
+        Ok(Some(candidate))
+    }
     /// Exclusive owner loop. Advance cursor with queue state even for a
     /// deduplicated revision. Reopen the store after any save failure.
     pub async fn watch_iotadb(
