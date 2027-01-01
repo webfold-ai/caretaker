@@ -92,3 +92,36 @@ impl ReviewQueue {
         Ok(Some((event.rev, self.upsert_event(change))))
     }
 }
+
+impl ReviewQueue {
+    /// Exclusive owner loop. Advance cursor with queue state even for a
+    /// deduplicated revision. Reopen the store after any save failure.
+    pub async fn watch_iotadb(
+        &mut self,
+        store: &crate::store::ReviewQueueStore,
+        address: std::net::SocketAddr,
+        tenant: &TenantId,
+        mut authorize: impl FnMut(&NormalisedEvent) -> bool,
+        mut running: impl FnMut() -> bool,
+    ) -> Result<(), String> {
+        let key = tenant.to_string();
+        while running() {
+            let since = self
+                .delivery_revisions
+                .get(&key)
+                .copied()
+                .unwrap_or_default();
+            let Some((rev, _)) = self
+                .poll_iotadb(address, tenant, since, &mut authorize)
+                .await?
+            else {
+                continue;
+            };
+            self.delivery_revisions.insert(key.clone(), rev);
+            store
+                .save(self)
+                .map_err(|_| "review queue checkpoint failed")?;
+        }
+        Ok(())
+    }
+}
