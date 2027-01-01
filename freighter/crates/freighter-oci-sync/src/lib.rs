@@ -10,6 +10,8 @@
 //! for every digest or reference that goes into a request path, `ocync-distribution/src/wire.rs`). No environment variable
 //! and no option relaxes a check.
 
+pub mod workload;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -42,6 +44,15 @@ use serde::Deserialize;
 
 /// Re-exported so the binary can stop a run on a signal without depending on the engine crate.
 pub use ocync_sync::shutdown::ShutdownSignal;
+
+/// Respond to a trusted Kubernetes AdmissionReview using the existing base64 codec.
+/// The caller owns TLS, API-server authentication, and webhook deployment.
+pub fn workload_admission_json(policy: &str, review: &str) -> Result<String, String> {
+    let policy = serde_json::from_str(policy).map_err(|e| format!("delivery policy: {e}"))?;
+    let review = serde_json::from_str(review).map_err(|e| format!("AdmissionReview: {e}"))?;
+    let response = workload::admission_review(&policy, &review, |bytes| STANDARD.encode(bytes))?;
+    serde_json::to_string(&response).map_err(|e| e.to_string())
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Config
