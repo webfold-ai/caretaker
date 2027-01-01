@@ -116,7 +116,14 @@ impl ReviewQueue {
                 }
                 let id = match &event.payload {
                     NormalisedPayload::ChangeOpened(change)
-                    | NormalisedPayload::ChangeRevisionUpdated(change) => &change.repository.id,
+                    | NormalisedPayload::ChangeRevisionUpdated(change) => {
+                        if change.repository.provider != event.provider
+                            || change.repository.instance != instance
+                        {
+                            return false;
+                        }
+                        &change.repository.id
+                    }
                     NormalisedPayload::ChangeClosed { repository_id, .. }
                     | NormalisedPayload::ChangeMerged { repository_id, .. } => repository_id,
                     _ => return false,
@@ -186,10 +193,36 @@ mod tests {
         };
         let stream = format!("review_{tenant}");
         let body=serde_json::json!({"rev":7,"id":"x","stream":stream,"data":serde_json::to_string(&event).unwrap()}).to_string();
+        let opened = NormalisedEvent {
+            payload: NormalisedPayload::ChangeOpened(caretaker_forge::ChangeOpenedEvent {
+                repository: caretaker_domain::RepositoryRef {
+                    id: repo.clone(),
+                    provider: caretaker_domain::ProviderKind::Github,
+                    instance: "other".into(),
+                    native_id: "team/repo".into(),
+                    canonical_uri: "https://forge.invalid/team/repo".into(),
+                    default_branch: caretaker_domain::BranchName::new("main"),
+                },
+                native_change_id: "17".into(),
+                title: "x".into(),
+                body: String::new(),
+                source_branch: caretaker_domain::BranchName::new("branch"),
+                source_head_sha: caretaker_domain::GitSha::new("1".repeat(40)),
+                target_branch: caretaker_domain::BranchName::new("main"),
+                base_sha: caretaker_domain::GitSha::new("0".repeat(40)),
+                author: "actor".into(),
+                is_fork: false,
+                is_draft: false,
+                web_url: String::new(),
+                labels: vec![],
+            }),
+            ..event
+        };
+        let denied=serde_json::json!({"rev":7,"id":"x","stream":stream,"data":serde_json::to_string(&opened).unwrap()}).to_string();
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = socket.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            for since in [0, 0, 7] {
+            for (since, out) in [(0, &body[..]), (0, &denied[..]), (0, &body[..]), (7, "")] {
                 let (mut conn, _) = socket.accept().unwrap();
                 conn.set_read_timeout(Some(std::time::Duration::from_secs(4)))
                     .unwrap();
@@ -203,7 +236,7 @@ mod tests {
                 assert!(String::from_utf8(bytes)
                     .unwrap()
                     .contains(&format!("stream={stream}&since={since}&")));
-                let out = if since == 7 { "" } else { &body };
+
                 write!(
                     conn,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -219,6 +252,11 @@ mod tests {
         let p = provider.to_string();
         assert!(queue
             .next_review_delivery(addr, &tenant, &p, "forge", "other")
+            .await
+            .is_err());
+        assert_eq!(queue, ReviewQueue::default());
+        assert!(queue
+            .next_review_delivery(addr, &tenant, &p, "forge", &repo.to_string())
             .await
             .is_err());
         assert_eq!(queue, ReviewQueue::default());
