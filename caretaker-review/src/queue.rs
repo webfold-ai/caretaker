@@ -115,6 +115,10 @@ impl ReviewQueue {
                     &repository_id,
                     &native_change_id,
                 );
+                // A delayed close must not retire a later observed revision.
+                if self.candidates.get(&key).is_some_and(|c| c.observed_at > event.observed_at) {
+                    return None;
+                }
                 self.candidates.remove(&key);
                 if let Some(run) = self.completed.get_mut(&key) {
                     run.state = ReviewRunState::Superseded;
@@ -159,7 +163,7 @@ impl ReviewQueue {
                 return None;
             }
             if run.started_at > candidate.observed_at {
-                self.candidates.remove(&key);
+                // Ignoring stale intake must preserve outstanding work.
                 return None;
             }
         }
@@ -203,6 +207,11 @@ impl ReviewQueue {
     ) -> Option<ReviewCandidate> {
         let key = candidate.key();
         let current = self.candidates.get_mut(&key)?;
+        // The forge fetch ran outside the queue lock. Discard its response
+        // if another webhook replaced the candidate in the meantime.
+        if current != candidate {
+            return None;
+        }
         if current.base_sha != base_sha || current.source_head_sha != head_sha {
             current.base_sha = base_sha;
             current.source_head_sha = head_sha;
