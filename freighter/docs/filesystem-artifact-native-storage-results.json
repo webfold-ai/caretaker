@@ -1,0 +1,23 @@
+{
+  "source_files": 8,
+  "source_bytes": 8912896,
+  "backend": "real IotaDbBlobBackend + native iotadb",
+  "samples": [
+    {
+      "format": "EROFS",
+      "bytes": 1576960,
+      "upload_ms": 105.491,
+      "read_ms": 80.42,
+      "restart_read_ms": 104.925
+    },
+    {
+      "format": "Nydus",
+      "bytes": 8925184,
+      "upload_ms": 394.187,
+      "read_ms": 324.126,
+      "restart_read_ms": 459.988
+    }
+  ],
+  "digests_verified": true,
+  "production": false
+}

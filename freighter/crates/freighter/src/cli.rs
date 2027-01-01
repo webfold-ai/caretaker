@@ -37,6 +37,10 @@ pub struct FreighterArgs {
 pub enum Command {
     /// Mirror digest-pinned (or tag-selected) images from upstream registries into a Freighter OCI registry.
     Sync(SyncArgs),
+    /// Generate a pre-create JSON patch for a digest-pinned Nydus workload.
+    WorkloadPatch(WorkloadPatchArgs),
+    /// Generate a v1 AdmissionReview response for a trusted Kubernetes request.
+    WorkloadAdmission(WorkloadAdmissionArgs),
 }
 
 #[cfg(feature = "oci")]
@@ -49,4 +53,29 @@ pub struct SyncArgs {
     /// Parse and check the config and its credential files, make no network request, and exit.
     #[arg(long)]
     pub check: bool,
+}
+
+#[cfg(feature = "oci")]
+#[derive(clap::Args, Debug)]
+pub struct WorkloadPatchArgs {
+    /// Operator-controlled release allowlist JSON.
+    #[arg(long)]
+    pub policy: PathBuf,
+    /// Kubernetes v1 Pod JSON (before creation).
+    #[arg(long)]
+    pub pod: PathBuf,
+    /// Trusted admission namespace, supplied by the orchestrator.
+    #[arg(long)]
+    pub namespace: String,
+}
+
+#[cfg(feature = "oci")]
+#[derive(clap::Args, Debug)]
+pub struct WorkloadAdmissionArgs {
+    /// Operator-controlled release allowlist JSON.
+    #[arg(long)]
+    pub policy: PathBuf,
+    /// Authenticated API-server AdmissionReview JSON.
+    #[arg(long)]
+    pub review: PathBuf,
 }

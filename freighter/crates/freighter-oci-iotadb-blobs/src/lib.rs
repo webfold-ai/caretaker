@@ -263,15 +263,8 @@ impl BlobBackend for IotaDbBlobBackend {
     }
 
     async fn open_blob(&self, digest: &Digest) -> Result<Blob> {
-        let size = self.stat(digest).await?.ok_or(SummError::NotFound)?;
-        let root = self.staging.root().to_owned();
-        let file = tokio::task::spawn_blocking(move || tempfile::tempfile_in(root))
-            .await
-            .map_err(|e| storage("starting snapshot", e))?
-            .map_err(|e| storage("creating snapshot", e))?;
-        let mut snapshot = tokio::fs::File::from_std(file);
-        self.verify_get(digest, size, &mut snapshot).await?;
-        Ok(Blob::from_snapshot(snapshot.into_std().await, size))
+        let (file, size) = self.verified_snapshot(digest, u64::MAX).await?;
+        Ok(Blob::from_snapshot(file, size))
     }
 
     async fn delete_blob(&self, digest: &Digest) -> Result<bool> {
@@ -375,6 +368,41 @@ impl IotaDbBlobBackend {
             // the staged bytes were verified against this digest a moment ago, so a refusal here is the face's or the disk's fault, not the client's
             _ => Err(face_error("PUT", resp.status())),
         }
+    }
+
+    /// Return a private, seekable, digest-checked snapshot for the native
+    /// Omnigenous weight loader. Resolve the SHA and size ceiling from an
+    /// authorized manifest before calling. This stages a complete GET.
+    pub async fn open_model_snapshot(
+        &self,
+        sha256: [u8; 32],
+        max_bytes: u64,
+    ) -> Result<std::fs::File> {
+        let (file, _) = self
+            .verified_snapshot(&Digest::Sha256(sha256), max_bytes)
+            .await?;
+        Ok(file)
+    }
+
+    async fn verified_snapshot(
+        &self,
+        digest: &Digest,
+        max_bytes: u64,
+    ) -> Result<(std::fs::File, u64)> {
+        let size = self.stat(digest).await?.ok_or(SummError::NotFound)?;
+        if size > max_bytes {
+            return Err(SummError::Storage("snapshot exceeds byte budget".into()));
+        }
+        let root = self.staging.root().to_owned();
+        let file = tokio::task::spawn_blocking(move || tempfile::tempfile_in(root))
+            .await
+            .map_err(|e| storage("starting snapshot", e))?
+            .map_err(|e| storage("creating snapshot", e))?;
+        let mut snapshot = tokio::fs::File::from_std(file);
+        self.verify_get(digest, size, &mut snapshot).await?;
+        use tokio::io::AsyncSeekExt as _;
+        snapshot.rewind().await.map_err(|e| storage("rewinding snapshot", e))?;
+        Ok((snapshot.into_std().await, size))
     }
 
     /// Verify the bytes themselves, including the empty object. A successful HEAD is only metadata.
@@ -484,3 +512,4 @@ mod tests {
         }
     }
 }
+

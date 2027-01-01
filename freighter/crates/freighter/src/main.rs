@@ -49,8 +49,27 @@ async fn main() -> anyhow::Result<()> {
     let args = cli::FreighterArgs::parse();
 
     #[cfg(feature = "oci")]
-    if let Some(cli::Command::Sync(sync_args)) = &args.command {
-        return sync_command(sync_args).await;
+    if let Some(command) = &args.command {
+        match command {
+            cli::Command::Sync(sync_args) => return sync_command(sync_args).await,
+            cli::Command::WorkloadAdmission(args) => {
+                let policy = read_to_string(&args.policy).context("read workload policy")?;
+                let review = read_to_string(&args.review).context("read AdmissionReview")?;
+                let response = freighter_oci_sync::workload_admission_json(&policy, &review)
+                    .map_err(anyhow::Error::msg)?;
+                println!("{response}");
+                return Ok(());
+            }
+            cli::Command::WorkloadPatch(args) => {
+                let policy = read_to_string(&args.policy).context("read workload policy")?;
+                let pod = read_to_string(&args.pod).context("read workload Pod")?;
+                let patch =
+                    freighter_oci_sync::workload::patch_json(&policy, &args.namespace, &pod)
+                        .map_err(anyhow::Error::msg)?;
+                println!("{patch}");
+                return Ok(());
+            }
+        }
     }
     #[cfg(feature = "oci")]
     let config_path = args.config.clone().context("--config is required")?;
