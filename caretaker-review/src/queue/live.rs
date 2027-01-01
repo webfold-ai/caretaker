@@ -161,3 +161,81 @@ impl ReviewQueue {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::ReviewQueueStore;
+    #[tokio::test]
+    async fn rejected_then_accepted_close_persists_only_authorized_revision() {
+        use std::io::{Read, Write};
+        let tenant = TenantId::generate();
+        let repo = caretaker_domain::RepositoryId::generate();
+        let provider = caretaker_domain::ProviderKind::Github;
+        let event = NormalisedEvent {
+            tenant_id: tenant.clone(),
+            provider,
+            instance: "forge".into(),
+            delivery_id: Some("x".into()),
+            observed_at: Utc::now(),
+            payload: NormalisedPayload::ChangeClosed {
+                repository_id: repo.clone(),
+                native_change_id: "17".into(),
+                reason: None,
+            },
+        };
+        let stream = format!("review_{tenant}");
+        let body=serde_json::json!({"rev":7,"id":"x","stream":stream,"data":serde_json::to_string(&event).unwrap()}).to_string();
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = socket.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for since in [0, 0, 7] {
+                let (mut conn, _) = socket.accept().unwrap();
+                conn.set_read_timeout(Some(std::time::Duration::from_secs(4)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    let mut b = [0; 1024];
+                    let n = conn.read(&mut b).unwrap();
+                    assert!(n > 0 && bytes.len() < 16384);
+                    bytes.extend_from_slice(&b[..n]);
+                }
+                assert!(String::from_utf8(bytes)
+                    .unwrap()
+                    .contains(&format!("stream={stream}&since={since}&")));
+                let out = if since == 7 { "" } else { &body };
+                write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    out.len(),
+                    out
+                )
+                .unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("queue.json");
+        let (store, mut queue) = ReviewQueueStore::open(&path).unwrap();
+        let p = provider.to_string();
+        assert!(queue
+            .next_review_delivery(addr, &tenant, &p, "forge", "other")
+            .await
+            .is_err());
+        assert_eq!(queue, ReviewQueue::default());
+        assert_eq!(
+            queue
+                .next_review_delivery(addr, &tenant, &p, "forge", &repo.to_string())
+                .await
+                .unwrap(),
+            Some(None)
+        );
+        store.save(&queue).unwrap();
+        let (_, mut restored) = ReviewQueueStore::open(&path).unwrap();
+        assert!(restored
+            .next_review_delivery(addr, &tenant, &p, "forge", &repo.to_string())
+            .await
+            .unwrap()
+            .is_none());
+        server.join().unwrap();
+    }
+}
