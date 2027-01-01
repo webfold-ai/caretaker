@@ -5,6 +5,8 @@
 //! the latest base/head pair. Durable storage and source materialization are
 //! supplied by the service layer, not this type.
 
+mod live;
+
 use std::collections::BTreeMap;
 
 use caretaker_domain::TenantId;
