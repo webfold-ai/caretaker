@@ -63,6 +63,8 @@ impl ReviewCandidate {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReviewQueue {
+    #[serde(default)]
+    delivery_revisions: BTreeMap<String,u64>,
     candidates: BTreeMap<String, ReviewCandidate>,
     completed: BTreeMap<String, caretaker_domain::ReviewRun>,
 }
