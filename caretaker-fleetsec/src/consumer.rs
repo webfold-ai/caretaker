@@ -224,14 +224,24 @@ pub fn pre_push_hook(fleetsec_bin: &str) -> String {
         r#"#!/bin/sh
 # Installed by `fleetsec hooks install`. No policy here: `fleetsec gate` decides.
 # git passes the remote name and url as $1 $2 and ref lines on stdin.
-FLEETSEC="${{FLEETSEC_BIN:-{fleetsec_bin}}}"
+FLEETSEC="{fleetsec_bin}"
 if ! command -v "$FLEETSEC" >/dev/null 2>&1; then
   echo "fleetsec pre-push: $FLEETSEC not found; refusing the push (fail closed). Owner: install fleetsec or unset core.hooksPath." >&2
   exit 1
 fi
 "$FLEETSEC" gate git-push --on-error deny || exit 1
-LOCAL_HOOK="$(git rev-parse --git-common-dir 2>/dev/null)/hooks/pre-push"
-if [ -x "$LOCAL_HOOK" ]; then exec "$LOCAL_HOOK" "$@"; fi
+umask 077
+tuples=$(mktemp) || exit 1
+trap 'rm -f "$tuples"' EXIT
+cat >"$tuples" || exit 1
+[ -s "$tuples" ] || exit 0
+/usr/local/bin/fleet-commit-guard pre-push "$@" <"$tuples" || exit 1
+common=$(git rev-parse --git-common-dir) || exit 1
+for hook in "$common/hooks/pre-push" .githooks/pre-push; do
+  if [ -x "$hook" ] && ! [ "$hook" -ef "$0" ]; then
+    "$hook" "$@" <"$tuples" || exit 1
+  fi
+done
 exit 0
 "#
     )
@@ -243,7 +253,7 @@ pub fn gh_shim(fleetsec_bin: &str) -> String {
         r#"#!/bin/sh
 # Installed by `fleetsec hooks install`. No policy here: `fleetsec gh-guard` classifies and decides.
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
-FLEETSEC="${{FLEETSEC_BIN:-{fleetsec_bin}}}"
+FLEETSEC="{fleetsec_bin}"
 REAL="$(PATH="$(printf %s "$PATH" | tr ':' '\n' | grep -vx "$SELF_DIR" | paste -sd:)" command -v gh)"
 [ -n "$REAL" ] || {{ echo "gh shim: real gh not found" >&2; exit 127; }}
 if command -v "$FLEETSEC" >/dev/null 2>&1; then

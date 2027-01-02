@@ -1594,6 +1594,7 @@ version = "0.8.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "caretaker-evidence",
  "chrono",
  "clap",
  "serde",

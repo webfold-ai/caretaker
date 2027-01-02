@@ -311,7 +311,7 @@ pub fn write_token_slot(target: &SlotTarget, token: &MintedToken) -> Result<Slot
     #[cfg(unix)]
     if let Some((uid, gid)) = target.owner {
         std::os::unix::fs::chown(&temp_path, Some(uid), Some(gid)).map_err(|source| {
-            if source.kind() == ErrorKind::PermissionDenied {
+            if matches!(source.kind(), ErrorKind::PermissionDenied | ErrorKind::InvalidInput) {
                 TokenSlotError::OwnerUnsupported {
                     path: temp_path.clone(),
                     uid,

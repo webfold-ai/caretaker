@@ -81,7 +81,7 @@ out="$("$here/fleet-release.sh" "$tmp/plain/work" 2>&1)" || fail "plain: exit no
 case "$out" in *"tagged"*) ;; *) fail "plain: expected a tag, got: $out" ;; esac
 [ "$(git -C "$tmp/plain/up.git" rev-parse --verify --quiet "refs/tags/v0.1.1^{commit}")" = "$main_sha" ] \
   || fail "plain: v0.1.1 is not on main's commit"
-case "$(cat "$STUB_LOG")" in *"--no-sign"*) ;; *) fail "plain: --no-sign not passed" ;; esac
+case "$(cat "$STUB_LOG")" in *"--no-sign"*) fail "unsigned fallback" ;; esac
 case "$(cat "$STUB_LOG")" in *"tag --version 0.1.1 --push"*) ;; *) fail "plain: wrong stub args: $(cat "$STUB_LOG")" ;; esac
 echo "ok: an untagged version is tagged on the default branch's commit"
 
@@ -118,3 +118,10 @@ git -C "$tmp/dry/up.git" rev-parse --verify --quiet "refs/tags/v0.4.0" >/dev/nul
 echo "ok: --dry-run creates nothing"
 
 echo "PASS: fleet-release.sh"
+
+if "$here/fleet-release.sh" --no-sign "$tmp/plain/work"; then fail "unsigned tag allowed"; fi
+git -C "$tmp/plain/work" remote set-url --push origin https://github.com/webfold-ai/apeiron.git
+before=$(wc -l < "$STUB_LOG")
+"$here/fleet-release.sh" "$tmp/plain/work" | grep -q 'proposal only' || fail "Apeiron must be proposal-only"
+[ "$before" = "$(wc -l < "$STUB_LOG")" ] || fail "managed tag writer invoked"
+echo "ok: unsigned option and managed release blocked"

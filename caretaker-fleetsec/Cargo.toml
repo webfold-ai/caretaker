@@ -16,6 +16,7 @@ name = "fleetsec"
 path = "src/main.rs"
 
 [dependencies]
+caretaker-evidence = { path = "../caretaker-evidence" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

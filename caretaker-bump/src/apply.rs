@@ -189,7 +189,43 @@ impl Snapshot {
     }
 }
 
+/// Production checkouts and managed runners require a signed proposal.
+pub fn fleet_managed(dir: &std::path::Path) -> bool {
+    if std::path::Path::new("/etc/fleetsec").try_exists().unwrap_or(true) {
+        return true;
+    }
+    let Ok(out) = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(["remote", "get-url", "--push", "--all", "origin"])
+        .output()
+    else {
+        return true;
+    };
+    let url = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    url.contains("webfold-ai/") || url.contains("tasmanian-cloud/")
+}
+fn guard(dir: &std::path::Path, args: &[&str]) -> Result<(), String> {
+    let ok = std::process::Command::new("/usr/local/bin/fleet-commit-guard")
+        .current_dir(dir)
+        .args(args)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !ok.success() {
+        return Err("fleet signing policy refused operation".into());
+    }
+    Ok(())
+}
+
 pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
+    let proposal = fleet_managed(req.repo_root);
+    if proposal {
+        if req.auto_push {
+            return Err(ApplyError::Git {
+                error: "Managed bumps require review before release".into(),
+            });
+        }
+        guard(req.repo_root, &["preflight"]).map_err(|error| ApplyError::Git { error })?;
+    }
     // The first-party basis is judged before a single byte is written and before any remote is
     // contacted: a release whose first-party dependencies are not on release tags is not a ladder
     // rung (item 772), and the refusal has no override (the owner's order, 2026-12-22). The CLI
@@ -241,8 +277,12 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
     // write leaves a complete git release rather than a registry tag git history never earned.
     let targets_config = crate::registry::load_release_targets(req.repo_root, req.registry.targets_file)
         .map_err(|e| ApplyError::RegistrySetup(RegistryCheckSetupError::from(e)))?;
-    let targets: &[crate::registry::ReleaseTarget] =
-        targets_config.as_ref().map_or(&[], |cfg| cfg.targets.as_slice());
+    // A proposal cannot publish images or crates, even with ambient registry authority.
+    let targets: &[crate::registry::ReleaseTarget] = if proposal {
+        &[]
+    } else {
+        targets_config.as_ref().map_or(&[], |cfg| cfg.targets.as_slice())
+    };
 
     // A crate version the registry already holds is never moved, even when it is the exact
     // version being released (the guard's Rule (a) covers the strictly-higher case).
@@ -268,6 +308,7 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
 
     let mut committed = false;
     let ctx = StepCtx {
+        proposal,
         lock: &lock,
         evidence_path: &evidence_path,
         snapshot: &snapshot,
@@ -308,6 +349,11 @@ pub fn apply(req: ApplyRequest) -> Result<ApplyOutcome, ApplyError> {
         }
     };
 
+    if proposal {
+        // Never undo a newly created commit when a post-creation check fails.
+        guard(req.repo_root, &["check", &outcome.commit_sha]).map_err(|error| ApplyError::Git { error })?;
+        return Ok(outcome);
+    }
     // The registry tag is the LAST side effect. If it fails, the release commit and tag are already
     // in git and the recovery is to re-run only the tag step (the manifests are there by digest).
     publish_image_tags(&pushed, &req.images).map_err(|e| ApplyError::ImageTagAfterRelease {
@@ -381,6 +427,7 @@ fn preflight(req: &ApplyRequest<'_>, tag: &str) -> Result<String, ApplyError> {
 /// Rewrite, stage, commit, tag. On error returns the step that failed.
 /// What `run_steps` needs besides the request: paths, the pre-write snapshot, and the chosen signer.
 struct StepCtx<'a> {
+    proposal: bool,
     lock: &'a Path,
     evidence_path: &'a Path,
     snapshot: &'a Snapshot,
@@ -398,6 +445,7 @@ fn run_steps(
     committed: &mut bool,
 ) -> Result<ApplyOutcome, (&'static str, ApplyError)> {
     let StepCtx {
+        proposal,
         lock,
         evidence_path,
         snapshot,
@@ -527,15 +575,20 @@ fn run_steps(
         commit_msg.push_str(&note);
     }
     let mut commit: Vec<&str> = vec!["commit", "-m", &commit_msg, "--"];
+    if proposal {
+        commit.insert(1, "-S");
+    }
     commit.extend(paths.iter().map(String::as_str));
     git_run(req.repo_root, &commit).map_err(|e| ("commit", e))?;
     *committed = true;
 
-    git_run(
-        req.repo_root,
-        &["tag", if req.sign { "-s" } else { "-a" }, tag, "-m", &commit_msg],
-    )
-    .map_err(|e| ("tag", e))?;
+    if !proposal {
+        git_run(
+            req.repo_root,
+            &["tag", if req.sign { "-s" } else { "-a" }, tag, "-m", &commit_msg],
+        )
+        .map_err(|e| ("tag", e))?;
+    }
 
     Ok(ApplyOutcome {
         from: req.plan.current,

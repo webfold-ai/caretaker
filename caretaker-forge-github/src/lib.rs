@@ -37,6 +37,8 @@
 #![forbid(unsafe_code)]
 
 mod app_auth;
+mod review_token;
+pub mod review;
 mod credential;
 mod token_slot;
 pub use app_auth::{GitHubAppTokenProvider, MintedToken};
@@ -603,6 +605,11 @@ impl ForgeAdapter for GitHubAdapter {
         branch: &BranchName,
         from: GitSha,
     ) -> Result<BranchRef, ForgeError> {
+        if requires_attested_publication(&repo.instance) {
+            return Err(ForgeError::Unsupported {
+                capability: "requires_attested_git_publication",
+            });
+        }
         let url = format!(
             "{}/repos/{}/git/refs",
             self.inner.base_url.trim_end_matches('/'),
@@ -646,7 +653,7 @@ impl ForgeAdapter for GitHubAdapter {
             "body": input.body,
             "head": input.source_branch.as_str(),
             "base": input.target_branch.as_str(),
-            "draft": false,
+            "draft": requires_attested_publication(&input.repository.instance),
         });
         let resp = self
             .inner
@@ -951,6 +958,11 @@ impl ForgeAdapter for GitHubAdapter {
     }
 
     async fn rebase(&self, change: NativeChangeRef) -> Result<RebaseOutcome, ForgeError> {
+        if requires_attested_publication(&change.instance) {
+            return Err(ForgeError::Unsupported {
+                capability: "requires_attested_git_publication",
+            });
+        }
         let url = format!(
             "{}/repos/{}/pulls/{}/update-branch",
             self.inner.base_url.trim_end_matches('/'),
@@ -1124,6 +1136,11 @@ impl ForgeAdapter for GitHubAdapter {
         message: &str,
         content: &str,
     ) -> ForgeResult<()> {
+        if requires_attested_publication(&repo.instance) {
+            return Err(ForgeError::Unsupported {
+                capability: "requires_attested_git_publication",
+            });
+        }
         let existing_sha = match self.get_contents_file_sha(repo, path).await {
             Ok(sha) => sha,
             Err(caretaker_forge::ForgeError::Unsupported { .. }) => None,
@@ -1805,4 +1822,21 @@ mod tests {
             assert_eq!(native_status_to_github_state(&s), expected, "{v:?}");
         }
     }
+}
+
+// A GitHub installation token authorises transport only. Direct Contents writes,
+// branch creation and server-side rewrites skip the host's object verifier.
+fn requires_attested_publication(instance: &str) -> bool {
+    let owner = instance.split('/').next().unwrap_or_default();
+    owner.eq_ignore_ascii_case("webfold-ai")
+        || owner.eq_ignore_ascii_case("tasmanian-cloud")
+        || std::path::Path::new("/etc/fleetsec/authority.json")
+            .try_exists()
+            .unwrap_or(true)
+}
+
+#[test]
+fn fleet_owners_require_attested_publication() {
+    assert!(requires_attested_publication("Webfold-AI/apeiron"));
+    assert!(requires_attested_publication("tasmanian-cloud/project"));
 }

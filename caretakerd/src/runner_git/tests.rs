@@ -279,6 +279,9 @@ fn lease(tenant: &str, repo: &str, wo: &str) -> String {
 }
 
 async fn harness(limits: Limits) -> Harness {
+    with_verdict(limits, true).await
+}
+async fn with_verdict(limits: Limits, verdict: bool) -> Harness {
     let tmp = tempfile::tempdir().unwrap();
     let bare = tmp.path().join("forge.git");
     std::fs::create_dir(&bare).unwrap();
@@ -388,7 +391,7 @@ async fn harness(limits: Limits) -> Harness {
         ),
     ]);
     let events = Arc::new(Collect(Mutex::new(Vec::new())));
-    let state = RunnerGitState::new(
+    let mut state = RunnerGitState::new(
         resolver,
         upstreams,
         UpstreamCredential::new("x-access-token", FORGE_TOKEN).unwrap(),
@@ -396,6 +399,7 @@ async fn harness(limits: Limits) -> Harness {
     )
     .unwrap()
     .with_sink(events.clone());
+    state.fixture_verdict = Some(verdict);
     let admission = state.admission.clone();
     let kleis_ctl2 = kleis_ctl.clone();
     let base = serve(router(state)).await;
@@ -1460,4 +1464,21 @@ async fn a_full_pre_auth_lane_still_sheds_a_legitimate_runner() {
 async fn z1_a_full_pre_auth_lane_should_not_shed_a_legitimate_runner() {
     let (_h, status) = legit_runner_during_a_pre_auth_flood().await;
     assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn bad_signature_never_reaches_the_forge() {
+    let h = with_verdict(Limits::default(), false).await;
+    let reply = h
+        .call(
+            "POST",
+            "git-receive-pack",
+            bearer("key-good"),
+            Some(PUSH),
+            push_body(&[(ZERO, A, "refs/heads/run/wo-1/x")], "report-status"),
+        )
+        .await;
+    assert_eq!(reply.status, 403);
+    assert_eq!(h.last().reason, "commit_policy_denied");
+    assert_eq!(h.forge_hits(), 0);
 }

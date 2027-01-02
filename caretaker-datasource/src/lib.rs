@@ -302,3 +302,6 @@ mod tests {
         assert_ne!(cache_key_for(&k1), cache_key_for(&k2));
     }
 }
+
+/// Mandatory signing for managed maintenance writers.
+pub mod fleet_commit;

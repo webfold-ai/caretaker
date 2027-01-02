@@ -84,3 +84,32 @@ impl RecordSigner for Signer {
         Signer::public_key(self)
     }
 }
+
+/// Implemented by the trusted transaction boundary. Recheck the authenticated
+/// workspace role, active binding, DID authentication proof and exact Telos
+/// human call in one transaction. Consume the challenge before returning.
+/// A request body or a managed runner observation is never a source of approval.
+pub trait PublicationApprovals {
+    fn redeem(
+        &self,
+        decision: &caretaker_evidence::publication::Decision,
+    ) -> Result<caretaker_evidence::publication::Authority, &'static str>;
+}
+
+/// Use a distinct transit mount/key ACL from audit logging. A denied transaction
+/// never reaches Transit. A failed signature requires a fresh approval.
+pub fn sign_publication(
+    signer: &dyn RecordSigner,
+    approvals: &dyn PublicationApprovals,
+    decision: &caretaker_evidence::publication::Decision,
+    now: u64,
+) -> Result<SignedEvidence, &'static str> {
+    let authority = approvals.redeem(decision)?;
+    let event = decision.event(&authority, now)?;
+    if signer.signing_key_id() != authority.key_id {
+        return Err("wrong_transit_key");
+    }
+    let proof = signer.sign(&event).map_err(|_| "publication_signing_failed")?;
+    decision.verify(&authority, now, &signer.public_key(), &proof)?;
+    Ok(proof)
+}

@@ -58,10 +58,10 @@ open_pr() {
     || { echo "   could not list pull requests"; return 1; }
   if printf '%s' "$existing" | grep -q '"number"'; then echo "   pull request already open"; return 0; fi
   resp="$(api_auth | curl -sS -K - -X POST "$api/repos/$slug/pulls" \
-    -d "{\"title\":\"chore(fleet): caretaker fleet update\",\"head\":\"$branch\",\"base\":\"$default\",\"body\":\"Opened by caretaker fleet-update: refreshed git pins, compiler pins and, where releasable, the version. Review and merge; the next run tags the merged commit.\"}")" \
+    -d "{\"draft\":true,\"title\":\"chore(fleet): caretaker fleet update\",\"head\":\"$branch\",\"base\":\"$default\",\"body\":\"Opened by caretaker fleet-update: refreshed git pins, compiler pins and, where releasable, the version. Review and merge; the release requires separate sign-off.\"}")" \
     || { echo "   could not open the pull request"; return 1; }
   if printf '%s' "$resp" | grep -q '"number"'; then echo "   opened pull request"; return 0; fi
-  echo "   pull request not opened: $(printf '%s' "$resp" | head -c 300)"; return 1
+  echo "   pull request not opened"; return 1
 }
 work="$(mktemp -d)"
 failed=0
@@ -71,14 +71,13 @@ for repo in $FLEET_REPOS; do
   echo "== $repo"
   git clone --quiet "$url" "$dir" || { echo "   clone failed"; failed=1; continue; }
   default="$(git -C "$dir" rev-parse --abbrev-ref HEAD)"
-  git -C "$dir" checkout --quiet -B "$branch"
-  fleet-update.sh "$dir" || failed=1
+  if [ "$branch" = "$default" ] || ! git -C "$dir" checkout --quiet -b "$branch"; then failed=1; continue; fi
+  fleet-update.sh "$dir" || { failed=1; continue; }
   if [ "$(git -C "$dir" rev-list --count "$default..$branch")" -gt 0 ]; then
-    # The bot's own branch is rebuilt from the default branch each run; the lease names the tip we saw.
-    seen="$(git -C "$dir" ls-remote --heads origin "$branch" | cut -f1)"
-    git -C "$dir" push --quiet --force-with-lease="$branch:$seen" origin "$branch" \
-      && echo "   pushed $branch ($(git -C "$dir" rev-list --count "$default..$branch") commit(s))" \
-      || { echo "   push failed"; failed=1; continue; }
+    # No automatic branch replacement. The host checks the exact OIDs and
+    # queries GitHub for each result before we open a proposal.
+    (cd "$dir" && /usr/local/bin/fleet-commit-guard publish "$branch") \
+      || { echo "   publication denied or pending"; failed=1; continue; }
     if [ "${FLEET_OPEN_PR:-1}" != "0" ]; then open_pr "$(slug_of "$repo")" "$default" || failed=1; fi
   else
     echo "   nothing to push"

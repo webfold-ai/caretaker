@@ -118,6 +118,7 @@ impl GitHubAppTokenProvider {
         let signing_key = EncodingKey::from_rsa_pem(private_key_pem)
             .map_err(|error| ForgeError::Other(format!("invalid GitHub App RSA key: {error}")))?;
         let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("caretaker/", env!("CARGO_PKG_VERSION")))
             .build()?;
         Ok(Self {
@@ -130,6 +131,79 @@ impl GitHubAppTokenProvider {
                 cached: Mutex::new(None),
             }),
         })
+    }
+
+    /// A review installation must not send its JWT or token to a configured mirror.
+    pub(super) fn review_origin(&self) -> Result<&str, ForgeError> {
+        let origin = self.inner.base_url.as_str();
+        if origin == "https://api.github.com" {
+            return Ok(origin);
+        }
+        #[cfg(test)]
+        if origin
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|port| port.parse::<u16>().ok())
+            .is_some_and(|port| port > 0)
+        {
+            return Ok(origin);
+        }
+        Err(ForgeError::Other("review installation mismatch".into()))
+    }
+
+    /// Issue a fresh credential for a policy-pinned GitHub.com installation.
+    /// Never return or replace the ordinary adapter's wider cached token.
+    pub(super) async fn review_token(
+        &self,
+        app: u64,
+        installation: u64,
+        repo: u64,
+    ) -> Result<MintedToken, ForgeError> {
+        if app == 0
+            || installation == 0
+            || repo == 0
+            || self.inner.app_id != app.to_string()
+            || self.inner.installation_id != installation
+            || self.review_origin().is_err()
+        {
+            return Err(ForgeError::Other("review installation mismatch".into()));
+        }
+        let now = Utc::now();
+        let claims = AppClaims {
+            iat: now.timestamp() - 60,
+            exp: now.timestamp() + 540,
+            iss: &self.inner.app_id,
+        };
+        let jwt = encode(
+            &Header::new(Algorithm::RS256),
+            &claims,
+            &self.inner.signing_key,
+        )
+        .map_err(|_| ForgeError::Other("review JWT signing failed".into()))?;
+        let response = self
+            .inner
+            .http
+            .post(format!(
+                "{}/app/installations/{installation}/access_tokens",
+                self.inner.base_url
+            ))
+            .bearer_auth(jwt)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2026-03-10")
+            .json(&serde_json::json!({"repository_ids":[repo],
+                "permissions":{"contents":"read","pull_requests":"write"}}))
+            .send()
+            .await?
+            .error_for_status()?;
+        let body: serde_json::Value = response.json().await?;
+        if !super::review_token::scoped(&body, repo) {
+            return Err(ForgeError::Other("review scope not confirmed".into()));
+        }
+        let minted: InstallationTokenResponse = serde_json::from_value(body)
+            .map_err(|_| ForgeError::Other("invalid review token response".into()))?;
+        if minted.token.is_empty() || minted.expires_at <= Utc::now() + Duration::minutes(5) {
+            return Err(ForgeError::Other("invalid review token lifetime".into()));
+        }
+        Ok(MintedToken::new(minted.token, minted.expires_at))
     }
 
     /// Return a cached installation token or mint a replacement.
@@ -159,8 +233,12 @@ impl GitHubAppTokenProvider {
             exp: now.timestamp() + 9 * 60,
             iss: &self.inner.app_id,
         };
-        let jwt = encode(&Header::new(Algorithm::RS256), &claims, &self.inner.signing_key)
-            .map_err(|error| ForgeError::Other(format!("sign GitHub App JWT: {error}")))?;
+        let jwt = encode(
+            &Header::new(Algorithm::RS256),
+            &claims,
+            &self.inner.signing_key,
+        )
+        .map_err(|error| ForgeError::Other(format!("sign GitHub App JWT: {error}")))?;
         let url = format!(
             "{}/app/installations/{}/access_tokens",
             self.inner.base_url, self.inner.installation_id
@@ -277,7 +355,8 @@ mod tests {
             r#"{"token":"ghs_fixture_token","expires_at":"2099-01-01T00:00:00Z"}"#.to_owned(),
         )
         .await;
-        let provider = GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
+        let provider =
+            GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
         let token = provider.mint().await.expect("mint");
         assert_eq!(token.expose(), "ghs_fixture_token");
         assert!(token.expires_at() > Utc::now());
@@ -291,7 +370,8 @@ mod tests {
             r#"{"message":"Not Found","documentation_url":"https://docs.github.com"}"#.to_owned(),
         )
         .await;
-        let provider = GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
+        let provider =
+            GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
         let error = provider.mint().await.expect_err("revoked installation");
         assert!(matches!(error, ForgeError::Provider { status: 404, .. }));
     }
@@ -301,9 +381,154 @@ mod tests {
         let expires_at = (Utc::now() + Duration::minutes(1)).to_rfc3339();
         let body = format!(r#"{{"token":"ghs_fixture_token","expires_at":"{expires_at}"}}"#);
         let base = fixture_github(201, body).await;
-        let provider = GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
+        let provider =
+            GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
         let error = provider.mint().await.expect_err("near expiry");
         assert!(matches!(error, ForgeError::MalformedBody(_)));
+    }
+
+    #[tokio::test]
+    async fn scoped_app_review_checks_every_ref_and_posts_one_draft() {
+        use crate::review::CheckedRange;
+        use serde_json::{json, Value};
+        use std::cell::Cell;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let provider = GitHubAppTokenProvider::new(base, "34", 23, test_key_pem()).unwrap();
+        let other =
+            GitHubAppTokenProvider::new("https://example.invalid", "34", 23, test_key_pem())
+                .unwrap();
+        assert!(other.review_origin().is_err());
+
+        let r = CheckedRange {
+            repository: "example/repo".into(),
+            repo_id: 12,
+            installation_id: 23,
+            app_id: 34,
+            tenant: "tenant".into(),
+            work_order: "job".into(),
+            subject: "1".repeat(64),
+            base: "main".into(),
+            branch: "agent/test".into(),
+            base_sha: "a".repeat(40),
+            head: "b".repeat(40),
+            commits: vec!["b".repeat(40)],
+            expires: Utc::now().timestamp() + 100,
+        };
+        let replies = [
+            (
+                "POST /app/installations/23/access_tokens".to_string(),
+                json!({
+                    "token":"fixture", "expires_at":(Utc::now()+Duration::minutes(60)).to_rfc3339(),
+                    "repository_selection":"selected", "repositories":[{"id":12}],
+                    "permissions":{"contents":"read","pull_requests":"write","metadata":"read"}
+                }),
+            ),
+            (
+                "GET /repos/example/repo".into(),
+                json!({
+                    "id":12, "full_name":r.repository,"default_branch":"main"
+                }),
+            ),
+            (
+                "GET /repos/example/repo/branches/main".into(),
+                json!({
+                    "protected":true,"commit":{"sha":r.base_sha}
+                }),
+            ),
+            (
+                format!(
+                    "GET /repos/example/repo/compare/{}...{}",
+                    r.base_sha, r.head
+                ),
+                json!({
+                    "status":"ahead","total_commits":1,"merge_base_commit":{"sha":r.base_sha},
+                    "commits":[{"sha":r.head,"commit":{"verification":{"verified":true,"reason":"valid"}}}]
+                }),
+            ),
+            (
+                "GET /repos/example/repo/git/ref/heads/agent/test".into(),
+                json!({"object":{"sha":r.head}}),
+            ),
+            (
+                "POST /repos/example/repo/pulls".into(),
+                json!({
+                    "draft":true,"number":7,
+                    "head":{"ref":r.branch,"repo":{"id":12},"sha":r.head},
+                    "base":{"ref":"main","repo":{"id":12},"sha":r.base_sha}
+                }),
+            ),
+        ];
+        let server = tokio::spawn(async move {
+            for (i, (expected, reply)) in replies.into_iter().enumerate() {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                assert_eq!(line.trim(), format!("{expected} HTTP/1.1"));
+                let mut length = 0;
+                let mut authenticated = false;
+                loop {
+                    line.clear();
+                    assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    let (key, value) = line.trim().split_once(": ").unwrap();
+                    if key.eq_ignore_ascii_case("content-length") {
+                        length = value.parse().unwrap();
+                    }
+                    if key.eq_ignore_ascii_case("authorization") {
+                        authenticated = if i == 0 {
+                            value.starts_with("Bearer ") && value.split('.').count() == 3
+                        } else {
+                            value == "Bearer fixture"
+                        };
+                    }
+                }
+                assert!(authenticated);
+                if expected.starts_with("POST") {
+                    let mut buf = vec![0u8; length];
+                    reader.read_exact(&mut buf).await.unwrap();
+                    let body: Value = serde_json::from_slice(&buf).unwrap();
+                    if i == 0 {
+                        assert_eq!(
+                            body,
+                            json!({"repository_ids":[12],"permissions":{
+                                "contents":"read","pull_requests":"write"
+                            }})
+                        );
+                    } else {
+                        assert_eq!(body["head"], "agent/test");
+                        assert_eq!(body["base"], "main");
+                        assert_eq!(body["draft"], true);
+                        assert_eq!(body["maintainer_can_modify"], false);
+                    }
+                }
+                let body = reply.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                reader
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        let checks = Cell::new(0);
+        let result = CheckedRange::draft(&provider, || {
+            checks.set(checks.get() + 1);
+            Ok(r.clone())
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, 7);
+        assert_eq!(checks.get(), 3);
+        server.await.unwrap();
     }
 
     #[test]

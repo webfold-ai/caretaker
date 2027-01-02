@@ -12,7 +12,7 @@
 # commit and pushes it. It writes no branch and makes no commit, so it is safe to run on a default
 # branch: the only thing it adds is the tag the branch asked for.
 #
-#   scripts/fleet-release.sh [--dry-run] [--sign|--no-sign] REPO...
+#   scripts/fleet-release.sh [--dry-run] [--sign] REPO...
 #
 # Binaries come from PATH, or CARETAKERS_BUMP. Exit status is non-zero if any repository failed.
 #
@@ -23,19 +23,19 @@ set -uo pipefail
 
 BUMP="${CARETAKERS_BUMP:-caretakers-bump}"
 # A release runner holds no signing key. Signing stays available, but it is asked for.
-signflag="--no-sign"
+signflag=""
 dry=0
 repos=()
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry=1 ;;
     --sign) signflag="" ;;
-    --no-sign) signflag="--no-sign" ;;
+    --no-sign) echo "Unsigned release refused" >&2; exit 64 ;;
     -*) echo "unknown option: $arg" >&2; exit 64 ;;
     *) repos+=("$arg") ;;
   esac
 done
-[ "${#repos[@]}" -gt 0 ] || { echo "usage: $0 [--dry-run] [--sign|--no-sign] REPO..." >&2; exit 64; }
+[ "${#repos[@]}" -gt 0 ] || { echo "usage: $0 [--dry-run] [--sign] REPO..." >&2; exit 64; }
 
 failed=0
 fail() { echo "   $*"; failed=1; }
@@ -56,6 +56,11 @@ for repo in "${repos[@]}"; do
   echo "== $repo"
   git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || { fail "not a git checkout"; continue; }
 
+  remote=$(git -C "$repo" remote get-url --push --all origin) || { fail "origin unavailable"; continue; }
+  if [[ -e /etc/fleetsec || "${remote,,}" == *webfold-ai/* || "${remote,,}" == *tasmanian-cloud/* ]]; then
+    echo "   managed release: proposal only, human hardware tag required"
+    continue
+  fi
   def="$(git -C "$repo" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
   if [ -z "$def" ]; then
     for cand in main master; do

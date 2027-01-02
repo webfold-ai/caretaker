@@ -3,7 +3,7 @@
 //! Ephemeral runners never hold a forge credential. They fetch and push git smart-HTTP through
 //! this endpoint, which authenticates a per-run Kleis lease, checks the request against the
 //! worker's push policy, forwards it to the forge with caretaker's **own** credential, and records
-//! every request in the evidence log. It is a stateless proxy: no mirror, no new store.
+//! every request in the evidence log. Verification uses the host’s read-only mirror and a temporary object quarantine.
 //!
 //! ```text
 //! GET  /git/v1/:tenant/:work_order/:repo/info/refs?service=git-upload-pack|git-receive-pack
@@ -34,7 +34,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use caretaker_evidence::{EventSink, EvidenceEvent, RunnerGitEvent};
-use caretaker_worker::runner_push::{authorize_push, parse_receive_pack_request};
+use caretaker_worker::runner_push::{authorize_push, parse_with_pack, RefCommand};
 use caretaker_worker::PolicyTable;
 use reqwest::Url;
 use serde::Deserialize;
@@ -120,6 +120,8 @@ impl Default for Limits {
 
 #[derive(Clone)]
 pub struct RunnerGitState {
+    #[cfg(test)]
+    fixture_verdict: Option<bool>,
     resolver: Resolver,
     upstreams: Arc<BTreeMap<(String, String), Url>>,
     credential: Arc<UpstreamCredential>,
@@ -287,6 +289,8 @@ impl RunnerGitState {
         let resolver = resolver.with_limits(limits.max_resolves, limits.negative_ttl);
         let admission = Arc::new(Admission::new(&limits));
         Ok(Self {
+            #[cfg(test)]
+            fixture_verdict: None,
             resolver,
             admission,
             upstreams: Arc::new(upstreams),
@@ -449,6 +453,7 @@ fn upstream_failure(state: &RunnerGitState, audit: Audit, reason: &str) -> Respo
 
 struct Authorized {
     upstream: Url,
+    runner_digest: String,
     /// The lease scope, which names the per-lease admission lane.
     lease: String,
 }
@@ -483,7 +488,16 @@ async fn authorize(
         status: 403,
         reason: "lease_mismatch",
     })?;
-    Ok(Authorized { upstream, lease })
+    let runner_digest = caretaker_evidence::publication::runner_binding(&caller.principal(), &lease)
+        .map_err(|_| AuthFailure {
+            status: 403,
+            reason: "runner_binding",
+        })?;
+    Ok(Authorized {
+        upstream,
+        lease,
+        runner_digest,
+    })
 }
 
 fn denied_by(state: &RunnerGitState, audit: Audit, failure: AuthFailure) -> Response {
@@ -705,6 +719,57 @@ async fn upload_pack(
     finish(&state, audit, "allowed", "ok", StatusCode::OK, relayed)
 }
 
+// This process receives bytes and public coordinates only. No forge token, workspace
+// hooks or inherited Git configuration cross the trust boundary.
+async fn verify_pack(
+    state: &RunnerGitState,
+    phase: &str,
+    tenant: &str,
+    work: &str,
+    authorized: &Authorized,
+    commands: &[RefCommand],
+    pack: &[u8],
+) -> bool {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    #[cfg(test)]
+    if let Some(allow) = state.fixture_verdict {
+        return allow;
+    }
+    if pack.len() > state.limits.max_push_bytes || !pack.starts_with(b"PACK") {
+        return false;
+    }
+    let verify = async {
+        let mut cmd = tokio::process::Command::new("/usr/bin/timeout");
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir("/")
+            .args([
+                "-k",
+                "2",
+                "120",
+                "/usr/local/bin/fleet-commit-guard",
+                phase,
+                tenant,
+                work,
+                authorized.upstream.as_str().trim_end_matches('/'),
+                &authorized.runner_digest,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true);
+        for c in commands {
+            cmd.args([&c.name, &c.old, &c.new]);
+        }
+        let mut child = cmd.spawn()?;
+        let mut stdin = child.stdin.take().context("missing verification pipe")?;
+        stdin.write_all(pack).await?;
+        drop(stdin);
+        Ok::<bool, anyhow::Error>(child.wait().await?.success())
+    };
+    matches!(verify.await, Ok(true))
+}
+
 async fn receive_pack(
     State(state): State<RunnerGitState>,
     Path((tenant, work_order, repo)): Path<(String, String, String)>,
@@ -760,13 +825,27 @@ async fn receive_pack(
     audit.bytes_in = bytes.len() as u64;
 
     // The command list is read, and judged, before one byte reaches the forge.
-    let commands = match parse_receive_pack_request(&bytes) {
+    let (commands, pack) = match parse_with_pack(&bytes) {
         Ok(c) => c,
         Err(denied) => return deny(&state, audit, StatusCode::FORBIDDEN, denied.code()),
     };
     audit.refs = commands.iter().map(|c| clean_ref(&c.name)).collect();
     if let Err(denied) = authorize_push(&work_order, &commands, &state.policy) {
         return deny(&state, audit, StatusCode::FORBIDDEN, denied.code());
+    }
+
+    if !verify_pack(
+        &state,
+        "receive",
+        &tenant,
+        &work_order,
+        &authorized,
+        &commands,
+        pack,
+    )
+    .await
+    {
+        return deny(&state, audit, StatusCode::FORBIDDEN, "commit_policy_denied");
     }
 
     let response = match state
@@ -776,7 +855,7 @@ async fn receive_pack(
         .header(reqwest::header::USER_AGENT, "caretakerd-runner-git")
         .header(reqwest::header::CONTENT_TYPE, service.request_type())
         .header(reqwest::header::ACCEPT, service.result_type())
-        .body(bytes)
+        .body(bytes.clone())
         .send()
         .await
     {
@@ -814,6 +893,19 @@ async fn receive_pack(
     }
     let reason = if contains(&report, b"ng refs/") || contains(&report, b"unpack error") {
         "forge_ref_rejected"
+    } else if !verify_pack(
+        &state,
+        "received",
+        &tenant,
+        &work_order,
+        &authorized,
+        &commands,
+        pack,
+    )
+    .await
+    {
+        // The upstream may already have accepted the ref. Never attempt rollback.
+        return upstream_failure(&state, audit, "published_verification_pending");
     } else {
         "ok"
     };
