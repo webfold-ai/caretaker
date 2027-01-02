@@ -365,7 +365,15 @@ fn check_retired_names(root: &Path, cfg: &DriftConfig, out: &mut Vec<Finding>) -
                 continue;
             }
             for (needle, display) in &names {
-                if line.contains(needle.as_str()) {
+                // The AWS credential format in the redaction rules has the same
+                // spelling as a retired crate. Check each occurrence separately
+                // so a crate reference on the same line still trips the gate.
+                let retired = line.match_indices(needle.as_str()).any(|(offset, _)| {
+                    !(needle == "bedrock"
+                        && rel == "third_party/conduit-redact/src/vendor_rules.rs"
+                        && line[offset..].starts_with("bedrock-api-key-"))
+                });
+                if retired {
                     out.push(
                         Finding::new(
                             "DRIFT001",
