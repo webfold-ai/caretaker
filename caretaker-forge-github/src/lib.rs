@@ -37,9 +37,9 @@
 #![forbid(unsafe_code)]
 
 mod app_auth;
-mod review_token;
-pub mod review;
 mod credential;
+pub mod review;
+mod review_token;
 mod token_slot;
 pub use app_auth::{GitHubAppTokenProvider, MintedToken};
 pub use credential::{CredentialError, GitHubAppCredential};

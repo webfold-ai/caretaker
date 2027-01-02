@@ -35,10 +35,7 @@ mod tests {
             ("repository_selection", json!("all")),
             ("repositories", Value::Null),
             ("repositories", json!([{"id":42},{"id":44}])),
-            (
-                "permissions",
-                json!({"contents":"write","pull_requests":"write"}),
-            ),
+            ("permissions", json!({"contents":"write","pull_requests":"write"})),
             (
                 "permissions",
                 json!({"contents":"read","pull_requests":"write","actions":"write"}),

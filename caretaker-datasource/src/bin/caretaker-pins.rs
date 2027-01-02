@@ -614,7 +614,8 @@ fn print_row(pin: &GitPin, verdict: &Verdict) {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    if args.first().is_some_and(|v| *v == "commit") && caretaker_datasource::fleet_commit::fleet_managed(dir) {
+    if args.first().is_some_and(|v| *v == "commit") && caretaker_datasource::fleet_commit::fleet_managed(dir)
+    {
         return caretaker_datasource::fleet_commit::signed_commit(dir, &args[1..]);
     }
     let out = Command::new("git")

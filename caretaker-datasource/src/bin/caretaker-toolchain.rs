@@ -257,8 +257,12 @@ fn touched(plan: &Plan) -> Vec<PathBuf> {
 }
 
 fn git(dir: &Path, args: &[String]) -> Result<String, String> {
-    if args.first().is_some_and(|v| *v == "commit") && caretaker_datasource::fleet_commit::fleet_managed(dir) {
-        return caretaker_datasource::fleet_commit::signed_commit(dir, &args[1..].iter().map(String::as_str).collect::<Vec<_>>());
+    if args.first().is_some_and(|v| *v == "commit") && caretaker_datasource::fleet_commit::fleet_managed(dir)
+    {
+        return caretaker_datasource::fleet_commit::signed_commit(
+            dir,
+            &args[1..].iter().map(String::as_str).collect::<Vec<_>>(),
+        );
     }
     let out = Command::new("git")
         .current_dir(dir)

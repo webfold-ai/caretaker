@@ -1,15 +1,7 @@
 #!/usr/bin/env bash
-# Run caretaker-ml's tests in a workspace of the three crates it needs.
-#
-# `cargo test -p caretaker-ml` in the root workspace still resolves every member,
-# and caretaker-runner names private roadrunner git sources a hosted runner has no
-# credential for: resolution fails before anything is built, so caretaker-ml has
-# never run in CI. This script writes a workspace whose only members are
-# caretaker-ml and its two path dependencies, carrying the root manifest's
-# [workspace.package], [workspace.dependencies], [workspace.lints] and [patch] so
-# the crates inherit exactly what they do in the real tree, then runs the crate's
-# full test surface (unit tests, tests/wiring.rs, doctests) there.
-#
+# Test caretaker-ml with its local path dependencies in isolation.
+# Copy the vendored redactor at its original relative path, outside the
+# workspace members, to match the root manifest's exclude list.
 # The crates are copied unchanged; nothing in them is rewritten.
 #
 #   scripts/check-ml-gate.sh [WORKDIR]      (default: target/ml-gate)
@@ -24,12 +16,13 @@ import pathlib, re, shutil, sys
 
 root = pathlib.Path(sys.argv[1])
 work = pathlib.Path(sys.argv[2])
-members = ["caretaker-domain", "caretaker-evidence", "caretaker-ml"]
+members = ["caretaker-domain", "caretaker-evidence", "caretaker-redact", "caretaker-ml"]
 
 work.mkdir(parents=True, exist_ok=True)
-for name in members:
+for name in [*members, "third_party/conduit-redact"]:
     shutil.copytree(root / name, work / name, dirs_exist_ok=True, ignore=shutil.ignore_patterns("target"))
 
+shutil.copyfile(root / "Cargo.lock", work / "Cargo.lock")
 manifest = (root / "Cargo.toml").read_text()
 members_line = "members = [\n" + "".join(f'    "{m}",\n' for m in members) + "]"
 manifest, n = re.subn(r"^members = \[[^\]]*\]", members_line, manifest, count=1, flags=re.M | re.S)

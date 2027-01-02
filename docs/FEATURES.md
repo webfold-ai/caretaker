@@ -30,6 +30,7 @@ change will take effect anywhere.
 | `cargo-slot` | `caretaker-gates` | the build lane: resource gate (disk, memory, swap churn, swap headroom), one flock slot, capped systemd scope; exit 75 = could not start | workers, the box; see the build-slot practice |
 | `spbench` | `caretaker-spbench` | benchmark runner and statistics for wall-clock runs of external commands | a person / `caretaker-harness` |
 | `caretaker-bindings` | `caretaker-bindings` | classifies a repository's schema-bearing types and checks it against the bindings standard | a person; see `bindings-standard.md` |
+| `fleet-commit-guard` | `caretaker-fleetsec` | checks the signing policy, approved Git range and scoped publication evidence before push, then verifies the published objects ([commit-attestation.md](commit-attestation.md)) | managed worktrees and fleet publication hosts |
 | `fleetsec` | `caretaker-fleetsec` | fleet security: canary credentials (`canary`), the owner-triggered kill switch (`kill`, `gate`), offline anomaly evaluation on SYNTHETIC traces (`anomaly-eval`); state in iotaDB; see `fleet-security-design.md` | a person; `box-run`, the git `pre-push` hook and the `gh` shim call `gate` once the owner enables them (design §8) |
 | `caretaker-drift` | `caretaker-drift` | fleet drift audit: retired names, README identity, vendored copies | `.github/workflows/drift.yml` |
 | `caretaker-reviewd` | `caretaker-reviewd` | isolated internal HTTP worker for code review | a service; see `CODE-REVIEW-SERVICE.md` |

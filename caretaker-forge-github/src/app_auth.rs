@@ -173,12 +173,8 @@ impl GitHubAppTokenProvider {
             exp: now.timestamp() + 540,
             iss: &self.inner.app_id,
         };
-        let jwt = encode(
-            &Header::new(Algorithm::RS256),
-            &claims,
-            &self.inner.signing_key,
-        )
-        .map_err(|_| ForgeError::Other("review JWT signing failed".into()))?;
+        let jwt = encode(&Header::new(Algorithm::RS256), &claims, &self.inner.signing_key)
+            .map_err(|_| ForgeError::Other("review JWT signing failed".into()))?;
         let response = self
             .inner
             .http
@@ -233,12 +229,8 @@ impl GitHubAppTokenProvider {
             exp: now.timestamp() + 9 * 60,
             iss: &self.inner.app_id,
         };
-        let jwt = encode(
-            &Header::new(Algorithm::RS256),
-            &claims,
-            &self.inner.signing_key,
-        )
-        .map_err(|error| ForgeError::Other(format!("sign GitHub App JWT: {error}")))?;
+        let jwt = encode(&Header::new(Algorithm::RS256), &claims, &self.inner.signing_key)
+            .map_err(|error| ForgeError::Other(format!("sign GitHub App JWT: {error}")))?;
         let url = format!(
             "{}/app/installations/{}/access_tokens",
             self.inner.base_url, self.inner.installation_id
@@ -355,8 +347,7 @@ mod tests {
             r#"{"token":"ghs_fixture_token","expires_at":"2099-01-01T00:00:00Z"}"#.to_owned(),
         )
         .await;
-        let provider =
-            GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
+        let provider = GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
         let token = provider.mint().await.expect("mint");
         assert_eq!(token.expose(), "ghs_fixture_token");
         assert!(token.expires_at() > Utc::now());
@@ -370,8 +361,7 @@ mod tests {
             r#"{"message":"Not Found","documentation_url":"https://docs.github.com"}"#.to_owned(),
         )
         .await;
-        let provider =
-            GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
+        let provider = GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
         let error = provider.mint().await.expect_err("revoked installation");
         assert!(matches!(error, ForgeError::Provider { status: 404, .. }));
     }
@@ -381,8 +371,7 @@ mod tests {
         let expires_at = (Utc::now() + Duration::minutes(1)).to_rfc3339();
         let body = format!(r#"{{"token":"ghs_fixture_token","expires_at":"{expires_at}"}}"#);
         let base = fixture_github(201, body).await;
-        let provider =
-            GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
+        let provider = GitHubAppTokenProvider::new(base, "1234", 42, test_key_pem()).expect("provider");
         let error = provider.mint().await.expect_err("near expiry");
         assert!(matches!(error, ForgeError::MalformedBody(_)));
     }
@@ -397,9 +386,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let provider = GitHubAppTokenProvider::new(base, "34", 23, test_key_pem()).unwrap();
-        let other =
-            GitHubAppTokenProvider::new("https://example.invalid", "34", 23, test_key_pem())
-                .unwrap();
+        let other = GitHubAppTokenProvider::new("https://example.invalid", "34", 23, test_key_pem()).unwrap();
         assert!(other.review_origin().is_err());
 
         let r = CheckedRange {
@@ -439,10 +426,7 @@ mod tests {
                 }),
             ),
             (
-                format!(
-                    "GET /repos/example/repo/compare/{}...{}",
-                    r.base_sha, r.head
-                ),
+                format!("GET /repos/example/repo/compare/{}...{}", r.base_sha, r.head),
                 json!({
                     "status":"ahead","total_commits":1,"merge_base_commit":{"sha":r.base_sha},
                     "commits":[{"sha":r.head,"commit":{"verification":{"verified":true,"reason":"valid"}}}]
@@ -512,11 +496,7 @@ mod tests {
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                reader
-                    .get_mut()
-                    .write_all(response.as_bytes())
-                    .await
-                    .unwrap();
+                reader.get_mut().write_all(response.as_bytes()).await.unwrap();
             }
         });
         let checks = Cell::new(0);

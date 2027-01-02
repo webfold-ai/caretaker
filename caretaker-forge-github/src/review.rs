@@ -22,9 +22,7 @@ pub struct CheckedRange {
 }
 
 fn refused() -> ForgeError {
-    ForgeError::Other(
-        "GitHub draft evidence mismatch. Check the ref and PR before retrying.".into(),
-    )
+    ForgeError::Other("GitHub draft evidence mismatch. Check the ref and PR before retrying.".into())
 }
 
 fn component(s: &str) -> bool {
@@ -91,10 +89,7 @@ impl CheckedRange {
                 .header("X-GitHub-Api-Version", "2026-03-10")
         };
         let repo: Value = get("").send().await?.error_for_status()?.json().await?;
-        if repo["id"] != r.repo_id
-            || repo["full_name"] != r.repository
-            || repo["default_branch"] != r.base
-        {
+        if repo["id"] != r.repo_id || repo["full_name"] != r.repository || repo["default_branch"] != r.base {
             return Err(refused());
         }
         let base: Value = get(&format!("/branches/{}", r.base))
@@ -119,10 +114,7 @@ impl CheckedRange {
             .error_for_status()?
             .json()
             .await?;
-        if head["object"]["sha"] != r.head
-            || guard()? != r
-            || !r.valid(chrono::Utc::now().timestamp())
-        {
+        if head["object"]["sha"] != r.head || guard()? != r || !r.valid(chrono::Utc::now().timestamp()) {
             return Err(refused());
         }
         let created: Value = client
@@ -147,10 +139,7 @@ impl CheckedRange {
         {
             return Err(refused());
         }
-        created["number"]
-            .as_u64()
-            .filter(|n| *n > 0)
-            .ok_or_else(refused)
+        created["number"].as_u64().filter(|n| *n > 0).ok_or_else(refused)
     }
 
     fn check_comparison(&self, comparison: &Value) -> Result<(), ForgeError> {

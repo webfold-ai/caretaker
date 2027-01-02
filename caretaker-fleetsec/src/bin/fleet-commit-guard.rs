@@ -568,14 +568,13 @@ fn run(root: &Path, args: &[String]) -> Result<()> {
     let grants: Vec<Grant> = serde_json::from_slice(&policy)?;
     let mode = args.first().context("mode")?.as_str();
     if matches!(mode, "receive" | "received") {
-        ensure!(
-            args.len() >= 8 && (args.len() - 5) % 3 == 0 && args.len() <= 53,
-            "arguments"
-        );
+        ensure!((8..=53).contains(&args.len()), "arguments");
+        let (updates, remainder) = args[5..].as_chunks::<3>();
+        ensure!(remainder.is_empty(), "arguments");
         let (tenant, work, remote) = (&args[1], &args[2], &args[3]);
         let mut list = vec![];
         let mut names = std::collections::HashSet::new();
-        for item in args[5..].chunks_exact(3) {
+        for item in updates {
             ensure!(names.insert(item[0].clone()), "duplicate_ref");
             let g = matching(&grants, remote, &item[0], Some((tenant, work)))?;
             ensure!(
