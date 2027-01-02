@@ -41,9 +41,8 @@ pub fn deserialize<'de, D: Deserializer<'de>, const N: usize>(
         fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
             write!(
                 f,
-                "{} base64 chars for {} bytes",
-                base64::encoded_len(N, false).unwrap_or(0),
-                N
+                "{} base64 chars for {N} bytes",
+                base64::encoded_len(N, false).unwrap_or(0)
             )
         }
 

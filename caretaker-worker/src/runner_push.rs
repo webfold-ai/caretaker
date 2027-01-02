@@ -86,6 +86,11 @@ fn all_zero(s: &str) -> bool {
 /// Parse the leading pkt-line command list of a `receive-pack` request body (the pack that follows
 /// the flush packet is not read).
 pub fn parse_receive_pack_request(body: &[u8]) -> Result<Vec<RefCommand>, PushDenied> {
+    parse_with_pack(body).map(|(commands, _)| commands)
+}
+
+/// Return only bytes following the exact flush packet consumed by the policy parser.
+pub fn parse_with_pack(body: &[u8]) -> Result<(Vec<RefCommand>, &[u8]), PushDenied> {
     let mut pos = 0usize;
     let mut commands = Vec::new();
     let mut flushed = false;
@@ -145,7 +150,7 @@ pub fn parse_receive_pack_request(body: &[u8]) -> Result<Vec<RefCommand>, PushDe
     if commands.is_empty() {
         return Err(PushDenied::NoCommands);
     }
-    Ok(commands)
+    Ok((commands, &body[pos + 4..]))
 }
 
 /// The ref namespace a run may create refs in.
@@ -366,5 +371,15 @@ mod tests {
             authorize_push("wo-1", &[command], &table),
             Err(PushDenied::ToolPolicy)
         );
+    }
+
+    #[test]
+    fn pack_begins_exactly_after_flush() {
+        let mut input = body(&[&format!("{ZERO} {A} refs/heads/run/wo-1/r")], "report-status");
+        let start = input.len() - 8;
+        input.extend_from_slice(b"PACK0000");
+        let (refs, pack) = parse_with_pack(&input).unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(pack, &input[start..]);
     }
 }

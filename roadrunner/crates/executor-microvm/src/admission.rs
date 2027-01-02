@@ -200,6 +200,17 @@ impl Admission {
 
     /// Register `owner` as a VM of `class`, or refuse. Holds the ledger lock only while checking and writing.
     pub async fn admit(&self, class: VmClass, owner: &str) -> Result<SlotLock, AdmissionError> {
+        self.admit_with_memory(class, owner, mem_available_mb).await
+    }
+
+    // Read a fresh host sample on each retry. Ledger tests inject a stable
+    // sample so an unrelated process freeing memory cannot change the budget.
+    async fn admit_with_memory(
+        &self,
+        class: VmClass,
+        owner: &str,
+        sample: impl Fn() -> Result<u64, String>,
+    ) -> Result<SlotLock, AdmissionError> {
         let slots_err = |reason: String| AdmissionError::SlotsDir {
             path: self.slots_dir.clone(),
             reason,
@@ -211,7 +222,7 @@ impl Admission {
             let (live, reaped) = live_entries(&self.slots_dir);
             record_reaps(&self.slots_dir, &reaped);
             let n = live.iter().filter(|(c, _)| *c == class).count();
-            let mem = mem_available_mb().map_err(|reason| AdmissionError::HostProbe {
+            let mem = sample().map_err(|reason| AdmissionError::HostProbe {
                 what: "MemAvailable",
                 reason,
             })?;
@@ -578,21 +589,21 @@ mod budget_and_release_tests {
         let mut a = adm(&dir);
         a.min_mem_mb = 0;
         // budget = 75% of the real MemAvailable; make charges big enough that three lights cannot all fit
-        let mem = mem_available_mb().unwrap();
+        let mem = 16_384;
         a.light_charge_mb = mem * 75 / 100 / 2 + 1; // two lights exceed the budget, one fits
         let l1 = a
-            .admit(VmClass::Light, "l1")
+            .admit_with_memory(VmClass::Light, "l1", || Ok(mem))
             .await
             .expect("first light fits");
         assert!(
             matches!(
-                a.admit(VmClass::Light, "l2").await,
+                a.admit_with_memory(VmClass::Light, "l2", || Ok(mem)).await,
                 Err(AdmissionError::Budget { .. })
             ),
             "second would exceed the budget"
         );
         drop(l1);
-        a.admit(VmClass::Light, "l2")
+        a.admit_with_memory(VmClass::Light, "l2", || Ok(mem))
             .await
             .expect("fits again once the first is released");
         let _ = std::fs::remove_dir_all(&dir);
@@ -742,12 +753,15 @@ mod agent_and_owner_lock_tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut a = adm(&dir);
         a.min_mem_mb = 0;
-        let mem = mem_available_mb().unwrap();
+        let mem = 16_384;
         a.agent_charge_mb = mem * 75 / 100 / 2 + 1; // one agent fits the budget, two do not
-        let s = a.admit(VmClass::Agent, "a1").await.expect("agent admitted");
+        let s = a
+            .admit_with_memory(VmClass::Agent, "a1", || Ok(mem))
+            .await
+            .expect("agent admitted");
         assert!(dir.join("agent.a1").exists());
         assert!(matches!(
-            a.admit(VmClass::Agent, "a2").await,
+            a.admit_with_memory(VmClass::Agent, "a2", || Ok(mem)).await,
             Err(AdmissionError::Budget { .. })
         ));
         drop(s);

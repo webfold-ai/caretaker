@@ -55,6 +55,22 @@ fn drift001_retired_name() {
 }
 
 #[test]
+fn drift001_distinguishes_amazon_credentials_from_retired_crate_references() {
+    let (dir, cfg) = clean("statfold");
+    let rules = "third_party/conduit-redact/src/vendor_rules.rs";
+    write(
+        dir.path(),
+        rules,
+        "aws-amazon-bedrock-api-key-long-lived\nbedrock-api-key-\nbedrock-api-key- use bedrock::Client;\n",
+    );
+    let findings = audit(dir.path(), &cfg).unwrap();
+    assert_eq!(codes(&findings), vec!["DRIFT001"]);
+    assert_eq!(findings[0].line, Some(3));
+    write(dir.path(), "src/lib.rs", "bedrock-api-key-\n");
+    assert_eq!(audit(dir.path(), &cfg).unwrap().len(), 2);
+}
+
+#[test]
 fn drift001_is_skipped_for_an_allowlisted_file() {
     let (dir, cfg) = clean("statfold");
     write(dir.path(), "docs/MIGRATION.md", "we moved off bedrock in 2026\n");

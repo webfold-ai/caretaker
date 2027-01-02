@@ -55,6 +55,7 @@ use thiserror::Error;
 use tracing::{error, instrument};
 
 /// Where evidence events land.
+pub mod publication;
 pub mod qa_store;
 pub mod verify;
 
@@ -640,6 +641,9 @@ pub enum EvidenceEvent {
     /// approving login and the review id) and the two links of the digest chain. The first record a floor
     /// writes other than R-X's audit line. Never a credential: `repository` is an origin URL or `-`.
     PolicyApply(PolicyApplyEvent),
+
+    /// Digest of a domain-separated publication decision. No personal data or credentials.
+    PublicationV1 { decision_blake3: String },
 }
 
 // ---------- event payload schemas ----------
@@ -1116,6 +1120,7 @@ impl EvidenceEvent {
             EvidenceEvent::OssfCompliance(_) => "ossf_compliance",
             EvidenceEvent::RunnerGit(_) => "runner_git",
             EvidenceEvent::PolicyApply(_) => "policy_apply",
+            EvidenceEvent::PublicationV1 { .. } => "publication_v1",
         }
     }
 }

@@ -106,7 +106,7 @@
 - **toolchain:** reconcile Rust versions in image tags, compose, workflows; Toolchain verify gate (#19) (`04b9da5`)
 - **gates:** absorb elephant-goldfish-model, security-audit-skill and sccache (`7c798b5`)
 - **bench,profile:** port spbench to caretaker-spbench; add tiny-bench and puffin capabilities (`5d13b92`)
-- **chaos:** port faultbox to caretaker-chaos (reqwest + serde_json, no transport/hashtrinity/relayfold) (`048bbde`)
+- **chaos:** port faultbox to caretaker-chaos (reqwest + serde_json, removed the old transport, hash table and relayfold dependencies) (`048bbde`)
 - **pins:** --verify (hold back bumps that break the graph), crates of one git source move together, never stage an ignored lockfile (`dc05b3e`)
 
 ### Bug Fixes
@@ -119,7 +119,7 @@
 - **bump:** one --force rule for both entry points; commit the bump's evidence deliberately (`3daf7ff`)
 - **bump:** commit only what the bump changed, roll back on failure; test --force and --tier0 (`db8ea0f`)
 - **merge:** build candidates in an isolated worktree, refuse when isolation is unproven (`e4f475f`)
-- **drift:** iotadb is live, not retired; webtrainer is, with omnigenous (`9178730`)
+- **drift:** keep iotadb active and flag the former name of omnigenous (`9178730`)
 - **ossf:** REPO_PATH_RE is a known placeholder; one builder for the substitution set (`375636e`)
 - **ossf:** spaced known names after a dollar are ours; pin the identifier boundary (`7fe4f10`)
 - **ossf:** restrict repo_path to the GitHub charset, escape the dot in the identity regex (`dda255e`)
@@ -247,14 +247,14 @@
 - clippy clean under the newest stable (derive Default, is_none_or, modulo form) (`eaf74e9`)
 - forward each direction to the other side (#3) (`95a41e9`)
 - add ocr track for the ocr-vs-incumbents harness (#10) (`e8c54a9`)
-- pin hashtrinity 8de00ef, transport 1f15139, relayfold 2a79c5a (#2) (`ae0b6ee`)
+- pin the hash table crate at 8de00ef, transport 1f15139, relayfold 2a79c5a (#2) (`ae0b6ee`)
 - e2e HTTP over the dialkey-authenticated peer mesh — 6/6 tests (`f63f82f`)
 - fix supply-chain workflow + add governance baseline (`4f873ae`)
 - HTTP dispatch over dialkey-authenticated BiStream + overwatch CLI (`fa92eaf`)
 - add faultbox-overwatch row to crate layout table (`b0d3587`)
 - faultbox daemon on transport::native peer mesh (iroh-free) (`55b27ce`)
 - wire biota-kleis Seal into faultbox-auth (verbatim copy) (`2192b16`)
-- Ptyktos-native TCP chaos proxy on transport + hashtrinity + relayfold (`cc95869`)
+- Ptyktos-native TCP chaos proxy on transport, the former hash table crate and relayfold (`cc95869`)
 - README — first cut (spbench) (`e34595c`)
 - **spbench:** drop release-plz.toml (replaced by caretakers-bump) (`9c7a8a0`)
 - **spbench:** switch from release-plz to caretakers-bump (`70cd6c9`)
@@ -293,7 +293,7 @@ First release from a single line of history: `main` (hardening, forgemark, QA ch
 
 ### Chores
 
-- drop the unused `hashtrinity` workspace dependency (#15)
+- drop the unused hash table workspace dependency (#15)
 - serialise the process-global evidence-sink tests (#3); gitignore agent scratch (#7); docs (#11)
 - rustfmt and clippy (`-D warnings`) clean across the merged workspace
 ## [0.3.0] - 2026-10-03

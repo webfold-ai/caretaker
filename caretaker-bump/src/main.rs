@@ -416,10 +416,17 @@ fn main() -> Result<()> {
                     ..Default::default()
                 },
             })?;
-            println!(
-                "bumped {} {} → {} (tag {})",
-                cli.package, outcome.from, outcome.to, outcome.tag
-            );
+            if caretaker_bump::apply::fleet_managed(&cli.repo) {
+                println!(
+                    "proposed {} at {} (no tag or publication)",
+                    outcome.to, outcome.commit_sha
+                );
+            } else {
+                println!(
+                    "bumped {} {} → {} (tag {})",
+                    cli.package, outcome.from, outcome.to, outcome.tag
+                );
+            }
             if let Some(reg_line) = outcome.registry.describe() {
                 println!("{reg_line}");
             }
@@ -482,6 +489,10 @@ fn main() -> Result<()> {
             );
         }
         Cmd::Tag { version, push } => {
+            anyhow::ensure!(
+                !caretaker_bump::apply::fleet_managed(&cli.repo),
+                "Managed releases require a separately verified human tag"
+            );
             let v = SemVer::parse(&version)?;
             let tag = format!("v{v}");
             let status = std::process::Command::new("git")

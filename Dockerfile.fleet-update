@@ -26,17 +26,17 @@ ENV RUSTC_WRAPPER=/usr/local/bin/sccache SCCACHE_DIR=/sccache SCCACHE_CACHE_SIZE
 COPY . .
 RUN --mount=type=cache,target=/sccache cargo build --release --locked \
       -p caretaker-datasource --bin caretaker-pins --bin caretaker-toolchain \
-      -p caretaker-bump
+      -p caretaker-bump --bin caretakers-bump -p caretaker-fleetsec --bin fleetsec --bin fleet-commit-guard
 
 FROM rust:${RUST_VERSION}-slim AS runtime
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates curl openssh-client \
+ && apt-get install -y --no-install-recommends git ca-certificates curl openssh-client gh gnupg coreutils \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 65532 --create-home --home-dir /work --shell /usr/sbin/nologin caretaker
 COPY --from=builder /build/target/release/caretaker-pins /build/target/release/caretaker-toolchain \
-     /build/target/release/caretakers-bump /usr/local/bin/
-COPY scripts/fleet-update.sh scripts/fleet-update-job.sh /usr/local/bin/
+     /build/target/release/fleetsec /build/target/release/fleet-commit-guard /build/target/release/caretakers-bump /usr/local/bin/
+COPY scripts/fleet-release.sh scripts/fleet-update.sh scripts/fleet-update-job.sh /usr/local/bin/
 USER 65532:65532
 WORKDIR /work
-ENV HOME=/work CARGO_HOME=/work/.cargo CARETAKERS_BUMP_NO_SIGN=1
+ENV HOME=/work CARGO_HOME=/work/.cargo
 ENTRYPOINT ["/usr/local/bin/fleet-update-job.sh"]

@@ -15,7 +15,10 @@
 //! the caller to store.
 
 use std::fs::{File, OpenOptions};
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
 use std::path::PathBuf;
 
 use bytes::Bytes;
@@ -264,9 +267,7 @@ impl Upload {
 
 /// Feed the first `len` staged bytes to a fresh hasher.
 ///
-/// `pread` in a loop, same as the read path: the file is being appended to by
-/// this process alone, but reading positionally keeps the descriptor's offset
-/// out of it, which is what lets the write path go on using the same handle.
+/// Rehash by offset so the write path can continue using the same handle.
 fn rehash(
     file: &File,
     len: u64,
@@ -278,14 +279,14 @@ fn rehash(
     let mut at = 0u64;
     while at < len {
         let want = buf.len().min((len - at) as usize);
-        file.read_exact_at(&mut buf[..want], at)?;
+        crate::read::fill_at(file, &mut buf[..want], at)?;
         hasher.update(&buf[..want]);
         at += want as u64;
     }
     Ok(hasher)
 }
 
-/// `pwrite` until the chunk is fully written.
+/// Write by offset until the chunk is fully written.
 ///
 /// No fsync per chunk. Durability of the finished blob comes from the fsync in
 /// `commit_upload`, and paying for one per chunk would slow the push path for a
@@ -294,7 +295,11 @@ fn rehash(
 fn write_all_at(file: &File, offset: u64, mut buf: &[u8]) -> std::io::Result<()> {
     let mut at = offset;
     while !buf.is_empty() {
-        match file.write_at(buf, at) {
+        #[cfg(unix)]
+        let written = file.write_at(buf, at);
+        #[cfg(windows)]
+        let written = file.seek_write(buf, at);
+        match written {
             Ok(0) => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::WriteZero,
@@ -337,5 +342,32 @@ mod tests {
         assert!(UploadId::new("a/b").is_err());
         assert!(UploadId::new("").is_err());
         assert!(UploadId::new("x".repeat(129)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod positional_tests {
+    use super::write_all_at;
+    use crate::read::fill_at;
+
+    #[test]
+    fn disjoint_ranges_share_a_handle_without_using_its_cursor() {
+        let file = tempfile::tempfile().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| write_all_at(&file, 4, b"tail").unwrap());
+            write_all_at(&file, 0, b"head").unwrap();
+        });
+        let mut head = [0; 4];
+        let mut tail = [0; 4];
+        std::thread::scope(|scope| {
+            scope.spawn(|| fill_at(&file, &mut tail, 4).unwrap());
+            fill_at(&file, &mut head, 0).unwrap();
+        });
+        assert_eq!(&head, b"head");
+        assert_eq!(&tail, b"tail");
+        assert_eq!(
+            fill_at(&file, &mut tail, 5).unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
     }
 }
