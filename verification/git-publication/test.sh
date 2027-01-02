@@ -18,14 +18,24 @@ anyhow="1"
 serde={version="1",features=["derive"]}
 serde_json="1"
 blake3="1.5"
+# Exercise the real controller module without linking unrelated model and
+# storage backends into this test executable. The workspace CI still tests the CLI.
+chrono={version="0.4",default-features=false,features=["clock","serde"]}
+clap={version="4",features=["derive","string","unicode","env"]}
+tokio={version="1.40",features=["full"]}
+tracing="0.1"
+caretaker-forge-github={path="$root/caretaker-forge-github"}
 caretaker-evidence={path="$root/caretaker-evidence"}
 telos-receipt={path="$telos/telos-receipt"}
 [[test]]
 name="guard"
 path="$root/caretaker-fleetsec/src/bin/fleet-commit-guard.rs"
 [[test]]
+name="token_cmd"
+path="$root/caretakerctl/src/token_cmd.rs"
+[[test]]
 name="profile"
 path="$root/verification/git-publication/profile.rs"
 EOF
 cp "$root/Cargo.lock" "$tmp/Cargo.lock"
-cargo test --manifest-path "$tmp/Cargo.toml" --test profile --test guard
+cargo test --manifest-path "$tmp/Cargo.toml" --test profile --test guard --test token_cmd
