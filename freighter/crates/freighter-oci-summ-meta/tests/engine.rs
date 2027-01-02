@@ -8,6 +8,9 @@
 //! the engine choice reversible, so it is only worth anything if the
 //! implementations are actually interchangeable.
 
+// The core-only build has no engine implementation to instantiate.
+#![cfg(any(feature = "redb", feature = "rocksdb"))]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 

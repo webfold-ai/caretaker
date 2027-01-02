@@ -42,6 +42,68 @@ fn oid(s: &str) -> bool {
         && s.bytes().any(|b| b != b'0')
 }
 
+/// Operator-supplied pins. Check the installation on the credential host
+/// without exporting a token, persisting a grant or opening a proposal.
+pub struct ReviewTarget<'a> {
+    pub repository: &'a str,
+    pub repo_id: u64,
+    pub app_id: u64,
+    pub installation_id: u64,
+    pub base: &'a str,
+    pub base_sha: &'a str,
+}
+
+impl ReviewTarget<'_> {
+    pub async fn check(&self, provider: &GitHubAppTokenProvider) -> Result<(), ForgeError> {
+        self.connect(provider).await.map(|_| ())
+    }
+
+    async fn connect(
+        &self,
+        provider: &GitHubAppTokenProvider,
+    ) -> Result<(reqwest::Client, crate::MintedToken, String), ForgeError> {
+        if self.repository.split('/').count() != 2
+            || !self.repository.split('/').all(component)
+            || !component(self.base)
+            || !oid(self.base_sha)
+        {
+            return Err(refused());
+        }
+        let token = provider
+            .review_token(self.app_id, self.installation_id, self.repo_id)
+            .await?;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30))
+            .user_agent("caretaker-review")
+            .build()?;
+        let root = format!("{}/repos/{}", provider.review_origin()?, self.repository);
+        let get = |path: &str| {
+            client
+                .get(format!("{root}{path}"))
+                .bearer_auth(token.expose())
+                .header("X-GitHub-Api-Version", "2026-03-10")
+        };
+        let repo: Value = get("").send().await?.error_for_status()?.json().await?;
+        if repo["id"] != self.repo_id
+            || repo["full_name"] != self.repository
+            || repo["default_branch"] != self.base
+        {
+            return Err(refused());
+        }
+        let base: Value = get(&format!("/branches/{}", self.base))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if base["protected"] != true || base["commit"]["sha"] != self.base_sha {
+            return Err(refused());
+        }
+        Ok((client, token, root))
+    }
+}
+
 impl CheckedRange {
     fn valid(&self, now: i64) -> bool {
         self.repository.split('/').count() == 2
@@ -74,33 +136,22 @@ impl CheckedRange {
         if !r.valid(chrono::Utc::now().timestamp()) {
             return Err(refused());
         }
-        let token = provider
-            .review_token(r.app_id, r.installation_id, r.repo_id)
-            .await?;
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent("caretaker-review")
-            .build()?;
-        let root = format!("{}/repos/{}", provider.review_origin()?, r.repository);
+        let (client, token, root) = ReviewTarget {
+            repository: &r.repository,
+            repo_id: r.repo_id,
+            app_id: r.app_id,
+            installation_id: r.installation_id,
+            base: &r.base,
+            base_sha: &r.base_sha,
+        }
+        .connect(provider)
+        .await?;
         let get = |path: &str| {
             client
                 .get(format!("{root}{path}"))
                 .bearer_auth(token.expose())
                 .header("X-GitHub-Api-Version", "2026-03-10")
         };
-        let repo: Value = get("").send().await?.error_for_status()?.json().await?;
-        if repo["id"] != r.repo_id || repo["full_name"] != r.repository || repo["default_branch"] != r.base {
-            return Err(refused());
-        }
-        let base: Value = get(&format!("/branches/{}", r.base))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        if base["protected"] != true || base["commit"]["sha"] != r.base_sha {
-            return Err(refused());
-        }
         let comparison: Value = get(&format!("/compare/{}...{}", r.base_sha, r.head))
             .send()
             .await?

@@ -85,3 +85,18 @@ For local storage tests, point `IOTADB_ROOT` to the pinned checkout and run `bas
 cargo test --locked -j 1 -p caretaker-fleetsec --test auth -- --ignored --test-threads=1
 cargo test --locked -j 1 -p caretaker-runner --test iotadb_auth -- --ignored --test-threads=1
 ```
+
+## Verify the installed App before a review
+
+Run this on the credential host using the App already configured for Caretaker. Resolve the six arguments from the operator-approved installation inventory and the accepted repository work order. Do not pass key material, an installation token, a worker-supplied URL or a token slot.
+
+```sh
+caretakerctl token verify-review \
+  --app-id "$PINNED_APP_ID" --installation-id "$PINNED_INSTALLATION_ID" \
+  --repository-id "$REPOSITORY_ID" --repository "$OWNER_REPO" \
+  --base "$BASE_BRANCH" --base-sha "$BASE_OID"
+```
+
+This command uses the same repository and protected-branch check as draft publication. It requests a short-lived installation token for just that repository with read access to contents and write access to pull requests. It emits only a timestamp and the checked public pins on success. It never writes a ref, PR, grant or credential slot. Reject an absent or false protection flag. A successful check can become stale, so the controller repeats it at publication.
+
+The controller calls `publication::issuer::attest` with the consumed Nexus redemption, authenticated Telos review, dedicated evidence signer and an independent current policy lookup. The lookup must recheck revocation, grant generation and the DID assertion method on every invocation. The controller discards the result if verification fails after signing. The attestation cannot make an unsigned Git object verified or certify a contributor.

@@ -580,6 +580,7 @@ async fn a_read_chunk_size_below_the_floor_is_raised_to_it() {
 /// Counted by inode rather than by total descriptor count, because the test
 /// harness runs these tests in parallel threads of one process and a raw count
 /// would be whatever the other nineteen happened to be doing.
+#[cfg(unix)]
 fn fds_open_on(path: &std::path::Path) -> usize {
     use std::os::unix::fs::MetadataExt;
 
@@ -609,6 +610,22 @@ fn fds_open_on(path: &std::path::Path) -> usize {
                 .unwrap_or(false)
         })
         .count()
+}
+
+// The test needs only an open/closed observation. An exclusive open on
+// Windows reports ERROR_SHARING_VIOLATION while the reader owns a handle.
+#[cfg(windows)]
+fn fds_open_on(path: &std::path::Path) -> usize {
+    use std::os::windows::fs::OpenOptionsExt;
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+    {
+        Ok(_) => 0,
+        Err(e) if e.raw_os_error() == Some(32) => 1,
+        Err(e) => panic!("probe {}: {e}", path.display()),
+    }
 }
 
 fn blob_file(store: &BlobStore, digest: &Digest) -> std::path::PathBuf {

@@ -25,6 +25,21 @@ const DEFAULT_INTERVAL_SECS: u64 = 1800;
 
 #[derive(Debug, Subcommand)]
 pub enum TokenCmd {
+    /// Verify an enrolled review installation against independent pins. Never export a token.
+    VerifyReview {
+        #[arg(long)]
+        app_id: u64,
+        #[arg(long)]
+        installation_id: u64,
+        #[arg(long)]
+        repository_id: u64,
+        #[arg(long)]
+        repository: String,
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        base_sha: String,
+    },
     /// Mint one installation token and write it to the slot.
     Mint {
         /// Console label this slot serves (a name, never a credential).
@@ -109,6 +124,36 @@ fn print_receipt(value: &TokenReceipt) -> Result<()> {
 
 pub async fn run(cmd: TokenCmd) -> Result<()> {
     match cmd {
+        TokenCmd::VerifyReview {
+            app_id,
+            installation_id,
+            repository_id,
+            repository,
+            base,
+            base_sha,
+        } => {
+            let provider = GitHubAppCredential::from_env()?.token_provider()?;
+            caretaker_forge_github::review::ReviewTarget {
+                app_id,
+                installation_id,
+                repo_id: repository_id,
+                repository: &repository,
+                base: &base,
+                base_sha: &base_sha,
+            }
+            .check(&provider)
+            .await
+            .context("GitHub review installation check failed")?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "action":"verify-review","app_id":app_id,"installation_id":installation_id,
+                    "repository_id":repository_id,"repository":repository,"base":base,"base_sha":base_sha,
+                    "protected":true,"checked_at":Utc::now()
+                })
+            );
+            Ok(())
+        }
         TokenCmd::Mint {
             console,
             slot,
@@ -227,6 +272,40 @@ mod tests {
     struct TestCli {
         #[command(subcommand)]
         cmd: TokenCmd,
+    }
+
+    #[test]
+    fn verify_review_requires_all_pins_and_has_no_export_slot() {
+        let args = [
+            "token",
+            "verify-review",
+            "--app-id",
+            "34",
+            "--installation-id",
+            "23",
+            "--repository-id",
+            "12",
+            "--repository",
+            "example/repo",
+            "--base",
+            "main",
+            "--base-sha",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ];
+        let cli = TestCli::try_parse_from(args).expect("parse pinned review");
+        assert!(matches!(
+            cli.cmd,
+            TokenCmd::VerifyReview {
+                repository_id: 12,
+                ..
+            }
+        ));
+        assert!(TestCli::try_parse_from(&args[..12]).is_err());
+        assert!(TestCli::try_parse_from(args.into_iter().chain(["--slot", "/tmp/out"])).is_err());
+        assert!(
+            TestCli::try_parse_from(args.into_iter().chain(["--base-url", "https://example.invalid"]))
+                .is_err()
+        );
     }
 
     #[test]

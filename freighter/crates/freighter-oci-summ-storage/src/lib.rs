@@ -84,10 +84,10 @@
 //!
 //! # Platform
 //!
-//! Unix only. The read and write paths use `pread`/`pwrite`
-//! (`std::os::unix::fs::FileExt`) rather than seek-then-read: no cursor state,
-//! one syscall instead of two, and the same `File` can serve two ranges
-//! concurrently without a lock.
+//! Every read and write supplies its own offset. Unix uses `pread` and
+//! `pwrite`. Windows uses `FileExt::seek_read` and `FileExt::seek_write`,
+//! which may move the handle cursor. No operation relies on that cursor,
+//! so overlapping ranges can share one handle without a seek/read race.
 
 mod algorithm;
 mod backend;

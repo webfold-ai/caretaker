@@ -96,3 +96,25 @@ pub fn decision(
     d.event(authority, now)?;
     Ok(d)
 }
+
+/// Trusted controller boundary. Read a fresh policy and timestamp both
+/// before and after signing. Never accept issuer keys from the worker.
+pub fn attest(
+    nexus: Redemption,
+    review: Review,
+    signer: &crate::Signer,
+    mut resolve: impl FnMut() -> Result<(Authority, u64), &'static str>,
+) -> Result<(Decision, crate::SignedEvidence), &'static str> {
+    let (authority, now) = resolve()?;
+    if authority.key_id != signer.signing_key_id() {
+        return Err("untrusted_issuer_key");
+    }
+    let joined = decision(&authority, nexus, review, now)?;
+    let proof = signer.sign(&joined.event(&authority, now)?);
+    let (current, checked) = resolve()?;
+    if checked < now {
+        return Err("clock_regression");
+    }
+    joined.verify(&current, checked, &signer.public_key(), &proof)?;
+    Ok((joined, proof))
+}

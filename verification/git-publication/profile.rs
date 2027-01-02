@@ -1,19 +1,14 @@
 //! Cross-repository contract test. No production identity, network or key material.
 #[allow(dead_code)]
 mod wire {
-    include!(concat!(
-        env!("NEXUS_ROOT"),
-        "/src/identity/publication/wire.rs"
-    ));
+    include!(concat!(env!("NEXUS_ROOT"), "/src/identity/publication/wire.rs"));
 }
 
 use caretaker_evidence::{
     publication::{aim_identity, Action, AimBinding, Authority, Decision, Scope},
     Signer,
 };
-use telos_receipt::{
-    ApprovalDecision, ApprovalReceipt, ApprovalSurface, ApproverKind, ApproverView,
-};
+use telos_receipt::{ApprovalDecision, ApprovalReceipt, ApprovalSurface, ApproverKind, ApproverView};
 
 #[test]
 fn telos_review_is_bound_to_the_caretaker_decision() {
@@ -68,10 +63,7 @@ fn telos_review_is_bound_to_the_caretaker_decision() {
         valid_until: 900,
         revoked: false,
     };
-    let receipt_hash = input
-        .publication_hash(&subject, &challenge)
-        .unwrap()
-        .to_owned();
+    let receipt_hash = input.publication_hash(&subject, &challenge).unwrap().to_owned();
     let mut d = Decision {
         action: Action::Publish,
         scope,
@@ -113,11 +105,8 @@ fn telos_review_is_bound_to_the_caretaker_decision() {
     let operator = input
         .publication_review("human", "workspace", &d.subject, &d.challenge)
         .unwrap();
-    let redeem = || {
-        serde_json::from_value::<Redemption>(serde_json::to_value(&redemption).unwrap()).unwrap()
-    };
-    let review =
-        || serde_json::from_value::<Review>(serde_json::to_value(&operator).unwrap()).unwrap();
+    let redeem = || serde_json::from_value::<Redemption>(serde_json::to_value(&redemption).unwrap()).unwrap();
+    let review = || serde_json::from_value::<Review>(serde_json::to_value(&operator).unwrap()).unwrap();
     let joined = decision(&authority, redeem(), review(), 11).unwrap();
     assert_eq!(
         serde_json::to_value(&joined).unwrap(),
@@ -130,9 +119,23 @@ fn telos_review_is_bound_to_the_caretaker_decision() {
     wrong.reviewer = "other".into();
     assert!(decision(&authority, redeem(), wrong, 11).is_err());
     assert!(decision(&authority, redeem(), review(), 130).is_err());
-    let proof = signer.sign(&joined.event(&authority, 11).unwrap());
-    d.verify(&authority, 12, &signer.public_key(), &proof)
-        .unwrap();
+    use caretaker_evidence::publication::issuer::attest;
+    let (_, proof) = attest(redeem(), review(), &signer, || Ok((authority.clone(), 11))).unwrap();
+    let mut reads = 0;
+    assert!(attest(redeem(), review(), &signer, || {
+        reads += 1;
+        let mut current = authority.clone();
+        current.revoked = reads == 2;
+        Ok((current, 11))
+    })
+    .is_err());
+    assert_eq!(reads, 2);
+    assert!(attest(redeem(), review(), &Signer::generate().unwrap(), || Ok((
+        authority.clone(),
+        11
+    )))
+    .is_err());
+    d.verify(&authority, 12, &signer.public_key(), &proof).unwrap();
     let mut other = d.clone();
     other.scope.aim.as_mut().unwrap().identity_digest = aim_identity(
         "https://aim.example.invalid",
@@ -145,17 +148,13 @@ fn telos_review_is_bound_to_the_caretaker_decision() {
         .is_err());
     let mut updated = authority.clone();
     updated.scope = other.scope.clone();
-    assert!(other
-        .verify(&updated, 12, &signer.public_key(), &proof)
-        .is_err());
+    assert!(other.verify(&updated, 12, &signer.public_key(), &proof).is_err());
     let changed = ApprovalReceipt { turn: 2, ..input }.sealed();
     d.receipt_hash = changed
         .publication_hash(&d.subject, &d.challenge)
         .unwrap()
         .to_owned();
-    assert!(d
-        .verify(&authority, 12, &signer.public_key(), &proof)
-        .is_err());
+    assert!(d.verify(&authority, 12, &signer.public_key(), &proof).is_err());
 }
 
 #[test]

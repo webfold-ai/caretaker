@@ -8,18 +8,20 @@
 //! at 64 KiB, **2-5 % at 1 MiB**, and 2-2.4 % with true `sendfile`. So chunk
 //! size is worth 3-5x and zero-copy is worth about 1 % - bought at the price of
 //! fighting hyper for the socket, breaking under TLS, and blocking the reactor
-//! on page-cache misses. Hence: `pread` in `spawn_blocking`, 1 MiB chunks,
+//! on page-cache misses. Use positional reads in `spawn_blocking`, 1 MiB chunks,
 //! `Bytes` handed to hyper's `writev`. No `sendfile`, no `mmap`, no io_uring
 //! runtime.
 //!
-//! `pread` rather than seek-then-read for three reasons: no seek syscall, no
-//! cursor state to keep, and the offset arithmetic a range needs is the same
-//! arithmetic the chunking already does.
+//! Each read carries the chunk's absolute offset, so concurrent requests
+//! never need to seek a shared handle before issuing a separate read.
 
 use std::fs::File;
 use std::future::Future;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -390,9 +392,21 @@ impl Stream for FileStream {
 /// retryable short read into a digest mismatch on the client.
 fn read_exact_at(file: &File, offset: u64, len: usize) -> io::Result<Bytes> {
     let mut buf = vec![0u8; len];
+    fill_at(file, &mut buf, offset)?;
+    Ok(Bytes::from(buf))
+}
+
+pub(crate) fn fill_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     let mut filled = 0usize;
-    while filled < len {
-        match file.read_at(&mut buf[filled..], offset + filled as u64) {
+    while filled < buf.len() {
+        let at = offset
+            .checked_add(filled as u64)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        #[cfg(unix)]
+        let read = file.read_at(&mut buf[filled..], at);
+        #[cfg(windows)]
+        let read = file.seek_read(&mut buf[filled..], at);
+        match read {
             Ok(0) => {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -404,7 +418,7 @@ fn read_exact_at(file: &File, offset: u64, len: usize) -> io::Result<Bytes> {
             Err(e) => return Err(e),
         }
     }
-    Ok(Bytes::from(buf))
+    Ok(())
 }
 
 #[cfg(test)]
